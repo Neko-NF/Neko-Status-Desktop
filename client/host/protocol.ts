@@ -68,13 +68,17 @@ export class Protocol {
         await response.body?.cancel().catch(() => {});
         throw new Fault('unconfirmed');
       }
+      if (status === 401 || status === 403) {
+        await response.body?.cancel().catch(() => {});
+        throw new Fault('denied');
+      }
       if (status >= 500 || status === 429) {
         await response.body?.cancel().catch(() => {});
         throw new Fault(status === 429 ? 'limited' : 'offline', retryAfter(response.headers.get('retry-after')));
       }
       const obj = await boundedJson(response);
       signal.throwIfAborted();
-      if ([401,403].includes(status) || (status === 404 && obj.code === 'DEVICE_CREDENTIAL_INVALID')) {
+      if (status === 404 && obj.code === 'DEVICE_CREDENTIAL_INVALID') {
         throw new Fault('denied');
       }
       if (!response.ok) throw new Fault('unconfirmed');

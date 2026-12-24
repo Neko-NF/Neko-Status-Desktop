@@ -46,7 +46,18 @@ export class Engine {
   private sampleAt = 0;
   private deadline = Infinity;
   private due = Infinity;
-  private limitedUntil = 0;
+  private readonly retryByOrigin = new Map<string, number>();
+  private get limitedUntil() { return this.retryByOrigin.get(this.s.endpoint) ?? 0; }
+
+  private limit(seconds: number) {
+    const now = this.host.elapsed();
+    for (const [origin, until] of this.retryByOrigin) {
+      if (until <= now || origin === this.s.endpoint) this.retryByOrigin.delete(origin);
+    }
+    if (this.retryByOrigin.size >= 16) this.retryByOrigin.delete(this.retryByOrigin.keys().next().value!);
+    this.retryByOrigin.set(this.s.endpoint, now + seconds * 1000);
+  }
+
   private failures = 0;
   private quitting?: Promise<void>;
   private stopped = false;
@@ -58,7 +69,7 @@ export class Engine {
     this.auth = profile.key ? { key: profile.key, endpoint: profile.endpoint } : null;
     this.s = {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
-      windows: host.windows, device: host.device, previous: host.previous(),
+      windows: host.windows, device: host.device, previous: this.previous(),
       prefs: profile.prefs, startup: host.getStartup(), legacy, priorFeatures, storageWarning: warning,
       paired: !!this.auth, saved: !!this.auth || locked, canSave: host.canSave, connecting: false,
       lockedCredential: locked, endpoint: profile.endpoint, stage: this.auth ? 'ready' : 'local',
@@ -97,6 +108,7 @@ export class Engine {
 
   // The shell holds one timer and re-arms it at the earliest of these deadlines.
   delay(): number {
+    if (this.stopped) return Infinity;
     const mono = this.host.elapsed();
     return Math.max(0, Math.ceil(Math.min(this.sampleAt - mono, this.due - mono, this.deadline - mono,
       this.s.until == null ? Infinity : this.s.until - this.host.now())));
@@ -148,15 +160,22 @@ export class Engine {
     return this.flight === op && !this.stopped && !this.expired();
   }
 
+  private previous(): Snapshot['previous'] {
+    try { return this.host.previous(); } catch { return 'unknown'; }
+  }
+
+  private alone() {
+    this.s.previous = this.previous();
+    if (this.s.previous === 'clear') return true;
+    this.halt('paused');
+    this.s.issue = 'legacy';
+    this.notify();
+    return false;
+  }
+
   private async attempt(auth: Auth) {
     this.due = Infinity;
-    this.s.previous = this.host.previous();
-    if (this.s.previous !== 'clear') {
-      this.halt('paused');
-      this.s.issue = 'legacy';
-      this.notify();
-      return;
-    }
+    if (!this.alone()) return;
     const op: Attempt = { controller: new AbortController() };
     this.flight = op;
     const { signal } = op.controller;
@@ -164,9 +183,9 @@ export class Engine {
     this.notify();
     try {
       await this.host.api.authorize(auth, signal);
-      if (!this.current(op)) return;
+      if (!this.current(op) || !this.alone()) return;
       const data = await collect(this.s.scope, this.host.source, this.failures > 0, signal);
-      if (!this.current(op)) return;
+      if (!this.current(op) || (this.s.scope.screen && !this.alone())) return;
       const power = this.host.power();
       if (!this.current(op)) return;
       const receipt: Receipt = {
@@ -199,7 +218,7 @@ export class Engine {
       this.s.stage = 'waiting';
       this.s.issue = issue;
       const retry = error instanceof Fault ? error.retrySeconds : undefined;
-      if (issue === 'limited' || retry) this.limitedUntil = this.host.elapsed() + (retry ?? 60) * 1000;
+      if (issue === 'limited' || retry) this.limit(retry ?? 60);
       const backoff = 5000 * (2 ** Math.min(6, this.failures++));
       this.queue(Math.min(300_000, Math.round(backoff * (0.9 + this.host.random() * 0.2))));
     } finally {
@@ -242,6 +261,7 @@ export class Engine {
       if (op.signal.aborted) throw new Fault('cancelled');
       this.save({ endpoint: origin, key: cmd.remember ? key : null });
       this.auth = { key, endpoint: origin };
+      this.failures = 0;
       Object.assign(this.s, { paired: true, saved: cmd.remember, stage: 'ready', endpoint: origin,
         issue: null, lastAck: null, receipts: [] });
       this.s.context++;
@@ -283,7 +303,7 @@ export class Engine {
   private start(cmd: Extract<Command, { kind: 'start' }>) {
     if (!this.auth || this.s.stage === 'denied') throw new Fault('denied');
     requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
-    this.s.previous = this.host.previous();
+    this.s.previous = this.previous();
     if (this.s.previous !== 'clear') {
       this.s.issue = 'legacy';
       this.notify();

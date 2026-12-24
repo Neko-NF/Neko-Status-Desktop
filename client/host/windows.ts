@@ -79,10 +79,11 @@ export function windows(ffi: API): Win {
         if (!first(handle, row)) return 'unknown';
         do {
           const name = wide(row.subarray(44, 564)).toLowerCase();
-          if (name === 'nekopresenceagent.exe' || name === 'nekostatus.exe') return 'running';
+          if (['nekopresenceagent.exe', 'nekostatus.exe', 'nekostatusdev.exe'].includes(name)) return 'running';
         } while (next(handle, row));
       } finally { close(handle); }
-      for (const name of ['NekoStatusPresenceAgent', 'NekoStatusPresenceAgentDev']) {
+      for (const name of ['NekoStatusPresenceAgent', 'NekoStatusPresenceAgentDev',
+        'com.koirin.neko-status', 'com.koirin.neko-status.dev']) {
         // HKEY_CURRENT_USER is a sign-extended predefined handle. Ask only for existence.
         const code = reg(0xffffffff80000001n, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run',
           name, 0xffff, null, null, null);

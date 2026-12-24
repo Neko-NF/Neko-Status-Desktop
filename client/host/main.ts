@@ -169,7 +169,9 @@ function reflect(state: Snapshot) {
 
 function schedule() {
   clearTimeout(task);
-  if (!closing && !asleep) task = setTimeout(() => { engine.tick(); schedule(); }, engine.delay());
+  if (closing || asleep) return;
+  const delay = engine.delay();
+  if (Number.isFinite(delay)) task = setTimeout(() => { engine.tick(); schedule(); }, delay);
 }
 
 function notify(state: Snapshot) {

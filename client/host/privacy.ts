@@ -107,6 +107,10 @@ export async function collect(scope: Scope, source: CaptureSource, retry: boolea
         return block(scope, 'unavailable');
       }
     }
+    // A user can lock the desktop during either caption read, including
+    // the title-only case. Nothing from the previous desktop may escape.
+    signal.throwIfAborted();
+    if (source.locked()) return block(scope, 'locked');
     const result: Collection = choice;
     if (png) result.png = png;
     if (choice.title === 'shared') result.app = { name: first.name, title: first.title };
