@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const configStore = require('./config-store');
 const apiService = require('./api-service');
-const { atomicWriteJson, readResilientJson } = require('./resilient-json-store');
+const { atomicWriteJson, parseJsonFile } = require('./resilient-json-store');
 const { runtimeSessionId } = require('./runtime-session');
 const { captureSession, acknowledged } = require('./session-scope');
 const { version: clientVersion } = require('../../package.json');
@@ -17,12 +17,21 @@ class LifecycleService {
   }
 
   _readOutbox(scope) {
-    const { value } = readResilientJson(this._outboxPath());
-    return scope && value?.version === 2 && value.scope === scope && Array.isArray(value.events)
-      ? value.events.filter(event => event?.eventId && event.eventType === 'client_exit') : [];
+    // Never restore a stale backup containing already acknowledged events.
+    let value;
+    try { value = parseJsonFile(this._outboxPath()); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    }
+    if (value.version !== 2 || !Array.isArray(value.events)) throw new Error('invalid lifecycle outbox');
+    if (!scope || value.scope !== scope) return [];
+    // IDs must remain comparable across repeated JSON reads.
+    return value.events.filter(event => typeof event?.eventId === 'string'
+      && event.eventId && event.eventType === 'client_exit');
   }
 
-  _writeOutbox(events, scope = configStore.getQueueScope('lifecycle')) {
+  _writeOutbox(events, scope) {
     // A stale backup could replay acknowledged events. A verified, atomic
     // replacement suffices for this bounded outbox.
     atomicWriteJson(this._outboxPath(), { version: 2, scope, events: events.slice(-100) }, { backup: false });
@@ -34,29 +43,45 @@ class LifecycleService {
   }
 
   async flush() {
-    const deviceKey = configStore.get('deviceKey');
-    if (!deviceKey || configStore.sessionGeneration === null) return { sent: 0, pending: 0 };
-    const scope = configStore.getQueueScope('lifecycle');
-    if (this._flight?.scope === scope) return this._flight.promise;
-    if (!this._readOutbox(scope).length) return { sent: 0, pending: 0 };
+    let deviceKey, scope;
+    try {
+      deviceKey = configStore.get('deviceKey');
+      if (!deviceKey || configStore.sessionGeneration === null) return { sent: 0, pending: 0 };
+      scope = configStore.getQueueScope('lifecycle');
+      if (!scope) return { sent: 0, pending: 0 };
+      if (this._flight?.scope === scope) return this._flight.promise;
+      if (!this._readOutbox(scope).length) return { sent: 0, pending: 0 };
+    } catch {
+      return { sent: 0, pending: null };
+    }
     this.invalidateSession();
-    const flight = { scope, controller: new AbortController() };
+    const flight = { scope, controller: new AbortController(), sent: 0 };
     this._flight = flight;
-    flight.promise = this._flush(deviceKey, scope, flight.controller.signal)
+    flight.promise = this._flush(deviceKey, flight)
+      .catch(() => ({ sent: flight.sent, pending: null }))
       .finally(() => { if (this._flight === flight) this._flight = null; });
     return flight.promise;
   }
 
-  async _flush(deviceKey, scope, signal) {
+  async _flush(deviceKey, flight) {
+    const { scope, controller: { signal } } = flight;
     const sameSession = captureSession(configStore);
     const active = () => !signal.aborted && sameSession() && configStore.getQueueScope('lifecycle') === scope;
     const attempted = new Set();
-    let sent = 0;
     // An explicit exit may append while a startup retry is in progress. Read
     // the current list after every await, and remove only the acknowledged ID.
     while (active()) {
-      const event = this._readOutbox(scope).find(item => !attempted.has(item.eventId));
-      if (!event) break;
+      const events = this._readOutbox(scope);
+      // A failed read or atomic replacement after a receipt must retry the
+      // removal before sending again. Only one removal can be outstanding.
+      if (this._removal?.scope === scope) {
+        const remaining = events.filter(item => item.eventId !== this._removal.eventId);
+        if (remaining.length !== events.length) this._writeOutbox(remaining, scope);
+        this._removal = null;
+        continue;
+      }
+      const event = events.find(item => !attempted.has(item.eventId));
+      if (!event) return { sent: flight.sent, pending: events.length };
       attempted.add(event.eventId);
       let receipt;
       try {
@@ -66,28 +91,34 @@ class LifecycleService {
       }
       if (!active()) break;
       if (!acknowledged(receipt, 'eventId', event.eventId)) continue;
-      const latest = this._readOutbox(scope);
-      this._writeOutbox(latest.filter(item => item.eventId !== event.eventId), scope);
-      sent += 1;
+      this._removal = { scope, eventId: event.eventId };
+      flight.sent += 1;
     }
-    return { sent, pending: active() ? this._readOutbox(scope).length : 0 };
+    return { sent: flight.sent, pending: 0 };
   }
 
   async recordUserExit(source) {
-    if (!['tray', 'window_close'].includes(source) || !configStore.get('deviceKey')
-      || configStore.sessionGeneration === null) return { skipped: true };
-    const event = {
-      eventId: crypto.randomUUID(),
-      eventType: 'client_exit',
-      reason: 'user_requested',
-      source,
-      runtimeSessionId,
-      occurredAt: new Date().toISOString(),
-      clientVersion,
-    };
-    const events = this._readOutbox(configStore.getQueueScope('lifecycle'));
-    events.push(event);
-    this._writeOutbox(events);
+    if (!['tray', 'window_close'].includes(source)) return { skipped: true };
+    let event;
+    try {
+      if (!configStore.get('deviceKey') || configStore.sessionGeneration === null) return { skipped: true };
+      const scope = configStore.getQueueScope('lifecycle');
+      if (!scope) return { skipped: true };
+      const events = this._readOutbox(scope);
+      event = {
+        eventId: crypto.randomUUID(),
+        eventType: 'client_exit',
+        reason: 'user_requested',
+        source,
+        runtimeSessionId,
+        occurredAt: new Date().toISOString(),
+        clientVersion,
+      };
+      events.push(event);
+      this._writeOutbox(events, scope);
+    } catch {
+      return { skipped: true, queued: false };
+    }
 
     let timer;
     try {
@@ -103,7 +134,13 @@ class LifecycleService {
 
   ensureOutbox() {
     try {
-      if (!fs.existsSync(this._outboxPath())) this._writeOutbox([], null);
+      const file = this._outboxPath();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      try {
+        fs.writeFileSync(file, JSON.stringify({ version: 2, scope: null, events: [] }) + '\n', { flag: 'wx' });
+      } catch (error) {
+        return error?.code === 'EEXIST' && fs.statSync(file).isFile();
+      }
       return true;
     } catch {
       // Keep read-only configurations usable. Never claim an event was queued.

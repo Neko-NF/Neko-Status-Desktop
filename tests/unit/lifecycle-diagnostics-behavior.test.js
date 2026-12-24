@@ -8,7 +8,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 
 test('explicit exit is persisted before the bounded send and excludes non-user exits', () => {
   const source = read('src/main/lifecycle-service.js');
-  const writeIndex = source.indexOf('this._writeOutbox(events)');
+  const writeIndex = source.indexOf('this._writeOutbox(events, scope)');
   const flushIndex = source.indexOf('this.flush()', writeIndex);
   assert.ok(writeIndex >= 0 && flushIndex > writeIndex);
   assert.match(source, /\['tray', 'window_close'\]\.includes\(source\)/);
