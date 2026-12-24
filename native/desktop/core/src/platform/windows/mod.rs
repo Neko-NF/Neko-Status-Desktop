@@ -117,9 +117,11 @@ pub fn power() -> (Option<bool>, Option<u8>) {
 }
 
 fn idle(now: u32, last: u32) -> bool {
-    // Both tick counters are 32-bit milliseconds. Reject a slightly newer
-    // event caused by an input race, while tolerating a 49-day wraparound.
-    (300_000..=i32::MAX as u32).contains(&now.wrapping_sub(last))
+    // GetLastInputInfo and GetTickCount wrap after ~49.7 days. A last
+    // event up to one second ahead can be an input timestamp race. Exclude
+    // only that window, not the entire upper half of the unsigned range.
+    const RACE_MS: u32 = 1_000;
+    (300_000..=u32::MAX - RACE_MS).contains(&now.wrapping_sub(last))
 }
 
 pub fn away() -> bool {
@@ -154,5 +156,13 @@ mod tests {
         assert!(!idle(100, 101));
         assert!(!idle(10, u32::MAX - 200));
         assert!(idle(10, u32::MAX - 300_000));
+    }
+
+    #[test]
+    fn a_month_without_input_stays_away_and_wrap_preserves_the_threshold() {
+        assert!(idle(30 * 24 * 60 * 60 * 1_000, 0));
+        assert!(!idle(250_000, u32::MAX - 49_998));
+        assert!(idle(250_000, u32::MAX - 49_999));
+        assert!(!idle(u32::MAX - 1, 10));
     }
 }
