@@ -97,7 +97,10 @@ function pause() {
   void dispatch({ kind:'pause' }).then(reply => {
     if (!reply) return;
     if (page === 'access' || page === 'simulate') move('home',false);
-    message('已暂停，不会自动恢复。',true);
+    // Home already gives the result and the live region announces the new
+    // stage. A duplicate banner would move the control under the pointer.
+    if (page !== 'home' || s.stage !== 'paused') message('已暂停，不会自动恢复。',true);
+    else message();
   });
 }
 

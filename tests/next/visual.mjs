@@ -186,8 +186,13 @@ async function verifyFailureAndFocus() {
   for (const [width,height] of [[344,401],[360,410],[360,420]]) {
     const paused = await render('protected',{width,height});
     try {
+      const before=await paused.page.locator('#primary-action').boundingBox();
       await paused.page.keyboard.press('Control+Period');
-      await paused.page.waitForSelector('#message.success');
+      await paused.page.waitForSelector('#scene[data-stage="paused"]');
+      assert.equal(await paused.page.innerText('#line'),'不会自动恢复分享');
+      assert.equal(await paused.page.textContent('#announce'),'已暂停');
+      assert.equal(await paused.page.locator('#message').isVisible(),false);
+      assert.deepEqual(await paused.page.locator('#primary-action').boundingBox(),before);
       assert.ok(await compactSummary(paused.page));
       assert.ok(await paused.page.evaluate(()=>{
         const pane=document.getElementById('content');
