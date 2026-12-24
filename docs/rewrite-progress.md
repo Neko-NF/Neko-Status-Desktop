@@ -424,3 +424,8 @@
 
 - [窗口脚本](rewrite/native-windows.md)追加独立临时目录和回环监听，拒绝已变化的主文件，复核备份重新勾选，检查旧配置保真、新地址保留和分享保持关闭。独立检查员完成 26 组脚本模拟、4 个小窗栅格与可访问性检查和 1 个同字段存储试验。本地再次通过 PowerShell 语法检查。
 - Rust 端 `fb03054` 对隔离服务端 `1d1303e` 完成登录、配对、两次上报、一次图像留存和一次退出，临时库清理完成。下一步核对 Windows 实际 UIA 和 TypeScript 对照。回退点 `fb03054`。部署端未结问题检查未完成。
+
+## 归档可复查的第一批原始测量
+
+- [Linux](rewrite/performance-linux.md)共 3,495 行，原版和新版各 16 组。[Windows](rewrite/performance-windows.md)第三轮探针 10 次会话。分别独立打包、逐字节比对，再从提交目录核验 15 个 Python 测试和 4 组 Node 测试，拒绝夹带字段和不完整数据。探针不判定性能。SHA-256 顺次为 `60cf4a441f20707f5b1ac25bd92385f5d999cd3bf0c6b2b99ff733cfdfda35d6`、`c5d23ac094822603f56477e0da030c032f162bbc42a50f7e6fee03a60ebcd599` 和 `a56617236b277b17b27bc738c9245888f1daa9901405afffc77b7c0affba79d7`。
+- `fb03054` TypeScript 对隔离服务端的 HTTP 和数据库结果与 Rust 一致。下一步检查重采样时钟与前台试算。回退点 `3b92470`。部署端未结问题检查未完成。

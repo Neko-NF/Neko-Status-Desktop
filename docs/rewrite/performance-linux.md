@@ -119,3 +119,12 @@ python3 -B "$lab/summary.py" "$work/results" "$work/native" --require-series
 使用 `npm run build:next:linux -- --bench --keep-window` 生成 `dist/bench-keep/linux-unpacked/neko-next`，省略 `--keep-window` 生成 `dist/bench-release/linux-unpacked/neko-next`。分别传入 `web`、`electron` 以及 `--actions scripts/performance/linux/web.json`。同一 [输入序列](../../scripts/performance/linux/web.json) 在 1280 × 840 窗口按 Ctrl + Enter，填写隔离服务地址与合成密钥，经过真实验证页，手动只勾选设备状态后开始。未绕过确认、读取用户输入或改动生产时钟。默认体验组不执行该序列。
 
 两份发行目录来自 `2bfe589`。在独立隔离显示上先各试一次，保留窗口版通过上报、收窗、重新启动唤回和退出，释放窗口版通过断线、单次恢复与退出。预检不计入正式数据。
+
+## 第一批可以逐行复查的正式组
+
+|候选|版本|完整场景|原始读数|共同组一小时的确认响应|
+|---|---|---:|---:|---:|
+|[原版](evidence/performance/series/linux-baseline.zip)|`8334925`|16|1,744|357|
+|[保留窗口的新版](evidence/performance/series/linux-web.zip)|`eedf5c1`|16|1,751|359|
+
+这批为先导试验之后的独立发行构建。两者使用同一采集脚本。实际确认次数、启动时的授权步骤与原版探测任务存在差异。每包保留 16 对 CSV 和 JSON、当时的汇总及外部清单副本。原始列为 Linux 指标，隐藏窗口也未连接桌面托盘宿主。先核对[摘要](evidence/performance/series/SHA256SUMS)，再用[独立复算脚本](../../scripts/performance/archive/README.md)重算单候选汇总。可复算不代表符合性能目标。

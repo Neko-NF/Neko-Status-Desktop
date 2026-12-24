@@ -136,3 +136,12 @@ $actions = @{
 - 同一时刻先求全树专用工作集、Private Bytes 各自总和，再按 MiB 分别报告。不要相加，也不加含共享页的普通工作集。CPU 取相同进程实例两次 [100 纳秒累计量的差值](https://learn.microsoft.com/en-us/windows/win32/perfctrs/calculating-counter-values)，除以时钟差和逻辑处理器数。任一实例没有前值时整树 CPU 该点留空。短于采样周期的子进程和瞬态峰值可能漏采，退出瞬间和系统共享服务的 CPU 无法精确归属。对异常结果另开更短周期的等条件实验，核对 `readMs`、缺测与系统追踪。
 - `runs` 保留稳定时长、有效样本数、错失读数、每项中位数、最近秩 P95、峰值、线程、句柄、安装逻辑字节数与按角色统计。角色统计只含该角色实际存在的时刻，不能相加代替同时刻总量。`groups` 对每轮中位数再取中位数、范围，`comparisons` 同时相对原始和优化后 Electron 算 `(候选 − 对照) ÷ 对照`。首轮目标仍为托盘专用工作集 −40%、主界面 −20%、冷启与恢复时延最多 +10%。共用负载下，实际频率少于对照且超过一个边界任务的偏差时标记 `lower-actual-cadence`。任何缺测、无法归属或验证不全都阻止自动判定达标。即使数字通过，仍须核对任务确实完成、版本功能一致及轮间波动。
 - 截止本分支首次交付，Linux 已用微软校验过的 PowerShell 7.4.19、Node 24 运行合成进程树、时间、JSONL 往返和统计测试。旧 PDH 实现曾通过 MinGW x64 静态布局检查，在托管主机上遇到无效实例，且未能注册 Process V2，已换用 PerfProc 原始行。应用协议模拟器曾以成功和业务拒绝各一次核验计数，PowerShell 读到 2 请求、1 确认、0 截图、0 退出。Windows 原生计数器、真实可操作性、安装升级、休眠、多屏、托盘及全部同机相对指标仍待隔离 Windows 实测。
+
+## 可离线复查的原始数据
+
+[第三轮探针](evidence/performance/series/probe3.json.gz)保留 [运行 51663047326](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51663047326) 的十个短会话、环境和当时的 JSON、Markdown 汇总。与[摘要](evidence/performance/series/SHA256SUMS)核对后，使用[离线脚本](../../scripts/performance/windows-evidence/README.md)校验并提取到独立目录。程序分别保存原始文件、现行统计与计时拆分。十个短会话可用来复查采集流程，不能回答相对原版的改善幅度。
+
+```sh
+(cd docs/rewrite/evidence/performance/series && sha256sum -c SHA256SUMS)
+node scripts/performance/windows-evidence/archive.mjs verify docs/rewrite/evidence/performance/series/probe3.json.gz
+```
