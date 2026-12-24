@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -138,11 +138,22 @@ pub fn profile_path() -> PathBuf {
     profile_dir().join("profile.v1.json")
 }
 
-pub fn load_profile() -> AgentProfile {
-    fs::read_to_string(profile_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+pub fn load_profile() -> io::Result<Option<AgentProfile>> {
+    read_profile(&profile_path())
+}
+
+fn read_profile(path: &Path) -> io::Result<Option<AgentProfile>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let profile: AgentProfile =
+        serde_json::from_slice(&data).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    if profile.protocol_version != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(profile))
 }
 
 pub fn save_profile(profile: &AgentProfile) -> io::Result<()> {
@@ -260,7 +271,46 @@ pub fn unprotect_token(encoded: &str) -> io::Result<String> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{protect_token, unprotect_token};
+    use super::{protect_token, read_profile, unprotect_token, AgentProfile};
+    use std::{fs, io::ErrorKind, os::windows::fs::OpenOptionsExt};
+
+    #[test]
+    fn only_a_missing_profile_permits_first_use() {
+        let root = std::env::temp_dir().join(format!("neko-agent-read-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("profile.v1.json");
+        assert!(read_profile(&path).unwrap().is_none());
+        for bytes in [b"{".as_slice(), b"{}", &[0xff]] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                read_profile(&path).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        let mut profile = AgentProfile {
+            protocol_version: 2,
+            background_enabled: true,
+            ..Default::default()
+        };
+        fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert_eq!(
+            read_profile(&path).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        profile.protocol_version = 1;
+        fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(read_profile(&path).is_err());
+        drop(exclusive);
+        assert!(read_profile(&path).unwrap().unwrap().background_enabled);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn dpapi_round_trips_agent_token() {

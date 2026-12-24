@@ -374,7 +374,11 @@ fn handle_command(state: &Arc<RuntimeState>, command: Command) -> Reply {
                 let mut profile = state.profile.write().unwrap();
                 clear_activity_identity(&mut profile);
                 let snapshot = profile.clone();
-                if let Err(error) = save_profile(&snapshot) {
+                let saved = save_profile(&snapshot);
+                drop(profile);
+                let synced = crate::startup::sync_autostart(&snapshot);
+                crate::network::purge_private_cache(&snapshot);
+                if let Err(error) = saved {
                     return Reply {
                         ok: false,
                         data: json!({
@@ -385,9 +389,17 @@ fn handle_command(state: &Arc<RuntimeState>, command: Command) -> Reply {
                         }),
                     };
                 }
-                drop(profile);
-                let _ = crate::startup::sync_autostart(&snapshot);
-                crate::network::purge_private_cache(&snapshot);
+                if synced.is_err() {
+                    return Reply {
+                        ok: false,
+                        data: json!({
+                            "code":"AUTOSTART_SYNC_FAILED",
+                            "message":"本机凭据已清除，无法确认登录启动项已移除",
+                            "shuttingDown":true,
+                            "reason":reason
+                        }),
+                    };
+                }
             }
             Reply {
                 ok: true,
@@ -500,6 +512,12 @@ fn provision(state: &Arc<RuntimeState>, payload: Value) -> Reply {
     };
     let current = state.profile.read().unwrap().clone();
     let (mut next, identity_changed, token) = merge_profile_patch(&current, patch);
+    if next.protocol_version != 1 {
+        return Reply {
+            ok: false,
+            data: json!({"code":"UNSUPPORTED_PROTOCOL"}),
+        };
+    }
     let token_changed = token.is_some();
     let receiver_switch_changed = current.feature_enabled != next.feature_enabled;
     if let Some(token) = token {
@@ -560,7 +578,15 @@ fn provision(state: &Arc<RuntimeState>, payload: Value) -> Reply {
         state.sync_profile_switch_health(&current, &next);
     }
     drop(current_profile);
-    let _ = crate::startup::sync_autostart(&state.profile.read().unwrap());
+    if crate::startup::sync_autostart(&next).is_err() {
+        return Reply {
+            ok: false,
+            data: json!({
+                "code":"AUTOSTART_SYNC_FAILED",
+                "message":"配置已保存，无法同步登录启动项。请检查 Windows 启动应用中的冲突或权限。"
+            }),
+        };
+    }
     Reply {
         ok: true,
         data: status_json(state),

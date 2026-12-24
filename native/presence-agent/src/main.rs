@@ -35,7 +35,7 @@ fn mutex_wait_acquired(result: u32) -> bool {
 #[cfg(windows)]
 fn main() {
     use crate::{
-        config::{clear_activity_identity, load_profile, save_profile},
+        config::{clear_activity_identity, load_profile, save_profile, AgentProfile},
         detector::{ActivityDetector, SAMPLE_INTERVAL_MS},
         runtime::RuntimeState,
         tray::AgentTray,
@@ -143,16 +143,24 @@ fn main() {
                 }
             }
         }
-        let mut profile = load_profile();
-        clear_activity_identity(&mut profile);
-        let saved = save_profile(&profile);
-        let _ = startup::sync_autostart(&profile);
+        // Explicit revocation also cleans the known cache and our own Run
+        // value if the file is absent. Never replace an unreadable profile.
+        let mut profile = AgentProfile::default();
+        let saved = load_profile().and_then(|stored| {
+            if let Some(existing) = stored {
+                profile = existing;
+                clear_activity_identity(&mut profile);
+                save_profile(&profile)?;
+            }
+            Ok(())
+        });
+        let synced = startup::sync_autostart(&profile);
         network::purge_private_cache(&profile);
         unsafe {
             ReleaseMutex(cleanup_mutex);
             CloseHandle(cleanup_mutex);
         }
-        if let Err(error) = saved {
+        if let Err(error) = saved.and(synced) {
             eprintln!("failed to clear activity identity: {error}");
             std::process::exit(4);
         }
@@ -172,10 +180,21 @@ fn main() {
         return;
     }
 
-    let profile = load_profile();
-    let _ = startup::sync_autostart(&profile);
+    let (profile, launched_background) = match startup::prepare(&args) {
+        Ok(Some(launch)) => launch,
+        stopped => {
+            unsafe {
+                ReleaseMutex(mutex);
+                CloseHandle(mutex);
+            }
+            if let Err(error) = stopped {
+                eprintln!("failed to prepare Agent startup: {error}");
+                std::process::exit(4);
+            }
+            return;
+        }
+    };
     let state = Arc::new(RuntimeState::new(profile));
-    let launched_background = args.iter().any(|arg| arg == "--background");
     state
         .launched_background
         .store(launched_background, Ordering::Relaxed);
@@ -251,8 +270,7 @@ fn main() {
                 DispatchMessageW(&message);
             }
         }
-        if !launched_background
-            && !profile.background_enabled
+        if !profile.background_enabled
             && !state.client_connected.load(Ordering::Relaxed)
             && started_at.elapsed() > Duration::from_secs(15)
         {
