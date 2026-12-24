@@ -236,6 +236,61 @@ fn invalid_or_ambiguous_rules_block_fallback_to_weaker_backup() {
 }
 
 #[test]
+fn duplicate_legacy_members_or_excessive_structure_stop_the_entire_search() {
+    for doc in [
+        r#"{"privacyRules":["Private.exe"],"\u0070rivacyRules":[]}"#.to_owned(),
+        r#"{"privacyRules":["Private.exe"],"privacyRules":[],"themeMode":"dark""#.to_owned(),
+        r#"{"themeMode":"dark","th\u0065meMode":"light"}"#.to_owned(),
+        r#"{"_secure":{"values":{"streamKey":"synthetic","stream\u004bey":null}}}"#.to_owned(),
+        r#"{"themeMode":"dark","other":[{"🚀":1,"\ud83d\ude80":2}]}"#.to_owned(),
+        format!(
+            r#"{{"themeMode":"dark","deep":{}0{}}}"#,
+            "[".repeat(512),
+            "]".repeat(512)
+        ),
+        format!(
+            r#"{{"themeMode":"dark","wide":[{}0]}}"#,
+            "0,".repeat(65_536)
+        ),
+    ] {
+        let weak = r#"{"privacyRules":[]}"#;
+        for (main, backup) in [(doc.as_str(), weak), ("{", doc.as_str())] {
+            let mut f = setup();
+            let other = f.old.with_extension("second");
+            fs::write(&other, weak).unwrap();
+            f.store.legacy_files.push(other);
+            fs::write(&f.old, main).unwrap();
+            fs::write(files::backup(&f.old), backup).unwrap();
+            let state = f.store.read();
+            assert_eq!(state.legacy, Legacy::Damaged);
+            assert!(state.warning && state.prior_features.is_empty());
+            assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+            assert!(!f.folder.exists());
+            assert_eq!(fs::read_to_string(&f.old).unwrap(), main);
+            assert_eq!(fs::read_to_string(files::backup(&f.old)).unwrap(), backup);
+        }
+    }
+}
+
+#[test]
+fn legacy_names_are_local_to_each_object_and_string_contents_are_not_keys() {
+    let f = setup();
+    let doc = r#"{
+        "\u0070rivacyRules":["Private.exe"],
+        "nested":[{"privacyRules":[]},{"privacyRules":"},\"privacyRules\":[\\]"}],
+        "streamConfig":{"streamKey":null},
+        "_secure":{"values":{"streamKey":"synthetic"}},
+        "other":[true,false,null,-2,3,0.25,"international"]
+    }"#;
+    fs::write(&f.old, format!("\u{feff}{doc}")).unwrap();
+    let state = f.store.read();
+    assert!(!state.warning);
+    assert_eq!(state.legacy, Legacy::Available);
+    assert_eq!(state.prior_features, [PriorFeature::Stream]);
+    assert_eq!(f.store.migration(true).unwrap().excluded, ["Private.exe"]);
+}
+
+#[test]
 fn import_combines_restrictions_and_preserves_destination_key_channel_and_motion() {
     let f = setup();
     let mut p = paired();
@@ -361,6 +416,72 @@ fn stale_backup_with_a_key_is_never_decrypted_even_when_primary_is_missing() {
     let state = f.store.read();
     assert!(state.profile.key.is_none() && state.warning);
     assert_eq!(state.profile.prefs.theme, Theme::Dark);
+}
+
+#[test]
+fn ambiguous_primaries_cannot_authorize_a_key_or_replace_either_copy() {
+    for prefix in [
+        r#"{"version":2,"#,
+        r#"{"\u0065xcluded":["Extra.exe"],"#,
+        r#"{"protected\u004bey":null,"#,
+        r#"{"endpoint":"https://other.example","#,
+        r#"{"prefs":{"theme":"light","th\u0065me":"dark"},"#,
+    ] {
+        let mut f = setup();
+        f.store.write(&paired()).unwrap();
+        let backup = fs::read_to_string(&f.primary).unwrap();
+        fs::write(&f.backup, &backup).unwrap();
+        let ambiguous = backup.replacen('{', prefix, 1);
+        fs::write(&f.primary, &ambiguous).unwrap();
+        f.store.vault = Some(Box::new(NoCalls));
+        let state = f.store.read();
+        assert!(state.warning && state.storage_blocked && state.locked);
+        assert!(state.profile.key.is_none());
+        assert_eq!(state.profile.excluded, ["Private.exe"]);
+        assert_eq!(f.store.check_pairing(&state.profile), Err(Issue::Storage));
+        assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(fs::read_to_string(&f.primary).unwrap(), ambiguous);
+        assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup);
+    }
+}
+
+#[test]
+fn duplicate_fields_discovered_after_a_clean_read_block_preflight_and_writes() {
+    for backup in [false, true] {
+        for field in [
+            r#"{"version":2,"#,
+            r#"{"protectedKey":"synthetic","#,
+            r#"{"excluded":["Private.exe"],"#,
+            r#""prefs":{"th\u0065me":"dark","#,
+        ] {
+            let f = setup();
+            f.store.write(&Profile::default()).unwrap();
+            let expected = f.store.read().profile;
+            f.store.check_pairing(&expected).unwrap();
+            let original = fs::read_to_string(&f.primary).unwrap();
+            let from = if field.starts_with('{') {
+                "{"
+            } else {
+                r#""prefs":{"#
+            };
+            let ambiguous = original.replacen(from, field, 1);
+            assert_ne!(ambiguous, original);
+            let path = if backup { &f.backup } else { &f.primary };
+            fs::write(path, &ambiguous).unwrap();
+            assert_eq!(f.store.check_pairing(&expected), Err(Issue::Storage));
+            assert_eq!(f.store.write(&expected), Err(Issue::Storage));
+            assert_eq!(fs::read_to_string(path).unwrap(), ambiguous);
+            if backup {
+                assert_eq!(fs::read_to_string(&f.primary).unwrap(), original);
+                fs::write(&f.primary, r#"{"version":"#).unwrap();
+            }
+            let state = f.store.read();
+            assert!(state.warning && state.storage_blocked && state.profile.key.is_none());
+            assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+            assert_eq!(fs::read_to_string(path).unwrap(), ambiguous);
+        }
+    }
 }
 
 #[test]

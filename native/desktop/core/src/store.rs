@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 mod files;
 mod lease;
 mod legacy;
+mod structure;
 #[cfg(test)]
 mod tests;
 mod vault;
@@ -119,17 +120,24 @@ fn load(path: &Path) -> Loaded {
         loaded.write_blocked = true;
         return loaded;
     }
-    // Serde also accepts positional tuples for structs. Require objects at
-    // each level. Decode again from bytes to reject duplicate named fields.
+    // A repeated version or protectedKey could mask a newer schema or a
+    // credential. Never authorize or overwrite either ambiguous copy.
+    match structure::inspect(data) {
+        structure::Structure::Checked => {}
+        structure::Structure::Damaged => return loaded,
+        structure::Structure::Ambiguous => loaded.write_blocked = true,
+    }
     if let Ok(root) = serde_json::from_slice::<Value>(data) {
-        if root.get("prefs").is_some_and(Value::is_object) {
-            loaded.stored = serde_json::from_slice::<Stored>(data)
+        loaded.write_blocked |= root.get("version").is_some_and(|v| v != 1);
+        let protected = root.get("protectedKey").is_some_and(|v| !v.is_null());
+        // Serde also accepts positional tuples for structs. Require objects
+        // at both levels before consuming the checked map.
+        if !loaded.write_blocked && root.get("prefs").is_some_and(Value::is_object) {
+            loaded.stored = serde_json::from_value::<Stored>(root)
                 .ok()
                 .and_then(|s| s.checked().ok());
         }
-        loaded.write_blocked = root.get("version").is_some_and(|v| v != 1);
-        loaded.locked =
-            loaded.stored.is_none() && root.get("protectedKey").is_some_and(|v| !v.is_null());
+        loaded.locked = loaded.stored.is_none() && protected;
     }
     loaded
 }

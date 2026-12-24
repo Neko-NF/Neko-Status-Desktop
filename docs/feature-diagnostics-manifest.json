@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/core/src/store/structure.rs", "diagnostics": "none", "reason": "仅在内存中校验配置成员唯一性和结构上限，不记录键名、配置或路径。" },
     { "source": "native/desktop/window/build.rs", "diagnostics": "none", "reason": "编译期转换仓库内的插图、主题和图标，不处理用户数据。" },
     { "source": "native/desktop/window/src/linux.rs", "diagnostics": "none", "reason": "监听本机单实例唤回及 Linux 托盘菜单，不发送遥测。" },
     { "source": "native/desktop/window/src/windows.rs", "diagnostics": "none", "reason": "呈现 Windows 托盘与系统高对比色，不读取用户窗口内容。" },

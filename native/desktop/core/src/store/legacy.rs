@@ -1,6 +1,6 @@
 //! Discover one complete legacy profile. Only display preferences and
 //! case-insensitive exclusions may cross into the new one.
-use super::{Profile, files};
+use super::{Profile, files, structure};
 use crate::{
     model::{INTERVALS, Issue, Legacy, PriorFeature, Theme},
     validate::valid_rule,
@@ -125,13 +125,7 @@ impl<'de> Deserialize<'de> for Fields {
                                 .find(|n| Some(f64::from(*n)) == seconds);
                         }
                         "privacyRules" => {
-                            // Duplicate JSON keys must not hide an earlier exclusion.
-                            let list = rules(map.next_value()?);
-                            old.excluded = Some(if old.excluded.is_some() {
-                                Err(Issue::Legacy)
-                            } else {
-                                list
-                            });
+                            old.excluded = Some(rules(map.next_value()?));
                         }
                         "enableActivityFeature"
                         | "enableActivityPublishing"
@@ -189,10 +183,22 @@ pub(super) fn scan(files: &[PathBuf]) -> Scan {
         for path in [primary, &files::backup(primary)] {
             let parsed = match files::read(path, files::MAX_LEGACY) {
                 Ok(None) => continue,
-                Ok(Some(bytes)) => std::str::from_utf8(&bytes).ok().and_then(|text| {
-                    serde_json::from_str::<Fields>(text.strip_prefix('\u{feff}').unwrap_or(text))
-                        .ok()
-                }),
+                Ok(Some(bytes)) => {
+                    let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                    match structure::inspect(data) {
+                        structure::Structure::Checked => {
+                            serde_json::from_slice::<Fields>(data).ok()
+                        }
+                        structure::Structure::Damaged => None,
+                        structure::Structure::Ambiguous => {
+                            // A hidden exclusion must not be replaced with an
+                            // older backup or a different account's settings.
+                            found.warning = true;
+                            found.legacy = Legacy::Damaged;
+                            return found;
+                        }
+                    }
+                }
                 Err(_) => None,
             };
             let Some(old) = parsed.filter(|f| f.recognized) else {
