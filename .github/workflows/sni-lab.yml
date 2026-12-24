@@ -1,0 +1,106 @@
+name: Isolated Linux SNI comparison
+
+on:
+  push:
+    branches: [rewrite-v2-lab]
+    paths:
+      - .github/workflows/sni-lab.yml
+      - scripts/performance/sni-lab/plan.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neko-sni-lab
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'Neko-NF/Neko-Status-Desktop' && github.ref == 'refs/heads/rewrite-v2-lab'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 345
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require the fixed plan and an isolated, disposable runner
+        id: plan
+        env:
+          KIND: ${{ runner.environment }}
+        run: |
+          test "$KIND" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'NEKO_LAB_RUNNER=%s\n' "$KIND" >> "$GITHUB_ENV"
+          plan=scripts/performance/sni-lab/plan.txt
+          if cmp -s "$plan" <(printf 'probe\n'); then
+            echo 'mode=probe' >> "$GITHUB_OUTPUT"
+          elif cmp -s "$plan" <(printf 'full\n'); then
+            echo 'mode=full' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Expected a single line of probe or full'
+            exit 1
+          fi
+          bash scripts/performance/sni-lab/prepare.sh
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Build release candidates with benchmark event counters
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:next:linux -- --bench
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/neko-lab/target"
+          cargo +stable build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native --features bench
+          install -Dm755 "$CARGO_TARGET_DIR/release/NekoNextNative" "$RUNNER_TEMP/neko-lab/native/NekoNextNative"
+          git diff --exit-code --quiet HEAD
+      - name: Measure and verify probe
+        run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sni-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neko-lab/verified/probe/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Measure and verify quick
+        if: steps.plan.outputs.mode == 'full'
+        run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py quick
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.mode == 'full'
+        with:
+          name: sni-quick-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neko-lab/verified/quick/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Measure and verify steady
+        if: steps.plan.outputs.mode == 'full'
+        run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py steady
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.mode == 'full'
+        with:
+          name: sni-steady-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neko-lab/verified/steady/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Measure and verify resident
+        if: steps.plan.outputs.mode == 'full'
+        run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py resident
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.mode == 'full'
+        with:
+          name: sni-resident-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neko-lab/verified/resident/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Recheck all 32 formal rounds together
+        if: steps.plan.outputs.mode == 'full'
+        run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py complete
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.mode == 'full'
+        with:
+          name: sni-complete-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/neko-lab/verified/complete/
+          if-no-files-found: error
+          retention-days: 7

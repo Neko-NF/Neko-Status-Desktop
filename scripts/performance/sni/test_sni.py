@@ -36,6 +36,18 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(menu_state(menu_items(layout('正在确认', True))), 'pending')
         self.assertEqual(menu_state(menu_items(layout('分享中 · 允许标题，截图关闭', True))), 'pending')
 
+    def test_only_inactive_electron_may_omit_pause(self):
+        own = menu_items(layout())
+        del own['暂停分享']
+        self.assertEqual(menu_state(own), 'pending')
+        self.assertEqual(menu_state(own, electron=True), 'local')
+        live = menu_items(layout('分享中 · 仅设备状态', True))
+        self.assertEqual(menu_state(live, electron=True), 'sharing')
+        del live['暂停分享']
+        self.assertEqual(menu_state(live, electron=True), 'pending')
+        del own['退出 Neko']
+        self.assertEqual(menu_state(own, electron=True), 'pending')
+
     def test_missing_ambiguous_and_disabled_items(self):
         for item in [(2, {'label': '暂停分享'}, []), (99, {'label': '打开 Neko'}, [])]:
             tree = layout()

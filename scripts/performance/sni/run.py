@@ -16,16 +16,26 @@ import time
 
 HERE = Path(__file__).resolve().parent
 LAB = Path('/lab/scripts/performance')
-PROGRAMS = {'native': 'NekoNextNative', 'tauri': 'NekoNextTauri'}
+PROGRAMS = {'native': 'NekoNextNative', 'tauri': 'NekoNextTauri', 'electron': 'neko-next'}
 OPS = ('registered', 'state', 'activate', 'open', 'pause', 'quit', 'loss')
+
+
+def file_sha256(path):
+    # The Jammy runner's system Python 3.10 has PyGObject but no hashlib.file_digest.
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def sandbox(measure=None):
     parser = argparse.ArgumentParser(description=measure.__doc__ if measure else __doc__, allow_abbrev=False)
-    parser.add_argument('variant', choices=PROGRAMS)
+    parser.add_argument('variant', choices=PROGRAMS if measure else ('native', 'tauri'))
     parser.add_argument('program', type=lambda v: Path(v).resolve(strict=True))
     if measure:
         measure.options(parser)
+        parser.add_argument('--ubuntu-kit', type=Path, help='isolated lab dependencies from the signed Jammy archive')
     else:
         parser.add_argument('--case', choices=('controls', 'loss', 'exit', 'absent', 'no-bus'), default='controls')
     parser.add_argument('--gtk-runtime', type=lambda v: Path(v).resolve(strict=True),
@@ -74,6 +84,20 @@ def sandbox(measure=None):
         if not source:
             parser.error('missing ' + name)
         argv += ['--ro-bind', Path(source).resolve(), '/tools/' + name]
+    if measure and args.ubuntu_kit:
+        kit = args.ubuntu_kit.resolve(strict=True)
+        if (args.variant == 'tauri' or kit != Path(os.environ['RUNNER_TEMP']).resolve() / 'neko-lab/kit'):
+            parser.error('expected the temporary Ubuntu lab kit')
+        # Expose individual tools and packaged libraries only. Keep the host's
+        # account, checkout, credentials, package cache and session outside.
+        for name in ('xdpyinfo', 'xauth'):
+            argv += ['--ro-bind', kit / 'usr/bin' / name, '/tools/' + name]
+        argv += ['--ro-bind', kit / 'usr/share/fonts/opentype/noto', '/tools/fonts',
+                 '--ro-bind', kit / 'fonts.conf', '/tools/fonts.conf',
+                 '--ro-bind', kit / 'usr/lib/x86_64-linux-gnu', '/tools/lib',
+                 '--ro-bind', kit / 'usr/lib/python3/dist-packages/gi', '/tools/python/gi']
+        env.update(LD_LIBRARY_PATH='/tools/lib', GI_TYPELIB_PATH='/tools/lib/girepository-1.0',
+                   FONTCONFIG_FILE='/tools/fonts.conf')
     scripts = {'linux': ('bench.py', 'fixture.mjs', 'metrics.py', 'x11.py', 'native.json', 'web.json'),
                'sni': ('run.py', 'measure.py', 'watcher.py', 'scenario.py'),
                'webkit': ('measure.py', 'engine.py')}
@@ -81,8 +105,16 @@ def sandbox(measure=None):
         for name in names:
             argv += ['--ro-bind', HERE.parent / directory / name, LAB / directory / name]
     root = HERE.parents[2]
-    argv += ['--ro-bind', root / 'tests/next/server.mjs', '/lab/tests/next/server.mjs',
-             '--ro-bind', exe, '/app/' + exe.name, '--chdir', '/tmp']
+    argv += ['--ro-bind', root / 'tests/next/server.mjs', '/lab/tests/next/server.mjs', '--chdir', '/tmp']
+    if args.variant == 'electron':
+        # Electron needs its complete clean release directory, including ASAR.
+        if (exe.parent != root / 'dist/bench-release/linux-unpacked'
+                or not (exe.parent / 'resources/app.asar').is_file()
+                or any(p.is_symlink() for p in exe.parent.rglob('*'))):
+            parser.error('expected the unpacked window-release benchmark')
+        argv += ['--ro-bind', exe.parent, '/app']
+    else:
+        argv += ['--ro-bind', exe, '/app/' + exe.name]
 
     # Synthetic local identity only. No /home, /run services, system account or real machine id.
     with ExitStack() as stack:
@@ -151,8 +183,7 @@ def service(variant, case, program, timeout, extra):
                     child.kill()
             if case == 'measure':
                 finalize(report, before, support(daemon.pid))
-            with program.open('rb') as binary:
-                report.update(variant=variant, case=case, sha256=hashlib.file_digest(binary, 'sha256').hexdigest())
+            report.update(variant=variant, case=case, sha256=file_sha256(program))
             print(json.dumps(report, sort_keys=True))
             return 0 if report['ok'] else 1
 
@@ -177,6 +208,8 @@ if __name__ == '__main__':
     if HERE != LAB / 'sni':
         sys.exit(sandbox())
     sys.path[:0] = [str(HERE), str(LAB / 'linux'), str(LAB)]
+    if Path('/tools/python/gi').is_dir():
+        sys.path.insert(0, '/tools/python')
     role, variant, case, timeout, *extra = sys.argv[1:]
     program = Path('/app') / PROGRAMS[variant]
     if role == 'panel':

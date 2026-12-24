@@ -84,8 +84,10 @@ def menu_items(tree):
     return labels
 
 
-def menu_state(items):
-    if not all(text in items for text in LABELS.values()):
+def menu_state(items, *, electron=False):
+    # Electron omits the pause action while local. Other hosts disable it.
+    # A live grant must always have a reachable enabled pause action.
+    if not all(LABELS[k] in items for k in ('open', 'quit')):
         return 'pending'
     if not all(items[LABELS[k]][1] for k in ('open', 'quit')):
         return 'pending'
@@ -96,7 +98,10 @@ def menu_state(items):
         return 'pending'
     text, = matches
     state, enabled = phases[text]
-    if items[text][1] or items[LABELS['pause']][1] != enabled:
+    pause = items.get(LABELS['pause'])
+    if items[text][1] or (pause is None and (not electron or enabled)):
+        return 'pending'
+    if pause is not None and pause[1] != enabled:
         return 'pending'
     return state
 
@@ -188,7 +193,7 @@ class Watcher:
                        GLib.Variant('(iias)', (0, 1, ['label', 'enabled', 'visible'])))
         items = menu_items(tree)
         if op == 'state':
-            return menu_state(items)
+            return menu_state(items, electron=self.program == Path('/app/neko-next'))
 
         # Menu ids can change on every update. Resolve immediately before use.
         require(op in LABELS, 'unknown command')

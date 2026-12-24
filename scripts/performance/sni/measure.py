@@ -6,6 +6,7 @@ from unittest.mock import patch
 import hashlib
 import json
 import os
+import subprocess as sp
 import sys
 import tempfile
 import time
@@ -86,11 +87,12 @@ def finalize(report, before, after):
 
 def benchmark(variant, program, extra):
     import bench
+    from run import file_sha256
     from scenario import clean_desktop, panel, private_address, wait
     address = private_address()
-    actions = LAB / 'linux' / ('web.json' if variant == 'tauri' else 'native.json')
+    actions = LAB / 'linux' / ('native.json' if variant == 'native' else 'web.json')
     cli = [sys.argv[0], variant, str(program), '/results', '--actions', str(actions), *extra]
-    with patch.object(bench, 'APP_NAMES', ['native', 'tauri']), patch.object(sys, 'argv', cli):
+    with patch.object(bench, 'APP_NAMES', ['native', 'tauri', 'electron']), patch.object(sys, 'argv', cli):
         args = bench.parameters()
 
     if variant == 'tauri':
@@ -107,9 +109,21 @@ def benchmark(variant, program, extra):
     def start(command, **kwargs):
         if command == [program]:
             kwargs['env'] = {**kwargs.get('env', os.environ), 'DBUS_SESSION_BUS_ADDRESS': address}
+        if sys.version_info < (3, 11):
+            # The single-threaded inner driver needs the same setpgid(0, 0)
+            # transition as subprocess.Popen(process_group=0) on newer Python.
+            defaults = dict(stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, preexec_fn=os.setpgrp)
+            return sp.Popen(command, **{**defaults, **kwargs})
         return original(command, **kwargs)
 
     class ObservedRun(base):
+        def duration(self, stage, seconds, visible, period=None):
+            # Only the non-scored preflight needs to cross Electron's 20 s
+            # release grace period and then reopen the actual window.
+            if variant in ('native', 'electron') and args.scenario == 'probe' and stage == 'tray':
+                seconds = 32
+            return super().duration(stage, seconds, visible, period)
+
         def check_menu(self):
             desired = ('sharing', 'sharing-legacy') if self.args.reporting else ('local',)
             wait(self.client, lambda: panel('registered'), 'SNI registration')
@@ -143,7 +157,8 @@ def benchmark(variant, program, extra):
 
     # Stdout is reserved for the narrow panel protocol. Bench progress remains
     # visible on stderr, and the user-facing CSV and JSON keep the normal schema.
-    with (patch.object(bench, 'launch', start), patch.object(bench, 'isolated_desktop', clean_desktop),
+    with (patch.object(bench, 'digest', file_sha256), patch.object(bench, 'launch', start),
+          patch.object(bench, 'isolated_desktop', clean_desktop),
           patch.object(target, name, ObservedRun), redirect_stdout(sys.stderr)):
         runner(args)
     return dict(ok=True, scenario=args.scenario, group=args.group, round=args.round)
