@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { Engine, type Environment } from '../../client/host/engine';
 import { collect, type CaptureSource } from '../../client/host/privacy';
@@ -176,25 +176,49 @@ for (const status of [401, 403]) {
 
 // This process-local adapter never loads Koffi, uses the registry or lists a
 // developer's processes. The Windows branch runs against synthetic rows only.
-test('detect production and development names of both legacy executables and login items', t => {
+function processSnapshot(t: TestContext) {
   if (process.platform !== 'win32') t.mock.property(process, 'platform', 'win32');
   if (process.arch !== 'x64') t.mock.property(process, 'arch', 'x64');
-  let image = 'another.exe';
-  let login = '';
+  const input = {
+    images: ['another.exe'], login: '', registry: 2, handle: 1 as number | bigint,
+    end: 18 as number | null, closed: 1,
+  };
+  const calls: string[] = [];
+  let index = 0, lastError = 18;
   const adapter = {
     load: () => ({
       func(_call: string, name: string) {
-        return (...args: unknown[]): number => {
+        return (...args: unknown[]) => {
+          calls.push(name);
           switch (name) {
-            case 'CreateToolhelp32Snapshot': case 'CloseHandle': return 1;
-            case 'Process32FirstW': {
+            case 'CreateToolhelp32Snapshot':
+              assert.deepEqual(args, [2, 0]);
+              index = 0;
+              return input.handle;
+            case 'CloseHandle':
+              assert.deepEqual(args, [input.handle]);
+              lastError = 18;
+              return input.closed;
+            case 'SetLastError':
+              assert.deepEqual(args, [0]);
+              lastError = 0;
+              return;
+            case 'GetLastError': return lastError;
+            case 'Process32FirstW': case 'Process32NextW': {
+              assert.equal(args[0], input.handle);
               const row = args[1];
               assert.ok(Buffer.isBuffer(row));
-              row.write(image, 44, 'utf16le');
+              assert.equal(row.length, 568);
+              assert.equal(row.readUInt32LE(), row.length);
+              const image = input.images[index++];
+              if (image === undefined) {
+                lastError = input.end ?? lastError;
+                return 0;
+              }
+              row.write(image + '\0', 44, 520, 'utf16le');
               return 1;
             }
-            case 'Process32NextW': return 0;
-            case 'RegGetValueW': return args[2] === login ? 0 : 2;
+            case 'RegGetValueW': return args[2] === input.login ? 0 : input.registry;
             default: return assert.fail('unexpected system adapter call ' + name);
           }
         };
@@ -202,16 +226,64 @@ test('detect production and development names of both legacy executables and log
     }),
   };
   const host = windows(adapter as unknown as Parameters<typeof windows>[0]);
+  return { host, input, calls };
+}
+
+test('detect production and development names of both legacy executables and login items', t => {
+  const { host, input } = processSnapshot(t);
   assert.equal(host.previous(), 'clear');
-  for (image of ['NekoStatus.exe', 'NekoPresenceAgent.EXE', 'NekoStatusDev.exe']) {
+  for (const image of ['NekoStatus.exe', 'NekoPresenceAgent.EXE', 'NekoStatusDev.exe']) {
+    input.images = [image];
     assert.equal(host.previous(), 'running', image);
   }
-  image = 'another.exe';
-  for (login of ['NekoStatusPresenceAgent', 'NekoStatusPresenceAgentDev', 'com.koirin.neko-status', 'com.koirin.neko-status.dev']) {
+  input.images = ['another.exe'];
+  for (const login of ['NekoStatusPresenceAgent', 'NekoStatusPresenceAgentDev', 'com.koirin.neko-status', 'com.koirin.neko-status.dev']) {
+    input.login = login;
     assert.equal(host.previous(), 'configured', login);
   }
-  login = 'NekoNextElectron';
+  input.login = 'NekoNextElectron';
   assert.equal(host.previous(), 'clear');
+});
+
+test('only a complete Win32 process list permits consulting the login keys', t => {
+  const { host, input, calls } = processSnapshot(t);
+  input.images = ['NekoStatus.exe.bak', 'NekoNextNative.exe'];
+  input.handle = 0x123456789abcdef0n;
+  const scan = ['CreateToolhelp32Snapshot', 'Process32FirstW', 'SetLastError', 'Process32NextW',
+    'SetLastError', 'Process32NextW', 'GetLastError', 'CloseHandle'];
+  for (const end of [5, 6, 0, null, 18]) {
+    calls.length = 0;
+    input.end = end; // null simulates a failed call leaving an old error untouched
+    assert.equal(host.previous(), end === 18 ? 'clear' : 'unknown');
+    assert.deepEqual(calls, end === 18 ? [...scan, ...Array(4).fill('RegGetValueW')] : scan);
+  }
+  input.registry = 3;
+  assert.equal(host.previous(), 'clear');
+  input.registry = 5;
+  assert.equal(host.previous(), 'unknown');
+  calls.length = 0;
+  input.closed = 0;
+  assert.equal(host.previous(), 'unknown');
+  assert.deepEqual(calls, scan);
+});
+
+test('invalid snapshots, failed first reads and unterminated rows never establish absence', t => {
+  const { host, input, calls } = processSnapshot(t);
+  for (input.handle of [0, -1, 0xffffffffffffffffn]) {
+    calls.length = 0;
+    assert.equal(host.previous(), 'unknown');
+    assert.deepEqual(calls, ['CreateToolhelp32Snapshot']);
+  }
+  input.handle = 42;
+  for (input.images of [[], ['x'.repeat(260)], ['NekoStatus.exe']]) {
+    calls.length = 0;
+    assert.equal(host.previous(), input.images[0] === 'NekoStatus.exe' ? 'running' : 'unknown');
+    assert.deepEqual(calls, ['CreateToolhelp32Snapshot', 'Process32FirstW', 'CloseHandle']);
+  }
+  calls.length = 0;
+  input.images = ['another.exe', 'neKostatus.EXE'];
+  assert.equal(host.previous(), 'running');
+  assert.deepEqual(calls, ['CreateToolhelp32Snapshot', 'Process32FirstW', 'SetLastError', 'Process32NextW', 'CloseHandle']);
 });
 
 test('a legacy client that appears during a failed frame also blocks the retained caption', async () => {

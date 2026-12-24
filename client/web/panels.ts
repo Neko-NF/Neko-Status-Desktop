@@ -84,13 +84,20 @@ export function pairingInfo(s: Snapshot) {
 
 export function handoff(s: Snapshot) {
   const old = { activity: '关注与通知', screen: '图像', stream:'直播', diagnostics:'诊断', lab:'界面实验', automatic:'自动任务' };
-  const reason = { clear:'未发现已知旧版冲突', running:'旧版或活动代理仍在运行', configured:'旧版自启仍然开启', unknown:'无法确定旧版运行状态' };
+  const reason = { clear:'未发现已知旧版冲突', running:'旧版或活动代理仍在运行', configured:'检测到旧版启动项', unknown:'无法确定旧版运行状态' };
+  const help = {
+    clear: '可以继续使用本版本。重新打开旧版可能自动分享，切换前请先暂停并退出本版本。',
+    running: '请先在正在运行的旧版暂停上报、关闭关注动态和自动启动，再从托盘退出旧版与活动代理。',
+    configured: '请先在 Windows 启动应用中核对旧版和活动代理。即使已禁用，系统仍可能保留启动项。重新打开旧版可能自动分享。',
+    unknown: '未能完整检查进程或启动项。请在任务管理器中核对旧版和活动代理，再重新检查。',
+  };
   const migrating = s.legacy === 'available' || s.legacy === 'damaged';
   return `<h2 class="question">${reason[s.previous]}</h2>
-    <p>旧版有独立的后台任务。请在旧版关闭自动启动和关注动态，再从托盘彻底退出。必要时在 Windows 启动应用中核对旧版与活动代理。</p>
+    <p>${help[s.previous]}</p>
+    ${s.previous !== 'clear' ? '<p class="fine">只要仍有冲突或无法确认，本版本就不会开始分享。旧版的任务需要单独停止。</p>' : ''}
     ${button('recheck','重新检查','inline','retry',16)}
     ${migrating ? `<h2 class="section-name">旧设置</h2>
-      <p>${s.legacy === 'damaged' ? '设置损坏或有无法识别的排除规则，已保留文件。可先在旧版恢复设置，然后重新打开 Neko。'
+      <p>${s.legacy === 'damaged' ? '设置损坏或排除规则无法识别，已保留原文件。请先备份，恢复后重开 Neko。打开旧版可能自动分享。'
        : '只导入支持的外观、发送间隔和排除名单。名单合并，其余支持的偏好会覆盖本机对应设置。'}</p>
       ${s.priorFeatures.length ? `<p>曾使用的旧功能包括${s.priorFeatures.map(x => old[x]).join('、')}。</p>` : ''}
       <p class="fine">不导入服务器、密钥或分享授权。不会启动旧版的代理、推流或诊断任务，原配置保持不变。</p>

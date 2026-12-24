@@ -11,6 +11,8 @@ type Raw = number | bigint;
 const bad = (handle: Raw) => !handle || BigInt.asIntN(64, BigInt(handle)) === -1n;
 const wide = (buffer: Buffer) => buffer.toString('utf16le').split('\0', 1)[0] ?? '';
 const K = 'uintptr_t';
+const ERROR_NO_MORE_FILES = 18;
+const legacyImage = /^(?:NekoPresenceAgent|NekoStatus|NekoStatusDev)\.exe$/i;
 function binding(dll: LibraryHandle, name: string, result: string, ...args: string[]) {
   return dll.func('__stdcall', name, result, args);
 }
@@ -36,6 +38,8 @@ export function windows(ffi: API): Win {
   const list = binding(core, 'CreateToolhelp32Snapshot', K, 'uint32', 'uint32');
   const first = binding(core, 'Process32FirstW', 'int', K, 'void *');
   const next = binding(core, 'Process32NextW', 'int', K, 'void *');
+  const setLastError = binding(core, 'SetLastError', 'void', 'uint32');
+  const lastError = binding(core, 'GetLastError', 'uint32');
   const reg = binding(ffi.load('advapi32.dll'), 'RegGetValueW', 'int',
     K, 'str16', 'str16', 'uint32', 'void *', 'void *', 'void *');
   const input = binding(user, 'OpenInputDesktop', K, 'uint32', 'int', 'uint32');
@@ -73,15 +77,24 @@ export function windows(ffi: API): Win {
       // Keep no process inventory. Compare fixed legacy binary names only.
       const handle = list(2, 0); // TH32CS_SNAPPROCESS
       if (bad(handle)) return 'unknown';
-      const row = Buffer.alloc(568); // PROCESSENTRY32W on x64, szExeFile at byte 44
+      let closed: number;
       try {
+        const row = Buffer.alloc(568); // PROCESSENTRY32W on x64
+        const image = row.subarray(44, 564); // szExeFile[260], excluding trailing padding
         row.writeUInt32LE(row.length);
         if (!first(handle, row)) return 'unknown';
         do {
-          const name = wide(row.subarray(44, 564)).toLowerCase();
-          if (['nekopresenceagent.exe', 'nekostatus.exe', 'nekostatusdev.exe'].includes(name)) return 'running';
+          const end = image.indexOf('\0', 0, 'utf16le');
+          if (end < 0) return 'unknown';
+          if (legacyImage.test(image.toString('utf16le', 0, end))) return 'running';
+          // A stale end-of-list from an earlier scan must never prove absence.
+          setLastError(0);
         } while (next(handle, row));
-      } finally { close(handle); }
+        // Koffi preserves Win32 LastError between synchronous calls. Read it
+        // before CloseHandle or any other FFI call can overwrite it.
+        if (lastError() !== ERROR_NO_MORE_FILES) return 'unknown';
+      } finally { closed = close(handle); }
+      if (!closed) return 'unknown';
       for (const name of ['NekoStatusPresenceAgent', 'NekoStatusPresenceAgentDev',
         'com.koirin.neko-status', 'com.koirin.neko-status.dev']) {
         // HKEY_CURRENT_USER is a sign-extended predefined handle. Ask only for existence.

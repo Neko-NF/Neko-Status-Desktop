@@ -150,7 +150,7 @@ function markup(): string {
     case 'import': {
       const can = editing();
       const foot = s.legacy === 'available' && can ? button('dismiss','不再提示','secondary') + button('apply','导入偏好','primary') :
-        s.legacy === 'damaged' && can ? button('dismiss','不再提示','secondary') : button('cancel','返回','primary');
+        s.legacy === 'damaged' && can ? button('dismiss','不再提示','secondary') : button('cancel','返回上一级','primary');
       return panel('旧版交接',handoff(s),foot);
     }
     case 'updates': return panel('版本与更新',updatePage(s));

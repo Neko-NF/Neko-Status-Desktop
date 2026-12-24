@@ -18,6 +18,7 @@
   ["startup-empty","empty","home","等待读数","尚无服务器确认"],
   ["long-name","long","home","屏幕截图","暂停分享"],
   ["conflicting-application","old","home","需先检查旧版和活动代理"],
+  ["old-login-item","old","primary-action","检测到旧版启动项","重新打开旧版可能自动分享","重新检查"],
   ["locked-key","locked","home","已保存的凭据被锁定","处理配对"],
   ["session-monitor","monitor","home","无法检测锁屏","查看原因"],
   ["restore-monitor","monitor","primary-action","无法确认 Windows 锁屏状态","退出 Neko","管理配对"],

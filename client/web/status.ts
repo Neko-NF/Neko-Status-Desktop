@@ -25,7 +25,7 @@ export const issueText: Record<Issue, string> = {
   invalid: '内容不符合要求，请检查后重试。',
   storage: '无法保存。请检查目录权限、可用空间和配置版本，再退出并重开 Neko。',
   secret: '无法读写加密凭据。请使用原 Windows 账户，或先移除本机凭据。',
-  legacy: '请先退出旧版和活动代理，并关闭旧代理自启。',
+  legacy: '本版本已停止分享。请检查旧版进程、活动代理和启动项。',
   unavailable: '当前系统或运行方式不支持此操作。',
   busy: '上一个操作尚未完成，请稍后再试。',
   stale: '连接或授权已改变。请重新核对。',
@@ -92,7 +92,7 @@ export function heading(s: Snapshot, now: number) {
   if (!live && s.previous !== 'clear') {
     if (s.stage === 'ready' || s.stage === 'local') title = '本版本未分享';
     line = s.previous === 'running' ? '旧版或活动代理仍在运行'
-      : s.previous === 'configured' ? '旧版自启仍然开启' : '无法确定旧版运行状态';
+      : s.previous === 'configured' ? '检测到旧版启动项' : '无法确定旧版运行状态';
   }
   if (s.storageBlocked && !live) {
     title = '设置读取受阻';

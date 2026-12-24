@@ -30,6 +30,7 @@ struct Viewport {
 impl Viewport {
     fn new() -> Self {
         let ctx = Context::default();
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
         let art = Art::new(&ctx);
         Self {
             ctx,
@@ -77,6 +78,24 @@ impl Viewport {
                 action = out;
             }
         });
+        // egui draws duplicate IDs into the frame and otherwise succeeds.
+        // Catch collisions even for panels that have no screenshot baseline.
+        fn check_shape(shape: &egui::Shape, page: Route) {
+            match shape {
+                egui::Shape::Vec(list) => list.iter().for_each(|s| check_shape(s, page)),
+                egui::Shape::Text(text) => {
+                    let line = text.galley.text();
+                    assert!(
+                        !line.starts_with("🔥 ") || !line.contains("use of widget ID"),
+                        "ambiguous interaction on {page:?}: {line}"
+                    );
+                }
+                _ => {}
+            }
+        }
+        for shape in &frame.shapes {
+            check_shape(&shape.shape, self.desk.place.page);
+        }
         self.tree = frame.platform_output.accesskit_update.take();
         self.shapes = frame.shapes.len();
         if !self.raster {

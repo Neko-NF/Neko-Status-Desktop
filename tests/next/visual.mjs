@@ -323,12 +323,19 @@ async function verifyFailureAndFocus() {
   const old = await render('old',{width:344,height:401});
   try {
     const p=old.page;
+    assert.equal(await p.innerText('#line'),'检测到旧版启动项');
+    await p.evaluate(()=>window.scene.replace({previous:'unknown'}));
+    await p.click('#primary-action');
+    assert.match(await p.innerText('#content'),/任务管理器/);
+    await p.click('#cancel');
     await p.evaluate(()=>window.scene.replace({previous:'running'}));
     assert.equal(await p.innerText('#title'),'本版本未分享');
     assert.equal(await p.innerText('#line'),'旧版或活动代理仍在运行');
     assert.ok(await compactSummary(p));
     await p.getByRole('button',{name:'检查旧版'}).click();
     assert.equal(await p.innerText('.question'),'旧版或活动代理仍在运行');
+    assert.match(await p.innerText('#content'),/暂停上报/);
+    assert.deepEqual(await p.evaluate(()=>window.scene.commands.filter(x=>['start','pair','migrate'].includes(x))),[]);
     assert.deepEqual(old.errors,[]);
   } finally { await old.context.close(); }
   for (const [width,height] of [compact,[344,401]]) {

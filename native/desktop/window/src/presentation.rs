@@ -35,7 +35,7 @@ pub fn legacy(prior: Previous) -> &'static str {
     match prior {
         Previous::Clear => "未发现已知旧版冲突",
         Previous::Running => "旧版或活动代理仍在运行",
-        Previous::Configured => "旧版自启仍然开启",
+        Previous::Configured => "检测到旧版启动项",
         Previous::Unknown => "无法确定旧版运行状态",
     }
 }
@@ -50,7 +50,7 @@ pub fn reason(issue: Issue) -> &'static str {
         Issue::Invalid => "内容不符合要求，请检查后重试。",
         Issue::Storage => "无法保存。请检查目录权限、可用空间和配置版本，再退出并重开 Neko。",
         Issue::Secret => "无法读写密钥，请使用原 Windows 账户或移除配对。",
-        Issue::Legacy => "请先退出旧版与活动代理，并关闭旧版自启。",
+        Issue::Legacy => "本版本已停止分享。请检查旧版进程、活动代理和启动项。",
         Issue::Unavailable => "当前系统或运行方式不支持此操作。",
         Issue::Busy => "上一个操作尚未完成，请稍后再试。",
         Issue::Stale => "连接或授权已改变，请返回后重新核对。",

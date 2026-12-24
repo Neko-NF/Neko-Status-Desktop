@@ -128,7 +128,7 @@ impl View<'_> {
                 } else if migrating {
                     Target::new("不再提示", "", Quiet)
                 } else {
-                    Target::new("完成", "", Main)
+                    Target::new("返回上一级", "", Main)
                 }
             }
             Forget => Target::new("移除本机配对", "", Destructive)
@@ -760,12 +760,28 @@ impl View<'_> {
                 y = body(
                     ui,
                     y,
-                    if s.previous == Previous::Clear {
-                        "可以继续使用本版本。如果之后又打开了旧版，请先退出旧版再重新检查。"
-                    } else {
-                        "旧版有独立的后台任务。请在旧版关掉自动启动和关注动态，再从托盘彻底退出。必要时在 Windows 启动应用中核对旧版和活动代理。"
+                    match s.previous {
+                        Previous::Clear => {
+                            "可以继续使用本版本。重新打开旧版可能自动分享，切换前请先暂停并退出本版本。"
+                        }
+                        Previous::Running => {
+                            "请先在正在运行的旧版暂停上报、关闭关注动态和自动启动，再从托盘退出旧版与活动代理。"
+                        }
+                        Previous::Configured => {
+                            "请先在 Windows 启动应用中核对旧版和活动代理。即使已禁用，系统仍可能保留启动项。重新打开旧版可能自动分享。"
+                        }
+                        Previous::Unknown => {
+                            "未能完整检查进程或启动项。请在任务管理器中核对旧版和活动代理，再重新检查。"
+                        }
                     },
                 );
+                if s.previous != Previous::Clear {
+                    y = body(
+                        ui,
+                        y,
+                        "只要仍有冲突或无法确认，本版本就不会开始分享。旧版的任务需要单独停止。",
+                    );
+                }
                 if self.button(
                     ui,
                     rect(area.left(), y, 105., 35.),
@@ -780,7 +796,7 @@ impl View<'_> {
                         ui,
                         y,
                         if s.legacy == Legacy::Damaged {
-                            "设置损坏或有无法识别的排除规则，已保留文件。可以在旧版恢复后再试。"
+                            "设置损坏或排除规则无法识别，已保留原文件。请先备份，恢复后重开 Neko。打开旧版可能自动分享。"
                         } else {
                             "仅导入支持的外观、发送间隔和排除名单。名单合并，其他支持的偏好会覆盖对应的本机设置。"
                         },
