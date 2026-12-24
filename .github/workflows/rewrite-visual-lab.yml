@@ -3,6 +3,15 @@ name: Isolated review of synthetic desktop frames
 on:
   push:
     branches: [rewrite-v2-lab]
+    paths:
+      - '.github/workflows/rewrite-visual-lab.yml'
+      - 'client/**'
+      - 'native/desktop/**'
+      - 'tests/next/**'
+      - 'scripts/walkthrough/**'
+      - 'scripts/native/**'
+      - 'scripts/visual-review/**'
+      - 'docs/rewrite/evidence/window/**'
 
 permissions:
   contents: read
@@ -25,7 +34,7 @@ jobs:
       - name: Use Debian 13 system fonts and Chromium
         run: |
           apt-get update -qq
-          apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-core fonts-liberation python3 ca-certificates
+          apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-core fonts-liberation python3 ca-certificates ffmpeg
           chromium --version
           node --version
           npm ci --ignore-scripts --no-fund
@@ -42,6 +51,17 @@ jobs:
           node tests/next/visual.mjs
           node scripts/walkthrough/build.mjs
           node scripts/walkthrough/check.mjs
+          node scripts/walkthrough/record.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-demo
+          path: |
+            dist/walkthrough/Neko-Walkthrough.html
+            dist/walkthrough/Neko-Walkthrough.mp4
+            dist/walkthrough/proof/film*
+          if-no-files-found: error
+          retention-days: 7
       - name: Inspect synthetic RGBA differences
         if: always()
         run: |
@@ -70,23 +90,12 @@ jobs:
       - name: Prepare the isolated application
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk xvfb xauth ffmpeg
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk xvfb xauth
           npm ci --no-fund
           node scripts/next.mjs web
           node scripts/walkthrough/build.mjs
       - name: Open the single local HTML with a temporary profile
         run: xvfb-run -a node scripts/walkthrough/file-test.mjs
-      - name: Record only the synthetic page
-        run: node scripts/walkthrough/record.mjs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: isolated-demo
-          path: |
-            dist/walkthrough/Neko-Walkthrough.html
-            dist/walkthrough/Neko-Walkthrough.mp4
-            dist/walkthrough/proof/film*
-          if-no-files-found: error
-          retention-days: 7
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 25
