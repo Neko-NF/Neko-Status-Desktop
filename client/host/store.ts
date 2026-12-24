@@ -2,7 +2,7 @@ import {
   accessSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync,
   statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_ENDPOINT, DEFAULTS, INTERVALS, type Legacy, type Preferences, type Snapshot } from '../shared/model';
@@ -34,11 +34,11 @@ type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures' | 'warning'> & {
   prefs?: Partial<Preferences>;
   excluded?: string[];
 };
-type FileData = { state: 'missing' | 'damaged' | 'ambiguous' | 'unreadable' } | { state: 'ok'; value: unknown };
+type FileData = ({ state: 'missing' | 'damaged' | 'ambiguous' | 'unreadable' } | { state: 'ok'; value: unknown })
+  & { revision?: string };
 
-function blocked(source: FileData) {
-  return source.state === 'unreadable' || source.state === 'ambiguous'
-    || (source.state === 'ok' && record(source.value) && Object.hasOwn(source.value, 'version') && source.value.version !== 1);
+function revision(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 const MAX_PROFILE = 128 * 1024;
@@ -110,11 +110,13 @@ function readFile(file: string, limit: number): FileData {
         used += count;
       }
       if (used !== stat.size) return { state: 'unreadable' };
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, used));
+      const body = bytes.subarray(0, used);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+      const stamp = limit === MAX_PROFILE ? revision(body) : undefined;
       try {
         if (!unambiguous(text)) return { state: 'ambiguous' };
-        return { state: 'ok', value: JSON.parse(text) };
-      } catch { return { state: 'damaged' }; }
+        return { state: 'ok', value: JSON.parse(text), revision: stamp };
+      } catch { return { state: 'damaged', revision: stamp }; }
     } finally {
       bytes.fill(0);
       closeSync(fd);
@@ -143,16 +145,76 @@ function settings(input: Record<string, unknown>): Settings {
   };
 }
 
-function stored(input: FileData): Stored | undefined {
-  if (input.state !== 'ok') return;
+interface Copy {
+  present: boolean;
+  revision?: string;
+  blocked: boolean;
+  locked: boolean;
+  stored?: Stored;
+  rules?: string[];
+  needsBackup?: boolean;
+}
+
+function load(file: string): Copy {
+  const input = readFile(file, MAX_PROFILE);
+  const copy: Copy = {
+    present: input.state !== 'missing', revision: input.revision, locked: false,
+    blocked: input.state === 'unreadable' || input.state === 'ambiguous',
+  };
+  if (input.state !== 'ok') return copy;
+  // Valid JSON with a different root type is an unknown format, not a
+  // truncated v1 record. It could still contain a user's exclusions.
+  if (!record(input.value)) return { ...copy, blocked: true };
   const data = input.value;
+  copy.locked = data.protectedKey != null;
   try {
     exact(data, [...fields, 'version', 'protectedKey']);
-    if (data.version !== 1 || (data.protectedKey !== null && typeof data.protectedKey !== 'string')) return;
-    return { version: 1, ...settings(data), protectedKey: data.protectedKey };
+    if (data.prefs !== null) exact(data.prefs, Object.keys(DEFAULTS));
+    if (data.version !== 1 || (data.protectedKey !== null && typeof data.protectedKey !== 'string')) {
+      throw new Fault('storage');
+    }
+    try {
+      copy.stored = { version: 1, ...settings(data), protectedKey: data.protectedKey };
+      copy.locked = false;
+    } catch {
+      // An invalid preference or endpoint cannot authorize a credential.
+      // Only an independently valid exclusion list crosses this boundary.
+      if (!Array.isArray(data.excluded)) copy.needsBackup = true;
+      else {
+        const scope = { title: false, screen: false, excluded: data.excluded };
+        validateScope(scope);
+        copy.rules = scope.excluded;
+      }
+    }
   } catch {
-    return;
+    copy.blocked = true;
   }
+  return copy;
+}
+
+function defaults(): Stored {
+  return { version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null };
+}
+
+// A complete primary is authoritative. Merging an older backup into it
+// would resurrect exclusions the user intentionally removed.
+function resolveCopies(primary: Copy, backup: Copy) {
+  const result = {
+    source: primary.stored, blocked: primary.blocked || backup.blocked,
+    revision: primary.revision ?? '',
+  };
+  if (primary.stored) return result;
+  result.revision += '/' + (backup.revision ?? '');
+  result.blocked ||= !!backup.needsBackup || (!!primary.needsBackup && !backup.stored);
+  if (backup.stored) result.source = { ...backup.stored, protectedKey: null };
+  if (!result.blocked && (primary.rules || backup.rules)) {
+    const safe = result.source ?? defaults();
+    try {
+      const excluded = combineRules(primary.rules ?? [], backup.rules ?? safe.excluded);
+      result.source = { ...safe, excluded };
+    } catch { result.blocked = true; }
+  }
+  return result;
 }
 
 function validKey(value: unknown): value is string {
@@ -187,7 +249,7 @@ function reveal(vault: Vault | null, origin: string, encoded: string): string {
   return payload[2];
 }
 
-interface Staged { commit(): void; discard(): void }
+interface Staged { revision: string; commit(): void; discard(): void }
 
 function stage(file: string, value: Stored): Staged {
   const body = Buffer.from(JSON.stringify(value) + '\n');
@@ -213,6 +275,7 @@ function stage(file: string, value: Stored): Staged {
       if (!body.equals(check.subarray(0, used))) throw new Fault('storage');
     } finally { closeSync(fd); }
     return {
+      revision: revision(body),
       commit() { renameSync(temp, file); pending = false; },
       discard,
     };
@@ -222,7 +285,13 @@ function stage(file: string, value: Stored): Staged {
   }
 }
 
-function atomicWrite(file: string, next: Stored, previous: Stored | undefined, beforeCommit?: () => void) {
+function unchanged(file: string, expected: string | undefined) {
+  const current = readFile(file, MAX_PROFILE);
+  if ((current.state !== 'missing' && !current.revision) || current.revision !== expected) throw new Fault('storage');
+}
+
+function atomicWrite(file: string, next: Stored, previous: Stored | undefined,
+  primary: Copy, saved: Copy, beforeCommit?: () => void) {
   const replacement = stage(file, next);
   let recovery: Staged | undefined, fallback: Staged | undefined;
   try {
@@ -236,13 +305,26 @@ function atomicWrite(file: string, next: Stored, previous: Stored | undefined, b
     }
     // Vault access and flushing the staged files can take long enough
     // for the credential or sharing form to lose its owner.
+    unchanged(file, primary.revision);
+    unchanged(file + '.bak', saved.revision);
     beforeCommit?.();
     fallback?.commit();
     try {
-      if (fallback) beforeCommit?.();
+      if (fallback) {
+        unchanged(file, primary.revision);
+        unchanged(file + '.bak', fallback.revision);
+        beforeCommit?.();
+      }
       replacement.commit();
     }
-    catch (error) { recovery?.commit(); throw error; }
+    catch (error) {
+      if (recovery && fallback) {
+        unchanged(file + '.bak', fallback.revision);
+        recovery.commit();
+      }
+      throw error;
+    }
+    return replacement.revision;
   } finally {
     replacement.discard();
     fallback?.discard();
@@ -324,35 +406,38 @@ function legacySource(files: string[]): LegacySource {
 export class Store {
   private readonly file: string;
   private incomplete = false;
+  private observed?: string;
   constructor(folder: string, private readonly legacyFiles: string[], private readonly vault: Vault | null) {
     this.file = join(folder, 'profile.v1.json');
   }
 
-  private current(): Pick<Readout, 'profile' | 'warning' | 'locked'> {
-    const main = readFile(this.file, MAX_PROFILE);
-    this.incomplete ||= blocked(main);
-    let source = stored(main);
-    const fallback = !source;
-    const locked = fallback && main.state === 'ok' && record(main.value) && main.value.protectedKey != null;
-    if (!source) {
-      const backup = readFile(this.file + '.bak', MAX_PROFILE);
-      this.incomplete ||= blocked(backup);
-      source = stored(backup);
-      if (!source) return {
-        profile: DEFAULT_PROFILE(), warning: this.incomplete || main.state !== 'missing' || backup.state !== 'missing', locked,
-      };
+  private current(refresh: boolean): Pick<Readout, 'profile' | 'warning' | 'locked'> {
+    const main = load(this.file);
+    const backup = load(this.file + '.bak');
+    const { source, blocked, revision } = resolveCopies(main, backup);
+    // A failed migration must not adopt a newer file on behalf of an
+    // earlier session snapshot that may still issue a forget command.
+    if (!refresh && this.observed !== undefined && this.observed !== revision) {
+      this.incomplete = true;
+      throw new Fault('storage');
     }
+    this.observed = revision;
+    this.incomplete ||= blocked;
+    const locked = main.locked;
+    if (!source) return {
+      profile: DEFAULT_PROFILE(), warning: this.incomplete || main.present || backup.present, locked,
+    };
     const { prefs, endpoint: origin, excluded, migration, protectedKey } = source;
     const profile: Profile = { prefs, endpoint: origin, excluded, migration, key: null };
-    if (!fallback && protectedKey !== null) {
+    if (main.stored && protectedKey !== null) {
       try { profile.key = reveal(this.vault, origin, protectedKey); }
       catch { return { profile, warning: true, locked: true }; }
     }
-    return { profile, warning: fallback || this.incomplete, locked };
+    return { profile, warning: !main.stored || this.incomplete, locked };
   }
 
   read(): Readout {
-    const { profile, warning, locked } = this.current();
+    const { profile, warning, locked } = this.current(true);
     const storageBlocked = this.storageBlocked;
     if (profile.migration) return { profile, warning, storageBlocked, locked, legacy: profile.migration, priorFeatures: [] };
     const old = legacySource(this.legacyFiles);
@@ -369,10 +454,11 @@ export class Store {
   }
 
   private writeSources() {
-    const primary = readFile(this.file, MAX_PROFILE);
-    const backup = readFile(this.file + '.bak', MAX_PROFILE);
-    if (blocked(primary) || blocked(backup)) throw new Fault('storage');
-    return { primary, backup };
+    const primary = load(this.file);
+    const backup = load(this.file + '.bak');
+    const { source, blocked, revision } = resolveCopies(primary, backup);
+    if (blocked || (this.observed !== undefined && this.observed !== revision)) throw new Fault('storage');
+    return { primary, backup, source };
   }
 
   // Even a session-only key needs a writable destination. A preflight
@@ -381,11 +467,11 @@ export class Store {
   checkPairing(expected: Profile): void {
     if (this.incomplete) throw new Fault('storage');
     this.checkTargets();
-    const { primary, backup } = this.writeSources();
-    if (primary.state === 'ok' && record(primary.value) && primary.value.protectedKey != null) {
+    const { primary, backup, source } = this.writeSources();
+    if (primary.locked || primary.stored?.protectedKey != null) {
       throw new Fault('storage');
     }
-    const current = stored(primary) ?? stored(backup) ?? DEFAULT_PROFILE();
+    const current = source ?? DEFAULT_PROFILE();
     if (fields.some(k => !isDeepStrictEqual(current[k], expected[k]))) {
       throw new Fault('storage');
     }
@@ -402,8 +488,8 @@ export class Store {
       // On Unix replacement requires write access to the directory.
       // Windows additionally rejects a read-only destination.
       if (process.platform === 'win32') {
-        if (primary.state !== 'missing') accessSync(this.file, constants.W_OK);
-        if (backup.state !== 'missing') accessSync(this.file + '.bak', constants.W_OK);
+        if (primary.present) accessSync(this.file, constants.W_OK);
+        if (backup.present) accessSync(this.file + '.bak', constants.W_OK);
       }
     } catch { throw new Fault('storage'); }
   }
@@ -417,11 +503,13 @@ export class Store {
       const next: Stored = { version: 1, ...clean, protectedKey };
       this.checkTargets();
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      const { primary, backup: savedBackup } = this.writeSources();
-      const previous = stored(primary) ?? stored(savedBackup) ?? (savedBackup.state === 'missing' ? undefined : {
-        version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
-      });
-      atomicWrite(this.file, next, previous, beforeCommit);
+      const { primary, backup, source } = this.writeSources();
+      if (primary.locked && primary.rules && !isDeepStrictEqual(next.excluded, source?.excluded)) {
+        throw new Fault('storage');
+      }
+      const previous = source ?? (backup.present ? defaults() : undefined);
+      const committed = atomicWrite(this.file, next, previous, primary, backup, beforeCommit);
+      if (this.observed !== undefined) this.observed = committed;
     } catch (error) {
       if (error instanceof Fault && ['secret','cancelled','stale'].includes(error.issue)) throw error;
       throw new Fault('storage');
@@ -430,7 +518,7 @@ export class Store {
 
   migration(apply: boolean): Profile {
     if (typeof apply !== 'boolean') throw new Fault('legacy');
-    const { profile, locked } = this.current();
+    const { profile, locked } = this.current(false);
     if (this.incomplete) throw new Fault('storage');
     if (locked) throw new Fault('secret');
     if (profile.migration) return profile;

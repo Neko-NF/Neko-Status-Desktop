@@ -536,6 +536,146 @@ test('a malformed primary cannot launder a locked credential through the prefere
   assert.equal(store.read().locked, false);
 });
 
+test('forgetting an unusable key preserves independent v1 exclusions without trusting damaged settings', t => {
+  for (const damage of ['theme', 'origin']) {
+    const { store, folder, primary, backup } = setup(t);
+    store.write(paired);
+    const raw = JSON.parse(readFileSync(primary, 'utf8'));
+    if (damage === 'theme') raw.prefs.theme = 'future';
+    else raw.endpoint = 'http://invalid.example';
+    writeFileSync(primary, JSON.stringify(raw));
+    const saved = readFileSync(primary);
+    const reader = new Store(folder, [], null);
+    const view = reader.read();
+    assert.ok(view.warning && view.locked && !view.storageBlocked);
+    assert.deepEqual(view.profile, { ...initial(), excluded: paired.excluded });
+    assert.throws(() => reader.migration(false), issue('secret'));
+    assert.throws(() => reader.checkPairing(view.profile), issue('storage'));
+    assert.throws(() => reader.write(initial()), issue('storage'));
+    assert.deepEqual(readFileSync(primary), saved);
+    reader.write(view.profile);
+    for (const path of [primary, backup]) {
+      const clean = JSON.parse(readFileSync(path, 'utf8'));
+      assert.deepEqual(clean.excluded, paired.excluded);
+      assert.equal(clean.protectedKey, null);
+    }
+    assert.equal(reader.read().locked, false);
+  }
+});
+
+test('repair merges only fallback rules and never resurrects a later intentional deletion', t => {
+  const { store, primary, backup } = setup(t);
+  store.write({ ...paired, key: null });
+  const raw = JSON.parse(readFileSync(primary, 'utf8'));
+  const longest = '😀'.repeat(62) + '.exe';
+  raw.excluded.push('É.exe');
+  const saved = { ...raw, excluded: ['private.EXE', 'é.EXE', '第二.exe', longest] };
+  writeFileSync(backup, JSON.stringify(saved));
+  raw.prefs.theme = 'future';
+  writeFileSync(primary, JSON.stringify(raw));
+  const view = store.read();
+  assert.ok(view.warning && !view.locked && !view.storageBlocked);
+  assert.deepEqual(view.profile.excluded, ['Private.exe', 'É.exe', '第二.exe', longest]);
+  assert.throws(() => store.checkPairing({ ...view.profile, excluded: [] }), issue('storage'));
+  store.checkPairing(view.profile);
+  store.write(view.profile);
+  store.write({ ...view.profile, excluded: [] });
+  assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, []);
+  writeFileSync(backup, JSON.stringify(saved));
+  assert.deepEqual(store.read().profile.excluded, []);
+  store.write(initial());
+  assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, []);
+});
+
+test('a valid JSON document with a foreign root must not be replaced as a truncation', t => {
+  for (const copy of ['primary','backup'] as const) {
+    const { store, primary, backup } = setup(t);
+    store.write(initial());
+    const target = copy === 'primary' ? primary : backup;
+    const document = '[{"excluded":["Private.exe"]}]';
+    writeFileSync(target, document);
+    assert.ok(store.read().storageBlocked);
+    assert.throws(() => store.write(initial()), issue('storage'));
+    assert.equal(readFileSync(target, 'utf8'),document);
+  }
+});
+
+test('unknown settings or unrecoverable lists keep the original files intact', t => {
+  for (const damage of ['root', 'preference', 'invalid rule', 'long rule', 'overflow']) {
+    const { store, primary, backup } = setup(t);
+    store.write(paired);
+    const raw = JSON.parse(readFileSync(primary, 'utf8'));
+    const older = { ...raw, excluded: Array.from({ length: 64 }, (_, n) => n + '.exe') };
+    writeFileSync(backup, JSON.stringify(older));
+    if (damage === 'root') raw.next = true;
+    if (damage === 'preference') raw.prefs.next = true;
+    if (damage === 'invalid rule') raw.excluded.push('bad/path.exe');
+    if (damage === 'long rule') raw.excluded.push('😀'.repeat(62) + 'a.exe');
+    if (damage === 'overflow') raw.prefs.theme = 'future';
+    writeFileSync(primary, JSON.stringify(raw));
+    const before = [readFileSync(primary), readFileSync(backup)];
+    const view = store.read();
+    assert.ok(view.warning && view.storageBlocked && view.locked);
+    assert.equal(view.profile.key, null);
+    assert.throws(() => store.write(view.profile), issue('storage'));
+    assert.throws(() => store.migration(false), issue('storage'));
+    assert.deepEqual([readFileSync(primary), readFileSync(backup)], before);
+  }
+});
+
+test('future settings in a backup block replacement without overriding the healthy primary', t => {
+  const { store, primary, backup } = setup(t);
+  store.write(initial());
+  const good = readFileSync(primary, 'utf8');
+  const newer = JSON.parse(good);
+  newer.prefs.future = true;
+  newer.excluded = ['Old.exe'];
+  writeFileSync(backup, JSON.stringify(newer));
+  const view = store.read();
+  assert.ok(view.storageBlocked && view.warning);
+  assert.deepEqual(view.profile, initial());
+  assert.throws(() => store.write(view.profile), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), good);
+  assert.equal(readFileSync(backup, 'utf8'), JSON.stringify(newer));
+});
+
+test('a stale recovery cannot replace a new primary or changed backup', t => {
+  for (const target of ['primary', 'backup']) {
+    const { store, primary, backup } = setup(t);
+    store.write(paired);
+    const raw = JSON.parse(readFileSync(primary, 'utf8'));
+    writeFileSync(backup, JSON.stringify({ ...raw, protectedKey: null }));
+    raw.prefs.theme = 'future';
+    writeFileSync(primary, JSON.stringify(raw));
+    const view = store.read();
+    const file = target === 'primary' ? primary : backup;
+    const changed = JSON.parse(readFileSync(file, 'utf8'));
+    changed.excluded.push('Recent.exe');
+    writeFileSync(file, JSON.stringify(changed));
+    const before = [readFileSync(primary), readFileSync(backup)];
+    assert.throws(() => store.write(view.profile), issue('storage'));
+    assert.throws(() => store.migration(false), issue('storage'));
+    assert.throws(() => store.write(view.profile), issue('storage'));
+    assert.deepEqual([readFileSync(primary), readFileSync(backup)], before);
+  }
+});
+
+test('a primary changed during staging is never replaced by the pending edit', t => {
+  const { store, primary, backup } = setup(t);
+  store.write(paired);
+  store.write(paired);
+  const original = store.read().profile;
+  const changed = JSON.parse(readFileSync(primary, 'utf8'));
+  changed.excluded.push('Recent.exe');
+  const next = JSON.stringify(changed);
+  let checks = 0;
+  assert.throws(() => store.write({ ...original, excluded: [] }, () => {
+    if (++checks === 1) writeFileSync(primary, next);
+  }), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), next);
+  assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, paired.excluded);
+});
+
 for (const damaged of [false, true]) {
   test('failed primary replacement preserves recovery exclusions · ' + (damaged ? 'backup source' : 'current source'), t => {
     const { store, primary, backup, folder } = setup(t);

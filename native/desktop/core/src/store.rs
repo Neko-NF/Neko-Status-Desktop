@@ -7,8 +7,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use zeroize::Zeroizing;
 
@@ -67,6 +71,17 @@ struct Stored {
 }
 
 impl Stored {
+    fn empty() -> Self {
+        Self {
+            version: 1,
+            prefs: Preferences::default(),
+            endpoint: DEFAULT_ENDPOINT.to_owned(),
+            excluded: Vec::new(),
+            migration: None,
+            protected_key: None,
+        }
+    }
+
     fn checked(mut self) -> Result<Self, Issue> {
         if self.version != 1
             || !matches!(
@@ -92,9 +107,34 @@ impl Stored {
 #[derive(Default)]
 struct Loaded {
     stored: Option<Stored>,
-    present: bool,
+    revision: Option<files::Revision>,
+    rules: Option<Vec<String>>,
+    needs_backup: bool,
     locked: bool,
     write_blocked: bool,
+}
+
+fn known_v1(root: &Value) -> bool {
+    fn exact(value: &Value, fields: &[&str]) -> bool {
+        value.as_object().is_some_and(|object| {
+            object.len() == fields.len() && fields.iter().all(|key| object.contains_key(*key))
+        })
+    }
+    root["version"] == 1
+        && exact(
+            root,
+            &[
+                "version",
+                "prefs",
+                "endpoint",
+                "excluded",
+                "migration",
+                "protectedKey",
+            ],
+        )
+        && (root["prefs"].is_null()
+            || exact(&root["prefs"], &["theme", "reduced", "interval", "channel"]))
+        && (root["protectedKey"].is_null() || root["protectedKey"].is_string())
 }
 
 fn load(path: &Path) -> Loaded {
@@ -104,7 +144,6 @@ fn load(path: &Path) -> Loaded {
         // Cannot rule out a newer profile, partial read or wrong file type.
         Err(_) => {
             return Loaded {
-                present: true,
                 write_blocked: true,
                 ..Loaded::default()
             };
@@ -112,7 +151,7 @@ fn load(path: &Path) -> Loaded {
     };
     let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let mut loaded = Loaded {
-        present: true,
+        revision: Some(files::revision(&bytes)),
         ..Loaded::default()
     };
     // An unknown encoding is not evidence of a damaged v1 JSON file.
@@ -127,19 +166,91 @@ fn load(path: &Path) -> Loaded {
         structure::Structure::Damaged => return loaded,
         structure::Structure::Ambiguous => loaded.write_blocked = true,
     }
-    if let Ok(root) = serde_json::from_slice::<Value>(data) {
-        loaded.write_blocked |= root.get("version").is_some_and(|v| v != 1);
+    if let Ok(mut root) = serde_json::from_slice::<Value>(data) {
+        if !root.is_object() {
+            // Unknown but valid JSON may still contain user data.
+            loaded.write_blocked = true;
+            return loaded;
+        }
+        loaded.write_blocked |= !known_v1(&root);
         let protected = root.get("protectedKey").is_some_and(|v| !v.is_null());
-        // Serde also accepts positional tuples for structs. Require objects
-        // at both levels before consuming the checked map.
-        if !loaded.write_blocked && root.get("prefs").is_some_and(Value::is_object) {
-            loaded.stored = serde_json::from_value::<Stored>(root)
+        if !loaded.write_blocked {
+            loaded.stored = serde_json::from_slice::<Stored>(data)
                 .ok()
                 .and_then(|s| s.checked().ok());
+            if loaded.stored.is_none() {
+                // A bad preference or endpoint cannot authorize a credential.
+                // Recover only independently valid restrictions.
+                if root["excluded"].is_array() {
+                    loaded.rules = serde_json::from_value::<Vec<String>>(root["excluded"].take())
+                        .ok()
+                        .filter(|rules| validate_rules(rules).is_ok());
+                    loaded.write_blocked = loaded.rules.is_none();
+                } else {
+                    loaded.needs_backup = true;
+                }
+            }
         }
         loaded.locked = loaded.stored.is_none() && protected;
     }
     loaded
+}
+
+type Observed = (Option<files::Revision>, Option<files::Revision>);
+
+struct Sources {
+    stored: Option<Stored>,
+    primary: Option<files::Revision>,
+    backup: Option<files::Revision>,
+    fallback: bool,
+    locked: bool,
+    preserve_rules: bool,
+    write_blocked: bool,
+}
+
+impl Sources {
+    fn resolve(main: Loaded, backup: Loaded) -> Self {
+        let mut result = Self {
+            primary: main.revision,
+            backup: backup.revision,
+            fallback: main.stored.is_none(),
+            locked: main.locked,
+            preserve_rules: main.locked && main.rules.is_some(),
+            write_blocked: main.write_blocked || backup.write_blocked,
+            stored: main.stored,
+        };
+        // A complete primary is authoritative. Never revive a rule that was
+        // intentionally removed just because an old backup still contains it.
+        if !result.fallback {
+            return result;
+        }
+        result.write_blocked |=
+            backup.needs_backup || (main.needs_backup && backup.stored.is_none());
+        result.stored = backup.stored.map(|mut data| {
+            data.protected_key = None;
+            data
+        });
+        if !result.write_blocked && (main.rules.is_some() || backup.rules.is_some()) {
+            let safe = result.stored.get_or_insert_with(Stored::empty);
+            let mut rules = main.rules.unwrap_or_default();
+            let mut seen: HashSet<_> = rules.iter().map(|name| name.to_lowercase()).collect();
+            for rule in backup.rules.as_ref().unwrap_or(&safe.excluded) {
+                if seen.insert(rule.to_lowercase()) {
+                    rules.push(rule.clone());
+                }
+            }
+            if validate_rules(&rules).is_ok() {
+                safe.excluded = rules;
+            } else {
+                result.write_blocked = true;
+            }
+        }
+        result
+    }
+
+    fn observed(&self) -> Observed {
+        (self.primary, if self.fallback { self.backup } else { None })
+    }
 }
 
 pub struct Store {
@@ -150,6 +261,7 @@ pub struct Store {
     // A later successful open cannot prove that the caller's in-memory
     // settings came from that file. Retry only with a fresh store/session.
     incomplete: AtomicBool,
+    observed: Mutex<Option<Observed>>,
 }
 
 impl Store {
@@ -162,6 +274,7 @@ impl Store {
             lease: None,
             vault: vault::system(),
             incomplete: AtomicBool::new(false),
+            observed: Mutex::new(None),
         }
     }
 
@@ -182,7 +295,7 @@ impl Store {
         self.incomplete.load(Ordering::Acquire)
     }
 
-    fn current(&self) -> Readout {
+    fn current(&self, refresh: bool) -> Readout {
         let covered = self
             .lease
             .as_ref()
@@ -191,40 +304,41 @@ impl Store {
             Ok(true) => load(path),
             Ok(false) => Loaded::default(),
             Err(_) => Loaded {
-                present: true,
                 write_blocked: true,
                 ..Loaded::default()
             },
         };
-        let main = inspect(&self.file);
-        if main.write_blocked {
+        let copies = Sources::resolve(inspect(&self.file), inspect(&files::backup(&self.file)));
+        if copies.write_blocked {
             self.incomplete.store(true, Ordering::Release);
+        }
+        // A failed migration must not authorize a later write using the
+        // older, in-memory snapshot against a newly discovered file.
+        match self.observed.lock() {
+            Ok(mut stamp) if refresh || stamp.is_none_or(|old| old == copies.observed()) => {
+                *stamp = Some(copies.observed());
+            }
+            _ => self.incomplete.store(true, Ordering::Release),
         }
         let storage_blocked = self.storage_blocked();
         let mut result = Readout {
             profile: Profile::default(),
             legacy: Legacy::None,
             prior_features: Vec::new(),
-            warning: storage_blocked,
+            warning: storage_blocked
+                || (copies.fallback && (copies.primary.is_some() || copies.backup.is_some())),
             storage_blocked,
-            locked: main.locked,
+            locked: copies.locked,
         };
-        let fallback = main.stored.is_none();
-        let data = if let Some(data) = main.stored {
-            data
-        } else {
-            let backup = inspect(&files::backup(&self.file));
-            if backup.write_blocked {
-                self.incomplete.store(true, Ordering::Release);
-                result.storage_blocked = true;
-            }
-            result.warning |= main.present || backup.present;
-            let Some(data) = backup.stored else {
-                return result;
-            };
-            data
+        if !refresh && storage_blocked {
+            return result;
+        }
+        let Some(data) = copies.stored else {
+            return result;
         };
-        if !fallback && let Some(encoded) = &data.protected_key {
+        if !copies.fallback
+            && let Some(encoded) = &data.protected_key
+        {
             match vault::reveal(self.vault.as_deref(), &data.endpoint, encoded) {
                 Ok(key) => result.profile.key = Some(key),
                 Err(_) => {
@@ -241,13 +355,17 @@ impl Store {
         result
     }
 
-    fn write_sources(&self) -> Result<(Loaded, Loaded), Issue> {
-        let main = load(&self.file);
-        let backup = load(&files::backup(&self.file));
-        if main.write_blocked || backup.write_blocked {
+    fn write_sources(&self, present: bool) -> Result<Sources, Issue> {
+        let copies = if present {
+            Sources::resolve(load(&self.file), load(&files::backup(&self.file)))
+        } else {
+            Sources::resolve(Loaded::default(), Loaded::default())
+        };
+        let observed = *self.observed.lock().map_err(|_| Issue::Storage)?;
+        if copies.write_blocked || observed.is_some_and(|previous| previous != copies.observed()) {
             return Err(Issue::Storage);
         }
-        Ok((main, backup))
+        Ok(copies)
     }
 
     /// Even ephemeral pairing commits the destination. Check both files
@@ -267,22 +385,18 @@ impl Store {
             // lease before inspecting any files; never adopt another owner.
             guard.before_write(&self.file).map_err(|_| Issue::Storage)?;
         }
-        let (main, backup) = if present {
-            self.write_sources()?
-        } else {
-            (Loaded::default(), Loaded::default())
-        };
+        let copies = self.write_sources(present)?;
         #[cfg(windows)]
         {
-            if main.present {
+            if copies.primary.is_some() {
                 files::check_readonly(&self.file)?;
             }
-            if backup.present {
+            if copies.backup.is_some() {
                 files::check_readonly(&files::backup(&self.file))?;
             }
         }
-        if main.locked
-            || main
+        if copies.locked
+            || copies
                 .stored
                 .as_ref()
                 .is_some_and(|p| p.protected_key.is_some())
@@ -291,8 +405,7 @@ impl Store {
         }
         // A replacement profile may authorize a different destination or
         // have stricter exclusions. Do not combine two snapshots.
-        let current = main.stored.or(backup.stored);
-        let matches = if let Some(p) = current {
+        let matches = if let Some(p) = copies.stored {
             p.endpoint == expected.endpoint
                 && p.excluded == expected.excluded
                 && p.prefs == expected.prefs
@@ -307,7 +420,7 @@ impl Store {
     }
 
     pub fn read(&self) -> Readout {
-        let mut result = self.current();
+        let mut result = self.current(true);
         if result.profile.migration.is_none() {
             let old = legacy::scan(&self.legacy_files);
             result.warning |= old.warning;
@@ -352,20 +465,23 @@ impl Store {
             guard.before_write(&self.file)?;
         }
         let backup = files::backup(&self.file);
-        let (main, saved) = self.write_sources()?;
+        let copies = self.write_sources(true)?;
+        if copies.preserve_rules
+            && copies
+                .stored
+                .as_ref()
+                .is_none_or(|p| p.excluded != next.excluded)
+        {
+            return Err(Issue::Storage);
+        }
         // Verify the replacement before touching either destination. Never
         // copy raw bytes or a credential, including malformed old backups.
         let replacement = next.stage(&self.file)?;
+        let committed = replacement.revision;
         let mut recovery = None;
-        if main.stored.is_some() || saved.present {
-            let mut previous = main.stored.or(saved.stored).unwrap_or_else(|| Stored {
-                version: 1,
-                prefs: Preferences::default(),
-                endpoint: DEFAULT_ENDPOINT.to_owned(),
-                excluded: Vec::new(),
-                migration: None,
-                protected_key: None,
-            });
+        let mut saved = copies.backup;
+        if copies.stored.is_some() || saved.is_some() {
+            let mut previous = copies.stored.unwrap_or_else(Stored::empty);
             previous.protected_key = None;
             if previous.excluded != next.excluded {
                 // A lock on just the primary can abort the second rename.
@@ -375,14 +491,29 @@ impl Store {
             }
             previous.excluded = next.excluded;
             let safe = previous.stage(&backup)?;
+            files::unchanged(&self.file, copies.primary)?;
+            files::unchanged(&backup, saved)?;
             authorized()?;
+            saved = Some(safe.revision);
             safe.commit(&backup)?;
         }
-        if let Err(error) = authorized().and_then(|()| replacement.commit(&self.file)) {
+        let commit = || {
+            files::unchanged(&self.file, copies.primary)?;
+            files::unchanged(&backup, saved)?;
+            authorized()?;
+            replacement.commit(&self.file)
+        };
+        if let Err(error) = commit() {
             if let Some(restore) = recovery {
+                files::unchanged(&backup, saved)?;
                 restore.commit(&backup)?;
             }
             return Err(error);
+        }
+        if let Ok(mut stamp) = self.observed.lock()
+            && stamp.is_some()
+        {
+            *stamp = Some((Some(committed), None));
         }
         Ok(())
     }
@@ -392,7 +523,7 @@ impl Store {
             mut profile,
             locked,
             ..
-        } = self.current();
+        } = self.current(false);
         if self.storage_blocked() {
             return Err(Issue::Storage);
         }

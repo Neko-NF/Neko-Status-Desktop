@@ -55,6 +55,7 @@ fn setup() -> Fixture {
         lease: None,
         vault: Some(Box::<Memory>::default()),
         incomplete: AtomicBool::new(false),
+        observed: Mutex::new(None),
     };
     Fixture {
         _root: root,
@@ -63,6 +64,20 @@ fn setup() -> Fixture {
         backup,
         old,
         store,
+    }
+}
+
+#[test]
+fn a_foreign_root_is_not_a_truncated_v1_profile() {
+    for backup in [false, true] {
+        let f = setup();
+        f.store.write(&Profile::default()).unwrap();
+        let path = if backup { &f.backup } else { &f.primary };
+        let data = br#"[{"excluded":["Private.exe"]}]"#;
+        fs::write(path, data).unwrap();
+        assert!(f.store.read().storage_blocked);
+        assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+        assert_eq!(fs::read(path).unwrap(), data);
     }
 }
 
@@ -591,6 +606,169 @@ fn malformed_primary_with_protected_field_stays_locked_after_recovery() {
     assert!(matches!(f.store.migration(false), Err(Issue::Secret)));
     f.store.write(&Profile::default()).unwrap();
     assert!(!f.store.read().locked);
+}
+
+#[test]
+fn forgetting_a_key_recovers_v1_rules_without_using_damaged_settings() {
+    for origin in [false, true] {
+        let mut f = setup();
+        f.store.write(&paired()).unwrap();
+        let mut data = json_from(&f.primary);
+        if origin {
+            data["endpoint"] = json!("http://invalid.example");
+        } else {
+            data["prefs"]["theme"] = json!("future");
+        }
+        fs::write(&f.primary, data.to_string()).unwrap();
+        f.store.vault = Some(Box::new(NoCalls));
+        let state = f.store.read();
+        assert!(state.warning && state.locked && !state.storage_blocked);
+        assert!(state.profile.key.is_none());
+        assert_eq!(state.profile.excluded, ["Private.exe"]);
+        assert_eq!(state.profile.prefs, Preferences::default());
+        assert_eq!(state.profile.endpoint, DEFAULT_ENDPOINT);
+        assert!(matches!(f.store.migration(false), Err(Issue::Secret)));
+        assert_eq!(f.store.check_pairing(&state.profile), Err(Issue::Storage));
+        assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+        assert_eq!(fs::read_to_string(&f.primary).unwrap(), data.to_string());
+        f.store.write(&state.profile).unwrap();
+        for file in [&f.primary, &f.backup] {
+            let clean = json_from(file);
+            assert_eq!(clean["excluded"], json!(["Private.exe"]));
+            assert_eq!(clean["protectedKey"], Value::Null);
+        }
+        assert!(!f.store.read().locked);
+    }
+}
+
+#[test]
+fn recovery_only_merges_fallback_rules_and_never_revives_intentional_deletions() {
+    let f = setup();
+    f.store
+        .write(&Profile {
+            key: None,
+            ..paired()
+        })
+        .unwrap();
+    let mut main = json_from(&f.primary);
+    main["excluded"] = json!(["Private.exe", "É.exe"]);
+    let longest = "😀".repeat(62) + ".exe";
+    let mut backup = main.clone();
+    backup["excluded"] = json!(["private.EXE", "é.EXE", "第二.exe", longest]);
+    fs::write(&f.backup, backup.to_string()).unwrap();
+    main["prefs"]["theme"] = json!("future");
+    fs::write(&f.primary, main.to_string()).unwrap();
+    let state = f.store.read();
+    assert!(state.warning && !state.locked && !state.storage_blocked);
+    let mut profile = state.profile;
+    assert_eq!(
+        profile.excluded,
+        ["Private.exe", "É.exe", "第二.exe", &longest]
+    );
+    f.store.check_pairing(&profile).unwrap();
+    f.store.write(&profile).unwrap();
+    profile.excluded.clear();
+    f.store.write(&profile).unwrap();
+    assert_eq!(json_from(&f.backup)["excluded"], json!([]));
+    fs::write(&f.backup, backup.to_string()).unwrap();
+    assert!(f.store.read().profile.excluded.is_empty());
+    f.store.write(&Profile::default()).unwrap();
+    assert_eq!(json_from(&f.backup)["excluded"], json!([]));
+}
+
+#[test]
+fn unknown_settings_or_unrecoverable_rules_preserve_both_files() {
+    for damage in [
+        "root",
+        "preference",
+        "invalid rule",
+        "long rule",
+        "overflow",
+    ] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        let mut main = json_from(&f.primary);
+        let mut backup = main.clone();
+        backup["excluded"] = json!(names());
+        match damage {
+            "root" => main["extra"] = json!(true),
+            "preference" => main["prefs"]["extra"] = json!(true),
+            "invalid rule" => main["excluded"] = json!(["Private.exe", "bad/path.exe"]),
+            "long rule" => main["excluded"] = json!(["Private.exe", "😀".repeat(62) + "a.exe"]),
+            _ => main["prefs"]["theme"] = json!("future"),
+        }
+        fs::write(&f.primary, main.to_string()).unwrap();
+        fs::write(&f.backup, backup.to_string()).unwrap();
+        let state = f.store.read();
+        assert!(state.warning && state.storage_blocked && state.locked);
+        assert!(state.profile.key.is_none());
+        assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(fs::read_to_string(&f.primary).unwrap(), main.to_string());
+        assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup.to_string());
+    }
+}
+
+#[test]
+fn future_backup_settings_block_replacement_without_overriding_the_healthy_primary() {
+    let f = setup();
+    f.store.write(&Profile::default()).unwrap();
+    let good = fs::read(&f.primary).unwrap();
+    let mut newer = json_from(&f.primary);
+    newer["prefs"]["future"] = json!(true);
+    newer["excluded"] = json!(["Old.exe"]);
+    fs::write(&f.backup, newer.to_string()).unwrap();
+    let state = f.store.read();
+    assert!(state.storage_blocked && state.warning && state.profile.excluded.is_empty());
+    assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
+    assert_eq!(fs::read(&f.primary).unwrap(), good);
+    assert_eq!(fs::read_to_string(&f.backup).unwrap(), newer.to_string());
+}
+
+#[test]
+fn stale_recovery_cannot_replace_a_new_primary_or_changed_backup() {
+    for fallback in [false, true] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        let mut main = json_from(&f.primary);
+        let mut backup = main.clone();
+        backup["protectedKey"] = Value::Null;
+        main["prefs"]["theme"] = json!("future");
+        fs::write(&f.primary, main.to_string()).unwrap();
+        fs::write(&f.backup, backup.to_string()).unwrap();
+        let state = f.store.read();
+        let changed = if fallback { &mut backup } else { &mut main };
+        changed["excluded"] = json!(["Private.exe", "Recent.exe"]);
+        let file = if fallback { &f.backup } else { &f.primary };
+        fs::write(file, changed.to_string()).unwrap();
+        assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
+        assert_eq!(fs::read_to_string(&f.primary).unwrap(), main.to_string());
+        assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup.to_string());
+    }
+}
+
+#[test]
+fn a_primary_changed_during_staging_is_not_overwritten_by_the_pending_edit() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    f.store.write(&paired()).unwrap();
+    let mut profile = f.store.read().profile;
+    profile.excluded.clear();
+    let mut next = json_from(&f.primary);
+    next["excluded"] = json!(["Private.exe", "Recent.exe"]);
+    let checks = std::cell::Cell::new(0);
+    let result = f.store.write_if(&profile, || {
+        checks.set(checks.get() + 1);
+        if checks.get() == 1 {
+            fs::write(&f.primary, next.to_string()).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(Issue::Storage));
+    assert_eq!(fs::read_to_string(&f.primary).unwrap(), next.to_string());
+    assert_eq!(json_from(&f.backup)["excluded"], json!(["Private.exe"]));
 }
 
 #[test]

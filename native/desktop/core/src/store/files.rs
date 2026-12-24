@@ -1,6 +1,7 @@
 //! Bounded, read-only discovery. Writes stage a verified sibling so a full
 //! disk, locked destination or interrupted save cannot truncate the original.
 use crate::model::Issue;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Seek, Write},
@@ -21,6 +22,19 @@ use {
 
 pub(super) const MAX_PROFILE: usize = 128 * 1024;
 pub(super) const MAX_LEGACY: usize = 4 * 1024 * 1024;
+
+// Keep a session-only comparison token, never a second copy of the profile.
+pub(super) type Revision = [u8; 32];
+
+pub(super) fn revision(data: &[u8]) -> Revision {
+    Sha256::digest(data).into()
+}
+
+pub(super) fn unchanged(file: &Path, expected: Option<Revision>) -> Result<(), Issue> {
+    let current = read(file, MAX_PROFILE).map_err(|_| Issue::Storage)?;
+    let actual = current.as_ref().map(|bytes| revision(bytes));
+    (actual == expected).then_some(()).ok_or(Issue::Storage)
+}
 
 pub(super) fn backup(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -153,6 +167,7 @@ pub(super) fn check_readonly(file: &Path) -> Result<(), Issue> {
 
 pub(super) struct Staged {
     temp: PathBuf,
+    pub(super) revision: Revision,
 }
 
 impl Staged {
@@ -169,7 +184,10 @@ impl Staged {
         opts.share_mode(0);
 
         let mut handle = opts.open(&path).map_err(|_| Issue::Storage)?;
-        let stage = Self { temp: path };
+        let stage = Self {
+            temp: path,
+            revision: revision(body),
+        };
         // Use the same file handle for readback. Close it before cleanup,
         // including on Windows where the temporary file is not shared.
         let result = (|| -> io::Result<bool> {
