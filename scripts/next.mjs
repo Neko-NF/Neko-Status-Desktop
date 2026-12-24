@@ -17,7 +17,11 @@ const tests = join(root, 'dist', 'test-next');
 const version = JSON.parse(await readFile('client/version.json', 'utf8')).version;
 const banner = { js: '// Neko Status Desktop · isolated candidate' };
 const common = { bundle: true, legalComments: 'none', banner, define: { NEKO_VERSION: JSON.stringify(version) } };
-const host = { ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron','koffi'] };
+const linuxPack = command === 'linux' && process.platform === 'linux';
+const benchmark = linuxPack && process.argv.includes('--bench');
+const keep = benchmark && process.argv.includes('--keep-window');
+const host = { ...common, minifySyntax: true, define: { ...common.define,
+  NEKO_BENCH: String(benchmark), NEKO_KEEP_WINDOW: String(keep) }, platform: 'node', format: 'cjs', target: 'node22', external: ['electron','koffi'] };
 
 async function run(binary, args, env = {}) {
   return new Promise((ok, fail) => {
@@ -58,6 +62,20 @@ switch (command) {
     await buildApp();
     const args = process.argv.slice(3);
     await run(require('electron'), [out, ...args]); break;
+  }
+  case 'linux': {
+    if (!linuxPack) throw new Error('Use a Linux host to package the Linux test directory.');
+    await buildApp();
+    const { build: pack, Platform, Arch } = require('electron-builder');
+    const output = benchmark ? (keep ? 'bench-keep' : 'bench-release') : 'electron-linux';
+    await pack({ projectDir: out, targets: Platform.LINUX.createTarget(['dir'], Arch.x64), publish: 'never',
+      config: { appId: 'com.koirin.neko.next.electron', productName: 'Neko Next',
+        electronVersion: require('electron/package.json').version, electronDist: resolve(root, 'node_modules/electron/dist'),
+        npmRebuild: false, directories: { output: resolve(root, 'dist', output) },
+        files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.png', 'main.cjs', 'preload.cjs'],
+        linux: { executableName: 'neko-next', icon: resolve(out, 'icon.png'), category: 'Utility' } },
+    });
+    break;
   }
   case 'pack': {
     await buildApp();

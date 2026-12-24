@@ -37,6 +37,7 @@
     "verify": "npm run lint && npm run test",
     "start:next": "node scripts/next.mjs run",
     "build:next": "npm run check:next && node scripts/next.mjs build",
+    "build:next:linux": "npm run check:next && node scripts/next.mjs linux",
     "build:next:zip": "npm run check:next && node scripts/next.mjs pack",
     "check:next": "tsc -p client/tsconfig.json",
     "test:next": "node scripts/next.mjs test",

@@ -1,0 +1,294 @@
+import {
+  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor,
+  safeStorage, screen, session, Tray, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle,
+} from 'electron';
+import { mkdirSync, writeSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { active, type Snapshot } from '../shared/model';
+import { place, type Place } from '../shared/view';
+import { Fault } from '../shared/validate';
+import { Engine } from './engine';
+import { deviceIdentity, Sampler, system, viewport } from './platform';
+import { Protocol } from './protocol';
+import { Store } from './store';
+import { Updater } from './update';
+import { windows, type Win } from './windows';
+
+const isolated = process.env.NEKO_NEXT_HOME;
+if (isolated && !isAbsolute(isolated)) throw new Error('NEKO_NEXT_HOME requires an absolute directory');
+const base = app.getPath('appData');
+const folder = isolated ?? join(base, 'Neko Next Electron');
+const cache = join(folder, 'runtime');
+mkdirSync(cache, { recursive: true, mode: 0o700 });
+app.setPath('userData', cache);
+app.setPath('sessionData', cache);
+app.setName('Neko Next');
+app.setAppUserModelId('com.koirin.neko.next.electron');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+const index = pathToFileURL(join(__dirname, 'web', 'index.html')).href;
+const partition = 'neko-memory'; // never persist browser inputs
+const icon = join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+const background = '--background';
+const startup = { name: 'NekoNextElectron', path: process.execPath, args: [background] };
+const canStart = app.isPackaged && process.platform === 'win32' && !isolated;
+const readStartup = () => !!canStart && app.getLoginItemSettings(startup).openAtLogin;
+
+let main: BrowserWindow | undefined, tray: Tray | undefined;
+let engine: Engine, win: Win | undefined;
+let task: NodeJS.Timeout | undefined, grace: NodeJS.Timeout | undefined;
+let lastBounds: Rectangle | undefined, restore: Place | undefined;
+let closing = false, asleep = false, ready = false, requested = false, visible = false;
+let trayText = '';
+
+// A research-only build uses a parent-owned pipe. There are no paths, device
+// names or sample values in this instrumentation. Omitted from normal builds.
+function mark(tag: 'S' | 's' | 'V' | 'H' | 'Q') {
+  if (NEKO_BENCH) {
+    const fd = Number(process.env.NEKO_BENCH_FD);
+    if (Number.isInteger(fd) && fd >= 3 && fd <= 1024) {
+      try { writeSync(fd, tag); } catch { /* missing observer */ }
+    }
+  }
+}
+
+function quit() {
+  closing = true;
+  clearTimeout(grace);
+  clearTimeout(task);
+  tray?.destroy();
+  win?.release();
+  mark('Q');
+  app.quit();
+}
+
+function hide() {
+  const window = main;
+  if (!window || closing) return;
+  engine.cancelPair();
+  if (!tray) { window.minimize(); return; }
+  if (!window.isVisible()) return;
+  window.hide();
+  visible = false;
+  mark('H');
+  clearTimeout(grace);
+  if (!NEKO_KEEP_WINDOW) {
+    grace = setTimeout(() => {
+      if (main === window && !window.isVisible() && !window.isDestroyed()) window.destroy();
+    }, 20000);
+  }
+}
+
+function fit() {
+  const display = lastBounds ? screen.getDisplayMatching(lastBounds) : screen.getPrimaryDisplay();
+  return viewport(display.workArea, lastBounds);
+}
+
+function show() {
+  requested = true;
+  if (!ready || closing) return;
+  clearTimeout(grace);
+  if (main) {
+    if (main.isMinimized()) main.restore();
+    if (!main.isVisible()) {
+      main.setBounds(fit());
+      main.show();
+      if (!main.webContents.isLoadingMainFrame()) main.webContents.send('neko:state', engine.snapshot());
+    }
+    main.focus();
+    return;
+  }
+
+  const bounds = fit();
+  const window = new BrowserWindow({
+    title: 'Neko Next', icon, show: false, ...bounds,
+    minWidth: Math.min(360, bounds.width), minHeight: Math.min(440, bounds.height),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#142224' : '#faf9f5', autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'), partition,
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webSecurity: true, devTools: !app.isPackaged, spellcheck: false,
+      navigateOnDragDrop: false, backgroundThrottling: true,
+    },
+  });
+  main = window;
+  window.removeMenu();
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.webContents.on('render-process-gone', () => {
+    if (closing || main !== window) return;
+    engine.cancelPair();
+    void engine.request({ kind: 'pause' });
+    window.destroy();
+    if (!tray) quit();
+  });
+  const rememberBounds = () => {
+    if (!window.isMinimized() && !window.isMaximized() && !window.isFullScreen()) lastBounds = window.getNormalBounds();
+  };
+  window.on('move', rememberBounds);
+  window.on('resize', rememberBounds);
+  window.on('close', event => {
+    if (!closing) { event.preventDefault(); hide(); }
+  });
+  window.on('closed', () => {
+    if (main === window) { main = undefined; visible = false; }
+  });
+  window.once('ready-to-show', () => { if (main === window && !closing) window.show(); });
+  void window.loadURL(index).catch(() => {
+    if (window.isDestroyed() || closing) return;
+    void engine.request({ kind: 'pause' });
+    window.destroy();
+    dialog.showErrorBox('无法打开 Neko', '本次分享已停止。请完整解压程序后再试。');
+    if (!tray) quit();
+  });
+}
+
+function reflect(state: Snapshot) {
+  if (!tray) return;
+  const sharing = active(state.stage);
+  const label = state.stage === 'waiting' ? '连接中断，将重试'
+    : state.stage === 'limited' ? '服务限流，将重试'
+    : state.stage === 'denied' ? '凭据失效，已停发'
+    : state.stage === 'paused' ? '分享已暂停'
+    : state.stage === 'expired' ? '分享已到期'
+    : sharing ? (state.stage === 'confirmed' ? '分享中' : '正在确认') : '只在本机';
+  const line = label + (sharing ? (state.scope.screen ? ' · 允许保护图' : ' · 截图关闭') : '');
+  if (trayText === line) return;
+  trayText = line;
+  tray.setToolTip('Neko · ' + line);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: line, enabled: false },
+    { label: '打开 Neko', click: show },
+    ...(sharing ? [{ label: '暂停分享', click: () => { void engine.request({ kind: 'pause' }); } }] : []),
+    { type: 'separator' },
+    { label: '退出 Neko', click: () => { void engine.shutdown('tray'); } },
+  ]));
+}
+
+function schedule() {
+  clearTimeout(task);
+  if (!closing && !asleep) task = setTimeout(() => { engine.tick(); schedule(); }, engine.delay());
+}
+
+function notify(state: Snapshot) {
+  reflect(state);
+  if (main?.isVisible() && !main.isMinimized() && !main.webContents.isLoadingMainFrame()) {
+    main.webContents.send('neko:state', state);
+  }
+  schedule();
+}
+
+function trusted(event: IpcMainEvent | IpcMainInvokeEvent) {
+  const frame = event.senderFrame;
+  return !!main && !!frame && event.sender === main.webContents &&
+    frame === main.webContents.mainFrame && frame.url === index;
+}
+
+function bind() {
+  const browser = session.fromPartition(partition, { cache: false });
+  browser.setPermissionRequestHandler((_source, _name, accept) => accept(false));
+  browser.setPermissionCheckHandler(() => false);
+  browser.on('will-download', event => event.preventDefault());
+  browser.webRequest.onBeforeRequest((request, reply) => {
+    const assets = ['index.html', 'app.js', 'app.css'];
+    reply({ cancel: !assets.some(file => request.url === new URL(file, index).href) });
+  });
+  ipcMain.handle('neko:request', (event, value: unknown) => {
+    if (!trusted(event)) throw new Fault('denied');
+    return engine.request(value);
+  });
+  ipcMain.handle('neko:resume', event => trusted(event) ? restore : undefined);
+  ipcMain.on('neko:place', (event, value: unknown) => { if (trusted(event)) restore = place(value); });
+  ipcMain.on('neko:visible', event => {
+    if (trusted(event) && !visible) { visible = true; mark('V'); }
+  });
+}
+
+function start() {
+  if (process.platform === 'win32') {
+    try {
+      const ffi = app.isPackaged ? require(join(process.resourcesPath, 'koffi', 'index.cjs')) : require('koffi');
+      win = windows(ffi);
+      if (!win.claim()) {
+        dialog.showErrorBox('Neko 已在运行', '请从系统托盘打开已运行的版本，或先彻底退出它。');
+        app.quit();
+        return;
+      }
+    } catch {
+      // Local readings still work. Never silently skip the old-agent check.
+      win = undefined;
+    }
+  }
+  bind();
+  const vault = win && safeStorage.isEncryptionAvailable() ? {
+    encrypt: (text: string) => safeStorage.encryptString(text),
+    decrypt: (bytes: Buffer) => safeStorage.decryptString(bytes),
+  } : null;
+  const previous = () => win ? win.previous() : process.platform === 'win32' ? 'unknown' as const : 'clear' as const;
+  const power = () => win?.power() ?? { ac: null, battery: null };
+  const identity = deviceIdentity();
+  const legacy = isolated ? [join(folder, 'legacy', 'neko-config.json')]
+    : ['neko-status-desktop', 'NekoStatus', 'Neko Status', 'neko_status'].map(name => join(base, name, 'neko-config.json'));
+  const sampler = new Sampler(system(power));
+  const updater = new Updater(folder, !!win, state => engine.update(state));
+  engine = new Engine({
+    now: Date.now, elapsed: () => performance.now(), random: Math.random,
+    windows: !!win, canSave: !!vault, device: identity.device,
+    sample(at) {
+      const point = sampler.sample(at);
+      mark(point.cpu != null && point.used != null ? 'S' : 's');
+      return point;
+    },
+    power: () => ({ ...power(), away: powerMonitor.getSystemIdleTime() >= 300 }),
+    previous, getStartup: readStartup,
+    setStartup(enabled) {
+      if (!canStart) throw new Fault('unavailable');
+      app.setLoginItemSettings({ ...startup, openAtLogin: enabled });
+      return readStartup();
+    },
+    source: {
+      locked: () => !win || asleep || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
+      foreground: title => win?.foreground(title) ?? null,
+      async thumbnail(signal) {
+        signal.throwIfAborted();
+        if (!win) throw new Fault('unavailable');
+        return win.thumbnail();
+      },
+    },
+    store: new Store(folder, legacy, vault), api: new Protocol(identity), updater,
+    notify, hide, quit,
+  });
+  try {
+    const picture = nativeImage.createFromPath(icon);
+    if (picture.isEmpty()) throw new Fault('unavailable');
+    tray = new Tray(process.platform === 'win32' ? picture : picture.resize({ width: 32, height: 32 }));
+    tray.on('click', show);
+    tray.on('double-click', show);
+    reflect(engine.snapshot());
+  } catch { tray?.destroy(); tray = undefined; }
+
+  powerMonitor.on('lock-screen', () => engine.interruptCapture());
+  powerMonitor.on('suspend', () => { asleep = true; clearTimeout(task); engine.interruptCapture(); });
+  powerMonitor.on('resume', () => { asleep = false; engine.tick(); schedule(); });
+  powerMonitor.on('shutdown', () => { void engine.shutdown(); });
+  app.on('before-quit', event => {
+    if (!closing) { event.preventDefault(); void engine.shutdown(); }
+  });
+  app.on('window-all-closed', () => { /* Tray owns the process. */ });
+  app.on('activate', show);
+  ready = true;
+  engine.tick();
+  schedule();
+  if (requested || !process.argv.includes(background) || !tray) show();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', show);
+  void app.whenReady().then(start).catch(() => {
+    dialog.showErrorBox('启动失败', '请检查程序文件和本机设置目录的权限。');
+    quit();
+  });
+}

@@ -45,7 +45,18 @@ for (const entry of manifest.features || []) {
   if (!['contribution', 'none'].includes(entry.diagnostics)) fail(`${entry.source} has invalid diagnostics policy`);
 }
 
+function sources(directory, include) {
+  const paths = [];
+  for (const entry of fs.readdirSync(path.join(root, directory), { withFileTypes: true })) {
+    const file = directory + '/' + entry.name;
+    if (entry.isDirectory()) paths.push(...sources(file, include));
+    else if (include(file)) paths.push(file);
+  }
+  return paths;
+}
+
 const featureSources = [
+  ...sources('client', file => file.endsWith('.ts') && !file.endsWith('.d.ts')),
   ...fs.readdirSync(path.join(root, 'src/main'))
     .filter((name) => /(?:-service|config-store|app-shell|startup-update-gate)\.js$/.test(name))
     .map((name) => `src/main/${name}`),

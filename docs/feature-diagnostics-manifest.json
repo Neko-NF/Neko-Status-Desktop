@@ -1,6 +1,9 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/host/main.ts", "diagnostics": "none", "reason": "候选托盘只拉起本机界面并执行显式配对、状态和更新命令，实验管道不含设备或数值，不接入诊断。" },
+    { "source": "client/host/preload.ts", "diagnostics": "none", "reason": "受限窗口桥转发类型化命令和脱敏本机状态，没有诊断通道。" },
+    { "source": "client/shared/view.ts", "diagnostics": "none", "reason": "内存中只恢复页面枚举与滚动位置，拒收草稿和输入。" },
     { "source": "client/host/windows.ts", "diagnostics": "none", "reason": "受控 Win32 采样、互斥与保护，不留窗口或画面日志" },
     { "source": "client/host/platform.ts", "diagnostics": "none", "reason": "仅维护本地指标差分及窗口位置" },
     { "source": "client/host/engine.ts", "diagnostics": "none", "reason": "单一内存状态机，短历史不写盘、不用于诊断" },
