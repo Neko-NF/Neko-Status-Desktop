@@ -17,13 +17,23 @@ function New-HostedStartInfo([string]$Program, [string]$Variant, [string]$Direct
     $info.Environment.Clear()
     foreach ($name in 'SystemDrive','SystemRoot','windir','OS','Path','PATHEXT','ComSpec','ProgramData',
         'ProgramFiles','ProgramFiles(x86)','ProgramW6432','CommonProgramFiles','CommonProgramFiles(x86)',
-        'CommonProgramW6432','ALLUSERSPROFILE','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE') {
+        'CommonProgramW6432','ALLUSERSPROFILE','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE',
+        'PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL','PROCESSOR_REVISION','PROCESSOR_ARCHITEW6432',
+        'COMPUTERNAME','USERNAME','USERDOMAIN','SESSIONNAME','System32') {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $info.Environment[$name] = $value }
     }
-    foreach ($name in 'TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA','NEKO_NEXT_HOME') {
+    foreach ($name in 'USERPROFILE','NEKO_NEXT_HOME') {
         $info.Environment[$name] = $Directory
     }
+    # Chromium derives relative cache locations from these variables. Keep
+    # temp files and application state apart, all within this one fixture.
+    foreach ($name in 'TEMP','APPDATA','LOCALAPPDATA') {
+        $info.Environment[$name] = [IO.Directory]::CreateDirectory((Join-Path $Directory $name)).FullName
+    }
+    $info.Environment['TMP'] = $info.Environment['TEMP']
+    $info.Environment['HOMEDRIVE'] = [IO.Path]::GetPathRoot($Directory).TrimEnd('\')
+    $info.Environment['HOMEPATH'] = $Directory.Substring($info.Environment['HOMEDRIVE'].Length)
     # No fixture server, devtools, proxy auto-discovery or external lookup.
     # .localhost is used internally by the Tauri asset protocol.
     $switches = @('--disable-background-networking','--disable-component-update','--disable-sync','--no-pings',

@@ -47,6 +47,29 @@ namespace Neko.Hosted {
             return visible ? window != IntPtr.Zero && !IsIconic(window) : window == IntPtr.Zero;
         }
 
+        // Preflight only. Classify our own top-level dialog, never forward
+        // its title, its contents, child text, window handle or PID.
+        public static string StartupState(Process process) {
+            if (process.HasExited) return "early-exit";
+            var result = "no-window";
+            int id = process.Id;
+            EnumWindows((w, arg) => {
+                if (GetWindowThreadProcessId(w, out uint owner) == 0 || owner != id || !IsWindowVisible(w)) return true;
+                var text = new StringBuilder(128);
+                GetWindowText(w, text, text.Capacity);
+                switch (text.ToString()) {
+                    case "启动失败": result = "start-failed"; break;
+                    case "Neko 已在运行": result = "already-running"; break;
+                    case "无法打开 Neko": result = "navigation-failed"; break;
+                    case "Neko Next": result = "window"; break;
+                    case "Error": result = "runtime-error"; break;
+                    default: result = "other-window"; break;
+                }
+                return false;
+            }, IntPtr.Zero);
+            return result;
+        }
+
         public static void Notify(Process process, string variant, bool exit) {
             if (variant != "Tauri" && variant != "Native" && variant != "Electron")
                 throw new ArgumentException("Unexpected candidate");

@@ -1,0 +1,48 @@
+#requires -Version 7.4
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Binary)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:RUNNER_OS -ne 'Windows' -or
+    $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Expected disposable Windows host'
+}
+. "$PSScriptRoot/Driver.ps1"
+Add-Type -Path "$PSScriptRoot/Desktop.cs"
+$program=(Resolve-Path -LiteralPath $Binary).Path
+if ([IO.Path]::GetFileName($program) -cne 'NekoNextElectron.exe' -or
+    [Diagnostics.FileVersionInfo]::GetVersionInfo($program).ProductName -cne 'Neko Next') { throw 'Unexpected executable' }
+if (Get-Process -Name NekoNextElectron,NekoNextTauri,NekoNextNative -ErrorAction SilentlyContinue) { throw 'Existing instance' }
+$directory=[IO.Directory]::CreateTempSubdirectory('neko-electron-test-')
+$process=$null
+$stage='launch'
+try {
+    $info=New-HostedStartInfo $program 'Electron' $directory.FullName
+    $process=[Neko.Hosted.Desktop]::Launch($info)
+    $start=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 150
+        $stage=[Neko.Hosted.Desktop]::StartupState($process)
+        if ($stage -in @('start-failed','already-running','navigation-failed','runtime-error','early-exit')) {
+            throw 'Unexpected startup dialog or exit'
+        }
+        if ($start.ElapsedMilliseconds -gt 35000) { throw 'Timed out' }
+    } until ([Neko.Hosted.Desktop]::Matches($process,$true))
+    $stage='exit'
+    [Neko.Hosted.Desktop]::Notify($process,'Electron',$true)
+    if (!$process.WaitForExit(12000) -or $process.ExitCode) { throw 'Session did not end' }
+    Write-Host 'Isolated, packaged Electron startup and exit verified'
+} catch {
+    $profile=Test-Path -LiteralPath (Join-Path $directory.FullName 'runtime') -PathType Container
+    throw "Electron preflight $stage (runtime directory created=$profile)"
+} finally {
+    if ($process) {
+        if (!$process.HasExited) { $process.Kill($true); $null=$process.WaitForExit(5000) }
+        $process.Dispose()
+    }
+    for ($i=0;$i -lt 10;$i++) {
+        try { $directory.Delete($true); break }
+        catch { if ($i -eq 9) { throw 'Temporary directory still in use' } }
+        Start-Sleep -Milliseconds 500
+    }
+}

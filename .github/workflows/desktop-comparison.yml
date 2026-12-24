@@ -39,6 +39,8 @@ jobs:
       - run: npm ci
       - name: Package the Electron comparison build without publishing
         run: npm run build:next:zip
+      - name: Check plain Electron startup without a debugger
+        run: ./scripts/performance/hosted/Test-Electron.ps1 -Binary dist/electron-next/win-unpacked/NekoNextElectron.exe
       - name: Select the stable MSVC toolchain
         run: |
           rustup toolchain install stable --profile minimal

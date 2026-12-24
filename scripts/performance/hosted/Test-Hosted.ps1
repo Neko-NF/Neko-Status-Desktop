@@ -102,6 +102,10 @@ try {
     $launch=New-HostedStartInfo $target.Application 'Tauri' $folder.FullName
     Assert-Hosted (!$launch.UseShellExecute -and $launch.RedirectStandardOutput -and $launch.RedirectStandardError) 'No inherited streams'
     Assert-Hosted ($launch.Environment['NEKO_NEXT_HOME'] -eq $folder.FullName) 'Temporary profile'
+    Assert-Hosted ($launch.Environment['APPDATA'] -ne $launch.Environment['TEMP'] -and $launch.Environment['LOCALAPPDATA'] -ne $launch.Environment['APPDATA']) 'Distinct cache and temporary folders'
+    foreach ($path in 'APPDATA','LOCALAPPDATA','TEMP','TMP') {
+        Assert-Hosted ([IO.Path]::GetDirectoryName($launch.Environment[$path]) -eq $folder.FullName) 'All writable locations inside fixture'
+    }
     Assert-Hosted (!$launch.Environment.ContainsKey('GITHUB_TOKEN') -and !$launch.Environment.ContainsKey('NODE_OPTIONS')) 'No inherited credentials or debugging'
     Assert-Hosted ($launch.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] -match 'MAP \* ~NOTFOUND') 'WebView2 lookup disabled'
     $other=New-HostedStartInfo 'NekoNextElectron.exe' 'Electron' $folder.FullName
