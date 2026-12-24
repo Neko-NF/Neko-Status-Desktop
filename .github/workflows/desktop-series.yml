@@ -1,0 +1,143 @@
+name: Windows desktop measurements
+
+# One explicit benchmark change on the development branch. No schedules,
+# deployments, personal machines, inherited secrets or release artifacts.
+on:
+  push:
+    branches: [rewrite-v2]
+    paths:
+      - '.github/workflows/desktop-series.yml'
+      - 'scripts/performance/series/plan.json'
+
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      modes: ${{ steps.plan.outputs.modes }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: |
+          node --test scripts/performance/baseline/*.test.mjs scripts/performance/series/*.test.mjs
+          pwsh -NoProfile -File scripts/performance/series/Test-Series.ps1
+          pwsh -NoProfile -File scripts/performance/series/Test-Window.ps1
+          pwsh -NoProfile -File scripts/performance/interaction/Test-Probe.ps1
+      - id: plan
+        name: Select a fixed measurement plan
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync,appendFileSync} from 'node:fs';
+          const {stage} = JSON.parse(readFileSync('scripts/performance/series/plan.json','utf8'));
+          const modes = new Map([['Probe',['Probe']],['Compare',['Full','Soak']],['Full',['Full']],['Soak',['Soak']]]).get(stage);
+          if (!modes) throw new Error('Invalid measurement stage');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'modes=' + JSON.stringify(modes) + '\n');
+          NODE
+  measure:
+    name: Windows · ${{ matrix.mode }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(needs.validate.outputs.modes) }}
+    runs-on: windows-latest
+    timeout-minutes: ${{ matrix.mode == 'Probe' && 50 || 355 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 83349259253ccdaaab290e7cbca887b918c30f71
+          path: dist/reference
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            dist/reference/package-lock.json
+      - name: Preflight clean sources, Windows and UI Automation
+        run: |
+          node scripts/performance/baseline/prepare.mjs --check dist/reference
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/performance/hosted/Test-Counters.ps1
+          ./scripts/performance/series/Test-Series.ps1
+          pwsh -NoProfile -NonInteractive -MTA -Command '. ./scripts/performance/interaction/Probe.ps1; Initialize-NekoInteraction'
+      - run: npm ci
+      - run: npm ci
+        working-directory: dist/reference
+      - name: Assemble and validate the isolated original application
+        run: node scripts/performance/baseline/prepare.mjs dist/reference
+      - name: Compare Electron release directories with one window lifetime change
+        run: |
+          node scripts/next.mjs compare-win
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/next.mjs compare-release
+      - name: Select the stable MSVC toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+          rustc --version --verbose
+      - uses: actions/cache/restore@v5
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: series-web-v1-${{ hashFiles('native/desktop/tauri/Cargo.lock') }}
+          restore-keys: |
+            compare-web-v1-${{ hashFiles('native/desktop/tauri/Cargo.lock') }}
+      - name: Build Tauri with the release profile
+        run: cargo build --locked --release --manifest-path native/desktop/tauri/Cargo.toml
+      - uses: actions/cache/save@v5
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/restore@v5
+        id: native-cache
+        with:
+          path: native/desktop/target
+          key: series-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+          restore-keys: |
+            compare-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+      - name: Build native Rust with the release profile
+        run: cargo build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native
+      - uses: actions/cache/save@v5
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: native/desktop/target
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Measure serially on one isolated machine
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/series/Series.ps1 -Mode ${{ matrix.mode }} -Results dist/series
+      - name: Summarize completed measurements
+        if: always() && hashFiles('dist/series/summary.md') != ''
+        run: Get-Content -LiteralPath dist/series/summary.md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: series-${{ matrix.mode }}
+          path: |
+            dist/series/series.jsonl
+            dist/series/metadata.json
+            dist/series/summary.md
+            dist/series/summary.json
+          if-no-files-found: warn
+          retention-days: 7

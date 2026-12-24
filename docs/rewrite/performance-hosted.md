@@ -52,3 +52,15 @@ $comparison = @{
 [首轮](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51651837131)只完成 Tauri 的第一轮，三个稳态各 14/14。Electron 未显示窗口。不能据此横比。对首轮记录做的合成缺行实验，把真实间隔变为 1,512 毫秒，第一版只报告 511 毫秒，第二版正确拒绝。另检验用户目录冲突、角色迟到、孤立进程、进程号复用、阶段边界与缺行。第二版 PowerShell 39 + 67 项、Node 27 项通过。未知进程不会因下一次采样失败而消失。仍无法精确捕捉短于两次采样间隔的进程。
 
 [独立启动预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51655443677)发现保留一次性系统账户目录映射、为 Chromium 显式指定独立目录的组合可以脱离调试器启动并退出。重测时 Chromium 的 `--user-data-dir` 和应用的 `NEKO_NEXT_HOME` 从进程创建起均限于本轮新目录。Electron 只在 GitHub 托管 Windows 虚拟机上继承该临时账户原有的系统目录。失败条件下的额外预检只用于定位，不补算性能结果。
+
+## 三个候选的短测结果
+
+[第二版实测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51656408563)运行在 Windows 10.0.26100.0，4 个逻辑处理器，16,379 MiB。提交 `4488e0d`。[三轮明细](evidence/windows-short/summary.md)和[匿名原始点](evidence/windows-short/ticks.jsonl.gz)可离线复算。九次关闭、转发和退出均成功，27 个稳态段均有 15 个有效点。部分过渡段存在归属间隙，个别 Tauri 过渡点未读取到 WebView 元数据。
+
+|方案|首显专用工作集 MiB|收起后 MiB|重开后 MiB|首显 ms|重开首显 ms|
+|---|---:|---:|---:|---:|---:|
+|Electron 优化版|66.81|44.56|63.16|274|211|
+|Tauri|66.40|3.53|66.42|362|309|
+|原生 Rust|10.45|3.08|10.57|60|26|
+
+三轮中位数。原生 Rust 在这一轮空白配置下相对优化后 Electron 的首次可见、隐藏稳定段专用工作集分别低 84.4% 和 93.1%。这里没有原版，没有配对。每段仅 7 秒，启动与重开按窗口可见计时，无法回答主操作何时可用。有关长期目标看[五方案脚本](../../scripts/performance/series/README.md)。

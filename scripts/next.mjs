@@ -19,7 +19,10 @@ const banner = { js: '// Neko Status Desktop · isolated candidate' };
 const common = { bundle: true, legalComments: 'none', banner, define: { NEKO_VERSION: JSON.stringify(version) } };
 const linuxPack = command === 'linux' && process.platform === 'linux';
 const benchmark = linuxPack && process.argv.includes('--bench');
-const keep = benchmark && process.argv.includes('--keep-window');
+// These directories exist only for the isolated Windows measurement job.
+// Neither attaches a debugger or enables the Linux instrumentation.
+const comparison = command === 'compare-win' || command === 'compare-release';
+const keep = command === 'compare-win' || (benchmark && process.argv.includes('--keep-window'));
 const host = { ...common, minifySyntax: true, define: { ...common.define,
   NEKO_BENCH: String(benchmark), NEKO_KEEP_WINDOW: String(keep) }, platform: 'node', format: 'cjs', target: 'node22', external: ['electron','koffi'] };
 
@@ -77,15 +80,17 @@ switch (command) {
     });
     break;
   }
+  case 'compare-win':
+  case 'compare-release':
   case 'pack': {
     await buildApp();
     const { build: pack, Platform, Arch } = require('electron-builder');
     const bindings = await windowsBindings();
-    await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget(['zip'], Arch.x64), publish: 'never',
+    await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget([comparison ? 'dir' : 'zip'], Arch.x64), publish: 'never',
       config: { appId: 'com.koirin.neko.next.electron', productName: 'Neko Next',
         electronVersion: require('electron/package.json').version,
         extraResources: [{ from: bindings, to: 'koffi', filter: ['index.cjs', 'src/static.cjs', 'win32_x64/koffi.node','LICENSE.txt'] }],
-        directories: { output: resolve(root, 'dist/electron-next') },
+        directories: { output: resolve(root, 'dist', comparison ? (keep ? 'compare-keep' : 'compare-release') : 'electron-next') },
         files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.*', 'main.cjs', 'preload.cjs'],
         win: { executableName: 'NekoNextElectron', icon: resolve(root, 'client/assets/neko.ico'),
           signAndEditExecutable: process.platform === 'win32', artifactName: 'NekoNext-Electron-${version}-win-x64.${ext}' } },
