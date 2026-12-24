@@ -540,6 +540,7 @@ async fn a_takeover_after_a_post_stops_without_retrying_or_claiming_refusal() {
     confirm(reply, r#"{"success":true,"takeover":{"occurred":true}}"#).await;
     let halted = status(c, Stage::Denied).await;
     assert_eq!(halted.last_ack, previous.last_ack);
+    assert!(halted.prior_ack && !halted.before_report);
     assert_eq!(halted.receipts[0].outcome, Outcome::Unknown);
     assert_eq!(halted.receipts[0].acknowledged_at, None);
     assert_eq!(halted.receipts[1].outcome, Outcome::Confirmed);

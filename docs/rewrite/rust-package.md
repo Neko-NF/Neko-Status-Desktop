@@ -97,3 +97,5 @@ python3 scripts/desktop-package/lab.py
 [安装验证](../../scripts/desktop-package/verify.ps1)先确认安装、升级、独立启动和便携测试期间没有自动登记。仅 Native 进入[正向检查](../../scripts/desktop-package/verify-startup.ps1)。它要求当前任务的安装文件与本轮 release 程序摘要相同，锁定被测文件，使用全新的用户及数据目录。在隔离的 GitHub 托管机上通过真实开关启用登录项，核对程序路径、参数和注册表原始类型。程序不会接触已有配置，也不配对。助手不从注册表获取要启动的命令。
 
 再用已验证文件的固定路径传入 `--background`，确认事件窗与托盘窗存在而没有主窗口。再次启动后核对仅本机、没有分享，通过同一开关关闭和重新启用。卸载后检查该条目已清理，其他应用与配置应保持不变。本项只验证登记、入口、唤回与卸载清理，用户实际注销重登和 Windows 启动应用策略需要单独验收。
+
+[Windows 临时作业 159725782168](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51671400040/job/159725782168) 在 `c4abc29` 上通过上述 Native 正向操作，输出中包含 `startup-toggle` 和 `uninstall-startup`。

@@ -230,6 +230,7 @@ export class Engine {
     this.flight = op;
     const { signal } = op.controller;
     this.s.stage = 'sending';
+    this.s.beforeReport = true;
     try {
       this.notify();
       if (!this.current(op)) return;
@@ -255,6 +256,7 @@ export class Engine {
         title: data.title, screen: data.screen, imageResult: data.screen === 'mosaic' ? 'unknown' : 'none',
       };
       op.receipt = receipt;
+      this.s.beforeReport = false;
       this.s.receipts.unshift(receipt);
       if (this.s.receipts.length > RECEIPTS) this.s.receipts.pop();
       const result = this.host.api.send(auth, data, power, signal);
@@ -263,6 +265,7 @@ export class Engine {
       if (!this.current(op)) return;
       receipt.imageResult = imageResult;
       receipt.acknowledgedAt = this.s.lastAck = this.host.now();
+      this.s.priorAck = false;
       receipt.outcome = 'confirmed';
       this.failures = 0;
       this.s.issue = null;
@@ -377,7 +380,7 @@ export class Engine {
       this.formVisible = true;
       this.failures = 0;
       Object.assign(this.s, { paired: true, saved: remember, stage: 'ready', endpoint: auth.endpoint,
-        issue: null, lastAck: null, receipts: [] });
+        issue: null, lastAck: null, priorAck: false, beforeReport: false, receipts: [] });
     } finally {
       this.notify();
     }
@@ -432,7 +435,7 @@ export class Engine {
     this.grantedAt = undefined;
     this.auth = null;
     this.profile.key = null;
-    Object.assign(this.s, { stage: 'local', paired: false, lastAck: null, receipts: [],
+    Object.assign(this.s, { stage: 'local', paired: false, lastAck: null, priorAck: false, beforeReport: false, receipts: [],
       scope: { title: false, screen: false, excluded: this.profile.excluded } });
     try {
       this.save({ key: null }, true);
@@ -467,6 +470,8 @@ export class Engine {
     this.s.scope = structuredClone(cmd.scope);
     this.s.context++;
     this.grantedAt = this.s.context;
+    this.s.priorAck = this.s.lastAck != null;
+    this.s.beforeReport = true;
     this.s.stage = 'queued';
     this.s.issue = null;
     const ms = cmd.minutes * 60_000;

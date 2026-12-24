@@ -16,7 +16,7 @@ import {
   confirmChange, handoff, historyIntro, paintPreferences, paintUpdate, pairingInfo,
   panel, preferences, shortcuts, updatePage,
 } from './panels';
-import { heading, issueText } from './status';
+import { confirmationLimit, heading, issueText } from './status';
 
 type Page = Place['page'] | 'pair' | 'scope' | 'access' | 'simulate' | 'forget' | 'import'
   | 'updates' | 'keys' | 'install' | 'rollback';
@@ -273,7 +273,7 @@ function paint() {
     const deadlines = [
       live && s.until != null ? s.until : 0,
       at == null ? 0 : at + 15001,
-      s.lastAck == null ? 0 : s.lastAck + Math.max(30000, s.prefs.interval * 2000 + 8000) + 1,
+      !live || s.priorAck || s.lastAck == null ? 0 : s.lastAck + confirmationLimit(s.prefs.interval) + 1,
     ].filter(deadline => deadline > clock);
     if (deadlines.length) staleTick = window.setTimeout(paint,Math.min(...deadlines) - clock);
   }
@@ -304,7 +304,7 @@ function receive(state: Snapshot) {
     message('配对或分享状态已变，请重新打开管理配对。');
     return;
   }
-  if ((page === 'preferences' || page === 'keys') && before?.trayUnavailable !== s.trayUnavailable) {
+  if ((page === 'preferences' || page === 'keys' || page === 'scope') && before?.trayUnavailable !== s.trayUnavailable) {
     mount({page,offset:el('content').scrollTop,focus:document.activeElement?.id ?? ''});
     return;
   }
@@ -526,7 +526,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
       const result = await dispatch({kind:'withdraw',item,context:screenContext});
       if (result) {
         if (item === 'all') move('home',false);
-        message(item === 'all' ? '已停止分享并撤回全部选择。' : item === 'title' ? '已撤回应用与标题。' : '已撤回屏幕截图。',true);
+        message(item === 'all' ? '已停止分享并撤回全部选择。' : item === 'title' ? '已撤回应用与标题。' : '已停发新截图，旧图可能仍可见。',true);
       }
       break;
     }

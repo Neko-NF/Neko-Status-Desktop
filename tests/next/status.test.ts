@@ -67,3 +67,29 @@ test('receipt is distinct from permission, routine preflight and current sample 
   assert.equal(age(10,10,5000),false);
   assert.equal(age(15002,1,15000),true);
 });
+
+test('a response to an earlier grant is historical, even at identical wall times', () => {
+  const stored = {at:19000,acknowledgedAt:20000,screen:'mosaic',imageResult:'stored',outcome:'confirmed'};
+  const s = {stage:'sending',prefs:{interval:300},previous:'clear',beforeReport:true,priorAck:true,
+    receipts:[stored],lastAck:20000,now:20000} as unknown as Snapshot;
+  for (const now of [20000,320000]) {
+    const preparing=heading(s,now);
+    assert.equal(preparing.title,'准备发送');
+    assert.match(preparing.ack,/上轮确认/);
+    assert.equal(preparing.signal,'');
+    assert.equal(preparing.expiredAck,false);
+    assert.equal(heading({...s,stage:'waiting'},now).signal,'本次未发状态');
+    assert.equal(heading({...s,stage:'denied'},now).signal,'本次未发状态');
+    const pending=heading({...s,beforeReport:false,receipts:[{...s.receipts[0]!,outcome:'pending',acknowledgedAt:null}]},now);
+    assert.equal(pending.title,'等待确认');
+    assert.equal(pending.signal,'本次待确认');
+  }
+  assert.equal(heading({...s,priorAck:false},20000).signal,'保护图已保存');
+  assert.equal(heading({...s,priorAck:false,stage:'waiting'},20000).signal,'本次未发状态');
+  const confirmed = {...s,stage:'confirmed' as const,priorAck:false,beforeReport:false};
+  assert.equal(heading(confirmed,319999).title,'正在分享');
+  assert.equal(heading(confirmed,320000).title,'确认已过期');
+  assert.equal(imageResult({title:'shared',screen:'mosaic'},'failed'),'保护图处理异常');
+  const stopped=heading({...confirmed,stage:'paused',receipts:[{...s.receipts[0]!,outcome:'rejected'}]},21000);
+  assert.equal(stopped.signal,'上次发送被拒绝');
+});

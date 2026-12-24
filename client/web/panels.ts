@@ -47,7 +47,7 @@ export function preferences(s: Snapshot) {
       : row('pair','link','连接服务','用设备密钥或账号配对')}
     ${row('simulate','shield', '排除应用与隐私试算',s.scope.excluded.length ? `已排除 ${s.scope.excluded.length} 个应用` : '用合成桌面验证规则')}
     ${migration || s.previous !== 'clear' ? row('import','archive','旧版交接',s.previous !== 'clear' ? '请先检查旧版进程与自启项' : '可选择导入旧偏好') : ''}
-    <label class="select-line" for="interval"><span class="grow"><b>发送间隔</b><small>只在分享时生效</small></span>
+    <label class="select-line" for="interval"><span class="grow"><b>发送间隔</b><small id="interval-detail">只在分享时生效</small></span>
       <select id="interval">${options(INTERVALS,s.prefs.interval,period)}</select></label>
   </section>
   <section>
@@ -72,6 +72,9 @@ export function paintPreferences(s: Snapshot) {
   el<HTMLInputElement>('reduced').checked = s.prefs.reduced;
   if (s.windows && !s.isolated) el<HTMLInputElement>('startup').checked = s.startup;
   el<HTMLSelectElement>('interval').value = String(s.prefs.interval);
+  const slow = s.prefs.interval === 300;
+  text('interval-detail',slow ? '间隔 5 分钟时，网页可能短暂显示离线。' : '只在分享时生效');
+  el('interval-detail').classList.toggle('warning',slow);
 }
 
 export function pairingInfo(s: Snapshot) {

@@ -1009,3 +1009,33 @@ test('a hidden window cannot start new work, edit preferences or launch an insta
   assert.deepEqual(f.logs, ['hide']);
   assert.equal((await f.send('pause')).state.stage, 'paused');
 });
+
+test('a new grant never inherits a successful delivery or its protected image during preflight',async () => {
+  const f=fixture({saved:true});
+  await f.start();
+  const first=await f.step();
+  assert.equal(first.receipts[0]?.imageResult,'stored');
+  assert.equal(first.lastAck,f.clock.wall);
+  await f.send('pause');
+  assert.equal(f.state().lastAck,first.lastAck);
+  f.env.api.authorize=async()=>{throw new Fault('offline');};
+  await f.start(0,emptyScope());
+  assert.equal(f.state().lastAck,first.lastAck);
+  assert.equal(f.state().priorAck,true);
+  const offline=await f.step();
+  assert.equal(offline.stage,'waiting');
+  assert.equal(offline.beforeReport,true);
+  assert.deepEqual(offline.receipts,first.receipts);
+  assert.equal(offline.lastAck,first.lastAck);
+  assert.equal(offline.priorAck,true);
+  f.env.api.authorize=async()=>{};
+  const ok=await f.step(5001);
+  assert.equal(ok.stage,'confirmed');
+  assert.equal(ok.lastAck,f.clock.wall);
+  assert.equal(ok.receipts[0]?.imageResult,'none');
+  assert.equal(ok.beforeReport,false);
+  assert.equal(ok.priorAck,false);
+  assert.deepEqual(ok.receipts.slice(1),first.receipts);
+  await f.edit('forget');
+  assert.equal(f.state().beforeReport,false);
+});

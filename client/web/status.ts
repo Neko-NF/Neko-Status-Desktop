@@ -36,8 +36,8 @@ export const issueText: Record<Issue, string> = {
 };
 const outcome = { pending: '等候确认', confirmed: '已确认', rejected: '服务拒绝', unknown: '结果未知' };
 export function delivery(row: Receipt) {
-  if (row.outcome === 'confirmed' && row.imageResult === 'failed') return '状态已确认 · 图像失败';
-  if (row.outcome === 'confirmed' && row.imageResult === 'unknown') return '状态已确认 · 图像未知';
+  if (row.outcome === 'confirmed' && row.imageResult === 'failed') return '图像报错';
+  if (row.outcome === 'confirmed' && row.imageResult === 'unknown') return '图像结果未知';
   return outcome[row.outcome];
 }
 const reasons = { off: '关闭', excluded: '已排除', unavailable: '保护性跳过', retry: '重连跳过', locked: '锁定跳过' };
@@ -47,15 +47,23 @@ export function titleResult(row: Selection) {
 export function imageResult(row: Selection, stored?: Receipt['imageResult']) {
   return row.screen !== 'mosaic' ? '截图' + reasons[row.screen]
     : stored === 'stored' ? '保护图已保存'
-    : stored === 'failed' ? '保护图保存失败'
+    : stored === 'failed' ? '保护图处理异常'
     : stored === 'unknown' ? '保护图结果未知'
     : '仅保护图';
 }
 
+// The device endpoint uses < 300s. This is a local age warning, not a
+// claim about the state currently visible on any remote surface.
+export function confirmationLimit(interval: number) {
+  return Math.min(299999,Math.max(30000,interval * 2000 + 8000));
+}
+
 export function heading(s: Snapshot, now: number) {
   const live = active(s.stage);
-  const sent = s.receipts[0];
-  const expiredAck = live && s.lastAck != null && age(now, s.lastAck, Math.max(30000, 2 * s.prefs.interval * 1000 + 8000));
+  const recent = s.receipts[0];
+  const renewing = s.stage === 'sending' && !s.priorAck && recent?.outcome === 'confirmed';
+  const sent = s.beforeReport && !renewing ? undefined : recent;
+  const expiredAck = live && !s.priorAck && s.lastAck != null && age(now, s.lastAck, confirmationLimit(s.prefs.interval));
   const next = s.until != null && s.nextAt != null && s.until <= s.nextAt
     ? `${time(s.until)} 到时停止` : `${time(s.nextAt ?? s.now)} 再试`;
   const rule = s.until ? `至 ${time(s.until, false)}` : '直到暂停或退出';
@@ -78,7 +86,8 @@ export function heading(s: Snapshot, now: number) {
     case 'sending':
     case 'confirmed':
       title = expiredAck ? '确认已过期'
-        : s.stage !== 'confirmed' && s.lastAck == null ? (s.stage === 'queued' ? '准备发送' : '等待确认') : '正在分享';
+        : s.priorAck || (s.stage !== 'confirmed' && s.lastAck == null)
+          ? (s.stage === 'queued' || s.beforeReport ? '准备发送' : '等待确认') : '正在分享';
       line = `每 ${period(s.prefs.interval)} · ${rule}`;
       break;
   }
@@ -102,10 +111,11 @@ export function heading(s: Snapshot, now: number) {
     title = '无法检测锁屏';
     line = '已阻止分享，请退出后重开 Neko';
   }
-  const ack = s.lastAck == null ? '尚无服务器确认' : `上次确认 ${stamp(s.lastAck, now)}${expiredAck ? ' · 已过期' : ''}`;
-  const signal = idle && !!sent && sent.outcome === 'pending' ? '本次待确认' :
+  const ack = s.lastAck == null ? '尚无服务器确认' : `${s.priorAck ? '上轮确认' : '上次确认'} ${stamp(s.lastAck, now)}${expiredAck ? ' · 已过期' : ''}`;
+  const signal = s.beforeReport && (offline || s.stage === 'denied') ? '本次未发状态' :
+    idle && !!sent && sent.outcome === 'pending' ? '本次待确认' :
     sent?.outcome === 'unknown' ? (s.stage === 'denied' ? '内容可能已送达' : live ? '本次结果未知' : '上次发送结果未知') :
-    sent?.outcome === 'rejected' ? '本次被拒绝' :
+    sent?.outcome === 'rejected' ? (live ? '本次被拒绝' : '上次发送被拒绝') :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
     sent && sent.screen !== 'off' ? imageResult(sent) : '';
   return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: !!s.storageBlocked || !!s.sessionMonitorUnavailable || overdue || offline || expiredAck || s.stage === 'denied',

@@ -477,6 +477,15 @@ impl View<'_> {
             });
         }
         y += 66.;
+        if s.prefs.interval == 300 {
+            y += paragraph(
+                ui,
+                lane(area, y - 12., 44.),
+                "间隔 5 分钟时，网页可能短暂显示离线。",
+                regular(13.),
+                p.alert,
+            ) + 6.;
+        }
         y = heading(ui, y, "窗口与外观");
         if let Some(theme) = self.tabs(
             ui,

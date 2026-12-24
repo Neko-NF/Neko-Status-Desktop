@@ -206,6 +206,7 @@ fn preflight_failure_does_not_invent_a_receipt_or_replace_an_ack() {
     s.success(ImageResult::Failed, after(200));
     s.begin_attempt();
     s.failure(Issue::Offline.into(), after(10200), 1000);
+    assert!(s.state.before_report);
     assert_eq!(s.state.last_ack, Some(after(200).wall));
     assert_eq!(s.state.receipts.len(), 1);
     assert_eq!(s.state.receipts[0].image_result, ImageResult::Failed);
@@ -287,4 +288,45 @@ fn snapshot_contract_and_history_bounds() {
     s.forget_local();
     assert!(s.state.receipts.is_empty() && s.auth.is_none() && s.profile.key.is_none());
     assert_eq!(s.state.scope.excluded, ["Private.exe"]);
+}
+
+#[test]
+fn a_new_grant_and_its_preflight_never_reuse_the_last_protected_receipt() {
+    let mut s = linked();
+    s.start(grant(), 0, START);
+    s.begin_attempt();
+    s.pending(CONTENT, after(20));
+    s.success(ImageResult::Stored, after(150));
+    let first = s.state.receipts.clone();
+    s.halt(Stage::Paused);
+    assert_eq!(s.state.last_ack, Some(after(150).wall));
+    s.start(Scope::default(), 0, after(200));
+    assert!(s.state.prior_ack);
+    assert_eq!(s.state.last_ack, Some(after(150).wall));
+    assert!(s.state.before_report);
+    assert_eq!(s.state.receipts, first);
+    s.begin_attempt();
+    s.failure(Issue::Offline.into(), after(250), 1000);
+    assert_eq!(s.state.receipts, first);
+    assert!(s.state.prior_ack);
+    assert_eq!(s.state.last_ack, Some(after(150).wall));
+    s.begin_attempt();
+    s.pending(
+        Selection {
+            title: Title::Off,
+            screen: Frame::Off,
+        },
+        after(5300),
+    );
+    s.success(ImageResult::None, after(5400));
+    assert!(!s.state.prior_ack);
+    assert_eq!(s.state.last_ack, Some(after(5400).wall));
+    assert!(!s.state.before_report);
+    assert_eq!(&s.state.receipts[1..], first.as_slice());
+    s.begin_attempt();
+    s.failure(Issue::Denied.into(), after(15000), 1000);
+    assert!(s.state.before_report && !s.state.prior_ack);
+    assert_eq!(s.state.last_ack, Some(after(5400).wall));
+    s.forget_local();
+    assert!(!s.state.before_report);
 }

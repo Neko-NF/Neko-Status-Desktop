@@ -73,6 +73,7 @@ export function scopePage(s: Snapshot, d: Draft) {
   return `${endpointLabel(s)}
     <p class="lead">每 ${period(s.prefs.interval)} 发送一次。CPU 和内存读数始终留在本机。</p>
     ${s.windows && !s.isolated ? '<p class="fine">先勾选设备状态，再按需选择标题和截图。</p>' : ''}
+    ${s.prefs.interval === 300 ? '<p class="fine warning">间隔 5 分钟时，网页可能短暂显示离线。</p>' : ''}
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}
       ${callout('allow-title','应用与窗口标题','包括程序名、文档名等私密文字。服务可能记录使用时段。','check',d.scope.title,!s.windows || s.isolated || !d.basic)}
@@ -83,7 +84,7 @@ export function scopePage(s: Snapshot, d: Draft) {
     <button type="button" id="try-scope" data-action="try-scope" class="row-link">
       ${icon('shield')}<span class="grow"><b>排除应用与试算</b><small id="excluded-count">${exclusionLine(d.scope)}</small></span>${icon('right',16)}</button>
     <label class="select-line" for="until"><b>自动停止</b><select id="until">${options(LIMITS,d.minutes,n => n === 0 ? '暂停或退出时' : period(n * 60) + '后')}</select></label>
-    <p class="fine">停发、撤回或退出不会删除服务端已有内容。再次分享需重新核对。</p>`;
+    <p class="fine">${s.trayUnavailable ? '最小化后继续分享，点 × 退出。' : '收回托盘后继续分享。'}重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。</p>`;
 }
 
 export function paintScope(s: Snapshot, d: Draft, starting = false) {
@@ -112,7 +113,7 @@ export function accessPage(s: Snapshot) {
     ${permission('title','应用与窗口标题','可能包括文档名称和使用时段')}
     ${permission('screen','屏幕截图','只允许主屏 16 × 10 保护图')}
     <button class="row-link" data-action="simulate" id="simulate">${icon('shield')}<span class="grow"><b>隐私试算</b><small>${exclusionLine(s.scope)}</small></span>${icon('right',17)}</button>
-    <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会立即取消在途操作。已经发出的内容可能仍被服务接收，撤回不能清除对方保存的旧图或记录。</p>`;
+    <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会停止后续发送，已发内容仍可能送达。撤回不会删除旧图，网页可能仍显示在线或沿用旧版开关。</p>`;
 }
 
 // Decoded offline from client/host/privacy.protect. Each triplet is one

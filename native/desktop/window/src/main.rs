@@ -326,10 +326,12 @@ impl Host {
 }
 
 fn stale_delay(s: &Snapshot, now: u64) -> Duration {
-    let limit = 30000.max(u64::from(s.prefs.interval) * 2000 + 8000);
+    let limit = presentation::confirmation_limit(s.prefs.interval);
     [
         s.samples.last().map(|v| v.at.saturating_add(15001)),
-        s.last_ack.map(|at| at.saturating_add(limit + 1)),
+        s.last_ack
+            .filter(|_| s.stage.active() && !s.prior_ack)
+            .map(|at| at.saturating_add(limit + 1)),
         s.until,
     ]
     .into_iter()

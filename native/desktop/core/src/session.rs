@@ -87,6 +87,8 @@ impl Session {
             until: None,
             next_at: None,
             last_ack: None,
+            prior_ack: false,
+            before_report: false,
             issue: None,
             receipts: Vec::with_capacity(RECEIPTS),
             samples: Vec::with_capacity(HISTORY),
@@ -144,6 +146,8 @@ impl Session {
         s.stage = Stage::Ready;
         s.issue = None;
         s.last_ack = None;
+        s.prior_ack = false;
+        s.before_report = false;
         s.receipts.clear();
         s.context += 1;
     }
@@ -158,6 +162,8 @@ impl Session {
         self.state.scope.title = false;
         self.state.receipts.clear();
         self.state.last_ack = None;
+        self.state.prior_ack = false;
+        self.state.before_report = false;
         self.state.locked_credential = self.state.saved;
     }
 
@@ -190,6 +196,8 @@ impl Session {
         self.state.scope = scope;
         self.state.context += 1;
         self.granted_at = Some(self.state.context);
+        self.state.prior_ack = self.state.last_ack.is_some();
+        self.state.before_report = true;
         self.state.stage = Stage::Queued;
         self.state.issue = None;
         self.queue(0, time);
@@ -259,6 +267,7 @@ impl Session {
     pub fn begin_attempt(&mut self) {
         self.next = None;
         self.state.stage = Stage::Sending;
+        self.state.before_report = true;
     }
 
     pub fn retrying(&self) -> bool {
@@ -283,6 +292,7 @@ impl Session {
         if self.state.receipts.len() == RECEIPTS {
             self.state.receipts.pop();
         }
+        self.state.before_report = false;
         self.state.receipts.insert(0, r);
     }
 
@@ -319,6 +329,7 @@ impl Session {
         r.acknowledged_at = Some(time.wall);
         r.image_result = result;
         self.state.last_ack = Some(time.wall);
+        self.state.prior_ack = false;
         self.state.stage = Stage::Confirmed;
         self.state.issue = None;
         self.attempts = 0;

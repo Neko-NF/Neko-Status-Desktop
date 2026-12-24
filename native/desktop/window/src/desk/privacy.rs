@@ -378,6 +378,15 @@ impl View<'_> {
                 p.soft,
             ) + 11.;
         }
+        if s.prefs.interval == 300 {
+            y += paragraph(
+                ui,
+                lane(area, y, 44.),
+                "间隔 5 分钟时，网页可能短暂显示离线。",
+                regular(13.),
+                p.alert,
+            ) + 11.;
+        }
         let editable = !self.d.busy && self.d.grant.context == s.context;
         for (item, name, note) in [
             (
@@ -491,7 +500,11 @@ impl View<'_> {
         y + paragraph(
             ui,
             lane(area, y, 60.),
-            "手动模式持续到暂停或退出。停发与撤回不会删除服务端已有内容。再次分享需重新核对。",
+            if self.d.tray_unavailable {
+                "最小化后继续分享，点 × 退出。重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。"
+            } else {
+                "收回托盘后继续分享。重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。"
+            },
             regular(13.),
             p.soft,
         )
@@ -566,7 +579,7 @@ impl View<'_> {
                     let msg = if item == Item::Title {
                         "已撤回应用与标题。"
                     } else {
-                        "已撤回屏幕截图。"
+                        "已停发新截图，旧图可能仍可见。"
                     };
                     self.d.send(
                         Command::Withdraw {
@@ -615,7 +628,7 @@ impl View<'_> {
         y + paragraph(
             ui,
             lane(area, y, 60.),
-            "暂停会立即取消在途操作。已经发出的内容可能仍被服务接收，撤回不能清除对方保存的旧图或记录。",
+            "暂停会停止后续发送，已发内容仍可能送达。撤回不会删除旧图，网页可能仍显示在线或沿用旧版开关。",
             regular(13.),
             p.soft,
         )

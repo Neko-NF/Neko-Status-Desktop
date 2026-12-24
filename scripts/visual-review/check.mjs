@@ -100,16 +100,18 @@ try {
     ['before-fix/expand-address', 'expand-address-light-344'],
     ['before-fix/pause-by-key', 'pause-by-key-light-344'],
     ['before-fix/pause-at-breakpoint', 'pause-by-key-light-421'],
+    ['before-fix/overnight-light-581', 'overnight-light-581'],
+    ['image-not-saved-dark-1040', 'image-error-dark-1040'],
   ]) {
     const result = await inspector.evaluate(compare, [await baseline(before), await baseline(after)]);
     assert.ok(result.changed > 0, 'Expected distinct historical frames for ' + before);
     report.history.push({ before, after, ...result });
   }
   for (const id of ['read-current', 'consent-default', 'consent-selected', 'trial-example',
-    'authorization-rejected', 'time-ended', 'stopped']) await review(id, 'light');
-  for (const id of ['read-current', 'service-unreachable', 'withdraw-choice']) await review(id, 'dark');
+    'authorization-rejected', 'time-ended', 'stopped', 'prior-ack', 'slow-consent']) await review(id, 'light');
+  for (const id of ['read-current', 'service-unreachable', 'withdraw-choice', 'no-delivery']) await review(id, 'dark');
   await review('read-current', 'light', { width: 1280, height: 840 });
-  await review('image-not-saved', 'dark', { width: 1040, height: 750 });
+  await review('image-error', 'dark', { width: 1040, height: 750 });
   await review('long-name', 'light', compact);
   await run('overnight', { width: 360, height: 581 }, p => capture(p, 'overnight-light-581'));
   await run('old', small, async p => {

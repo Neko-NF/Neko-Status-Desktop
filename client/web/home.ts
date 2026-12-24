@@ -79,17 +79,22 @@ export function journal(prefix: string) {
       <p>开始分享后，你可以在这里核对发送时间、内容类型和服务器确认。</p>
     </div>
     <ol class="receipts" id="${prefix}-rows"></ol>
-    <p class="fine">仅显示本次运行最近 12 次发送。退出或移除配对后清空，不保存标题和图片。</p>
+    <p class="fine">时间以本机为准。仅保留本次运行最近 12 次发送的类型和结果，不保存标题和图片。退出或移除配对后清空。</p>
   </div>`;
 }
 
 function receiptMarkup(r: Receipt, now: number) {
   const kind = r.outcome !== 'confirmed' ? r.outcome : ['unknown','failed'].includes(r.imageResult) ? 'partial' : 'confirmed';
   const symbol: Icon = kind === 'confirmed' ? 'confirm' : kind === 'pending' ? 'clock' : 'warning';
+  const start = stamp(r.at,now), sent = start + ' 发送';
+  const received = r.acknowledgedAt == null ? '' : stamp(r.acknowledgedAt,now);
+  const ack = kind === 'confirmed' && !!received;
+  const paired = ack && start.length === 8 && received.length === 8;
+  const side = paired ? `<time>${received} 收到确认</time>` : ack ? '' : `<time>${sent}</time>`;
   return `<div class="receipt-icon ${kind}">${icon(symbol,18)}</div><div class="receipt-info">
-    <div class="receipt-main"><b>${delivery(r)}</b><time>${stamp(r.at, now)}</time></div>
-    <div>设备状态 · ${titleResult(r)} · ${imageResult(r,r.imageResult)}</div>
-    ${r.acknowledgedAt == null ? '' : `<div class="receipt-at">服务器于 ${stamp(r.acknowledgedAt,now)} 确认状态</div>`}
+    <div class="receipt-main"><b>${ack ? sent : delivery(r)}</b>${side}</div>
+    <div>设备状态 · ${titleResult(r)} · ${r.imageResult === 'failed' ? '保护图可能已保留' : imageResult(r,r.imageResult)}</div>
+    ${!paired && received ? `<div class="receipt-at">${received} 收到状态确认</div>` : ''}
   </div>`;
 }
 

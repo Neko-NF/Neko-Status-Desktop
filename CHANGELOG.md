@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 保留上轮确认，分开本轮预检、发送和收到确认。五分钟间隔提示网页可能短暂离线，图像处理报错不再暗示文件一定未保留。
+
 - 为安装版增加 Windows 登录启动、无主窗驻留、二次唤回及卸载后清理的集成验证。
 
 - 旧版安装和卸载会先确认活动代理已退出，升级保留登录项。普通卸载只清理归属当前用户和当前安装位置的精确命令。

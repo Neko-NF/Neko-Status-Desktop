@@ -180,7 +180,14 @@ pub struct Snapshot {
     pub scope: Scope,
     pub until: Option<u64>,
     pub next_at: Option<u64>,
+    // Retain the last trusted response for this pairing, even if the next
+    // grant does not reach the service. It cannot prove the new grant.
     pub last_ack: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prior_ack: bool,
+    // Validation can fail without handing a status body to transport.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_report: bool,
     pub issue: Option<Issue>,
     pub receipts: Vec<Receipt>,
     pub samples: Vec<Sample>,

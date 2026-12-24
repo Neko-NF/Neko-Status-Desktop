@@ -10,6 +10,55 @@ fn fixture() -> Snapshot {
     s
 }
 
+fn disconnected(age: u64) -> Snapshot {
+    let mut s = fixture();
+    s.stage = Stage::Waiting;
+    s.issue = Some(Issue::Offline);
+    s.next_at = Some(s.now + 30_000);
+    s.last_ack = Some(s.now - age);
+    s.scope.screen = true;
+    s.receipts.truncate(2);
+    let recent = &mut s.receipts[0];
+    recent.outcome = Outcome::Unknown;
+    recent.acknowledged_at = None;
+    recent.image_result = ImageResult::Unknown;
+    recent.screen = Frame::Mosaic;
+    s.receipts[1].at = s.now - age - 1000;
+    s.receipts[1].acknowledged_at = s.last_ack;
+    s
+}
+
+fn confirmed_after(s: &mut Snapshot, basic_only: bool) {
+    let mut next = s.receipts[0];
+    s.now += if basic_only { 900 } else { 30_900 };
+    s.next_at = Some(s.now + 30_000);
+    next.id += 1;
+    next.at = s.now - 850;
+    next.title = if basic_only {
+        Title::Retry
+    } else {
+        Title::Shared
+    };
+    next.screen = if basic_only {
+        Frame::Retry
+    } else {
+        Frame::Mosaic
+    };
+    next.image_result = if basic_only {
+        ImageResult::None
+    } else {
+        ImageResult::Stored
+    };
+    next.acknowledged_at = Some(s.now);
+    next.outcome = Outcome::Confirmed;
+    s.receipts.insert(0, next);
+    s.stage = Stage::Confirmed;
+    s.issue = None;
+    s.last_ack = Some(s.now);
+    let latest = s.samples.last_mut().unwrap();
+    latest.at = s.now;
+}
+
 struct Viewport {
     ctx: Context,
     desk: Desk,
@@ -225,42 +274,42 @@ fn visual_states_use_the_real_rasterizer() {
     v.state.previous = Previous::Configured;
     v.state.stage = Stage::Paused;
     v.capture("old-small");
-    v.state.previous = Previous::Clear;
-    v.state.stage = Stage::Waiting;
+    v.state = disconnected(192_000);
     v.state.storage_warning = true;
-    v.state.last_ack = Some(v.state.now - 192000);
-    v.state.receipts[0].outcome = Outcome::Unknown;
     v.capture("offline-small");
     v.desk.enter(Preferences, &v.state);
     v.capture("settings-small");
     v.desk.reset();
-    v.state = fixture();
     v.size = [520, 716];
-    v.state.stage = Stage::Waiting;
-    v.state.last_ack = Some(v.state.now - 192000);
-    v.state.scope.screen = true;
-    v.state.receipts[0].outcome = Outcome::Unknown;
+    v.state = disconnected(192_000);
     v.capture("offline");
     v.state.stage = Stage::Paused;
+    v.state.next_at = None;
+    v.state.issue = None;
     v.capture("paused");
     v.state.stage = Stage::Denied;
+    v.state.issue = Some(Issue::Denied);
     v.capture("binding-change");
-    v.state = fixture();
-    v.state.stage = Stage::Waiting;
-    v.state.last_ack = Some(v.state.now - 86400000);
-    v.state.receipts[0].outcome = Outcome::Unknown;
-    v.state.receipts[0].acknowledged_at = None;
-    v.state.receipts[0].image_result = ImageResult::Unknown;
-    v.state.receipts[0].screen = Frame::Mosaic;
+    v.state = disconnected(86_400_000);
     v.size = [344, 401];
     v.capture("overnight");
-    v.state.stage = Stage::Confirmed;
-    v.state.last_ack = Some(v.state.now);
-    v.state.receipts[0].outcome = Outcome::Confirmed;
-    v.state.receipts[0].image_result = ImageResult::Stored;
-    v.state.receipts[0].acknowledged_at = Some(v.state.now);
-    v.state.scope.screen = true;
+    confirmed_after(&mut v.state, true);
     v.capture("resumed");
+    confirmed_after(&mut v.state, false);
+    v.capture("next-image");
+    v.desk.enter(History, &v.state);
+    v.capture("cross-day");
+    v.desk.reset();
+    v.state.receipts[0].image_result = ImageResult::Failed;
+    v.size = [960, 716];
+    v.capture("partial");
+    v.state.stage = Stage::Waiting;
+    v.state.before_report = true;
+    v.state.prior_ack = true;
+    v.state.scope = Scope::default();
+    v.state.issue = Some(Issue::Offline);
+    v.size = [360, 440];
+    v.capture("preflight");
     v.size = [520, 716];
     v.state = fixture();
     v.contrast = Some(Palette::contrast(
@@ -332,6 +381,10 @@ fn visual_states_use_the_real_rasterizer() {
     v.desk.reset();
     v.state = fixture();
     v.state.stage = Stage::Ready;
+    v.state.scope.title = false;
+    v.state.next_at = None;
+    v.state.receipts.clear();
+    v.state.last_ack = None;
     for (route, name) in [
         (Consent, "scope"),
         (Preferences, "settings"),
@@ -339,12 +392,21 @@ fn visual_states_use_the_real_rasterizer() {
         (Handoff, "handoff"),
         (Forget, "forget"),
         (Updates, "update"),
-        (History, "history"),
     ] {
         v.desk.reset();
         v.desk.enter(route, &v.state);
         v.capture(name);
     }
+    v.desk.reset();
+    v.state.prefs.interval = 300;
+    v.desk.enter(Consent, &v.state);
+    v.capture("slow-consent");
+    v.desk.reset();
+    v.state = fixture();
+    v.desk.enter(History, &v.state);
+    v.capture("history");
+    v.state.stage = Stage::Paused;
+    v.state.next_at = None;
     for (previous, name) in [
         (Previous::Running, "old-running"),
         (Previous::Configured, "old-configured"),
@@ -571,9 +633,8 @@ fn no_permission_is_under_the_fixed_footer_at_any_supported_short_height() {
     for warning in [false, true] {
         v.state.storage_warning = warning;
         if warning {
-            v.state.stage = Stage::Waiting;
-            v.state.last_ack = Some(v.state.now - 192000);
-            v.state.receipts[0].outcome = Outcome::Unknown;
+            v.state = disconnected(192_000);
+            v.state.storage_warning = true;
         }
         for width in [344, 360, 520] {
             for h in 401..=700 {
@@ -1260,4 +1321,67 @@ fn chinese_login_edits_and_keyboard_return_stay_in_the_intended_field() {
     assert_eq!(focus(&v).2.as_deref(), Some("设置"));
     assert!(v.key(Key::Enter, Modifiers::NONE).is_none());
     assert_eq!(v.desk.place.page, Preferences);
+}
+
+#[test]
+fn stable_history_separates_attempts_and_never_revives_a_previous_ack() {
+    let mut s = disconnected(86_400_000);
+    confirmed_after(&mut s, true);
+    assert_eq!(s.receipts[0].screen, Frame::Retry);
+    assert_eq!(s.receipts[1].acknowledged_at, None);
+    confirmed_after(&mut s, false);
+    assert_eq!(s.receipts[0].image_result, ImageResult::Stored);
+    assert_eq!(s.receipts[1].screen, Frame::Retry);
+    assert_eq!(s.receipts[2].image_result, ImageResult::Unknown);
+    assert!(
+        s.receipts
+            .windows(2)
+            .all(|p| p[0].id > p[1].id && p[0].at > p[1].at)
+    );
+    s.prefs.interval = 300;
+    s.samples.clear();
+    assert_eq!(crate::stale_delay(&s, s.now), Duration::from_secs(300));
+    assert_eq!(heading(&s, s.now + 299999).headline, "正在分享");
+    assert_eq!(heading(&s, s.now + 300000).headline, "确认已过期");
+    s.stage = Stage::Sending;
+    s.before_report = true;
+    assert_eq!(heading(&s, s.now).note, "保护图已保存");
+    s.prior_ack = true;
+    let before = heading(&s, s.now + 360000);
+    assert_eq!(before.headline, "准备发送");
+    assert!(before.ack.starts_with("上轮确认"));
+    assert!(before.note.is_empty());
+    s.stage = Stage::Waiting;
+    assert_eq!(heading(&s, s.now).note, "本次未发状态");
+    s.stage = Stage::Sending;
+    s.before_report = false;
+    s.receipts[0].outcome = Outcome::Pending;
+    assert_eq!(heading(&s, s.now).headline, "等待确认");
+    s.stage = Stage::Paused;
+    s.receipts[0].outcome = Outcome::Rejected;
+    assert_eq!(heading(&s, s.now).note, "上次发送被拒绝");
+}
+
+#[test]
+fn mixed_delivery_details_fit_a_narrow_journal_and_do_not_touch_the_next_row() {
+    let mut v = Viewport::layout();
+    v.size = [344, 401];
+    v.state = disconnected(86_400_000);
+    confirmed_after(&mut v.state, true);
+    confirmed_after(&mut v.state, false);
+    v.desk.enter(History, &v.state);
+    for image in [
+        ImageResult::Stored,
+        ImageResult::Failed,
+        ImageResult::Unknown,
+    ] {
+        for age in [0, 86_400_000] {
+            v.state.receipts[0].image_result = image;
+            v.state.receipts[0].at = v.state.now - 200 - age;
+            v.state.receipts[0].acknowledged_at = Some(v.state.now - age);
+            v.state.receipts[1].title = Title::Unavailable;
+            v.state.receipts[1].screen = Frame::Unavailable;
+            v.idle();
+        }
+    }
 }

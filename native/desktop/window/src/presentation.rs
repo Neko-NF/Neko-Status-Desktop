@@ -83,7 +83,7 @@ pub fn image(frame: Frame, outcome: ImageResult) -> &'static str {
         Frame::Mosaic => match outcome {
             ImageResult::None => "仅保护图",
             ImageResult::Stored => "保护图已保存",
-            ImageResult::Failed => "保护图保存失败",
+            ImageResult::Failed => "保护图处理异常",
             ImageResult::Unknown => "保护图结果未知",
         },
     }
@@ -95,8 +95,8 @@ pub fn delivery(entry: &Receipt) -> &'static str {
         Outcome::Unknown => "结果未知",
         Outcome::Rejected => "服务拒绝",
         Outcome::Confirmed => match entry.image_result {
-            ImageResult::Failed => "状态已确认 · 图像失败",
-            ImageResult::Unknown => "状态已确认 · 图像未知",
+            ImageResult::Failed => "图像报错",
+            ImageResult::Unknown => "图像结果未知",
             _ => "已确认",
         },
     }
@@ -116,16 +116,18 @@ pub struct Head {
     pub attention: bool,
 }
 
+// server-import's device view requires an age strictly below five minutes.
+// A receipt time never promises the server is still displaying us online.
+pub fn confirmation_limit(interval: u16) -> u64 {
+    (u64::from(interval) * 2000 + 8000).clamp(30_000, 299_999)
+}
+
 pub fn heading(s: &Snapshot, now: u64) -> Head {
     let live = s.stage.active();
     let late = live
-        && s.last_ack.is_some_and(|at| {
-            expired(
-                now,
-                at,
-                30000.max(u64::from(s.prefs.interval) * 2000 + 8000),
-            )
-        });
+        && !s.prior_ack
+        && s.last_ack
+            .is_some_and(|at| expired(now, at, confirmation_limit(s.prefs.interval)));
     let lost = matches!(s.stage, Stage::Waiting | Stage::Limited | Stage::Denied);
     let (mut headline, mut line) = match s.stage {
         Stage::Local => ("只在本机", "当前没有分享任何数据".into()),
@@ -153,8 +155,8 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         Stage::Confirmed | Stage::Sending | Stage::Queued => {
             let title = if late {
                 "确认已过期"
-            } else if s.last_ack.is_none() {
-                if s.stage == Stage::Queued {
+            } else if s.prior_ack || (s.stage != Stage::Confirmed && s.last_ack.is_none()) {
+                if s.stage == Stage::Queued || s.before_report {
                     "准备发送"
                 } else {
                     "等待确认"
@@ -197,22 +199,36 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         || "尚无服务器确认".into(),
         |at| {
             format!(
-                "上次确认 {}{}",
+                "{} {}{}",
+                if s.prior_ack {
+                    "上轮确认"
+                } else {
+                    "上次确认"
+                },
                 stamp(at, now),
                 if late { " · 已过期" } else { "" }
             )
         },
     );
-    let last = s.receipts.first();
-    let note = last.map_or("", |r| match r.outcome {
-        Outcome::Pending => "本次待确认",
-        Outcome::Unknown if s.stage == Stage::Denied => "内容可能已送达",
-        Outcome::Unknown if !live => "上次发送结果未知",
-        Outcome::Unknown => "本次结果未知",
-        Outcome::Rejected => "本次被拒绝",
-        Outcome::Confirmed if r.screen != Frame::Off => image(r.screen, r.image_result),
-        Outcome::Confirmed => "",
+    // Keep the previous confirmation steady while the same grant renews.
+    let last = s.receipts.first().filter(|r| {
+        !s.before_report
+            || (s.stage == Stage::Sending && !s.prior_ack && r.outcome == Outcome::Confirmed)
     });
+    let note = if s.before_report && lost {
+        "本次未发状态"
+    } else {
+        last.map_or("", |r| match r.outcome {
+            Outcome::Pending => "本次待确认",
+            Outcome::Unknown if s.stage == Stage::Denied => "内容可能已送达",
+            Outcome::Unknown if !live => "上次发送结果未知",
+            Outcome::Unknown => "本次结果未知",
+            Outcome::Rejected if !live => "上次发送被拒绝",
+            Outcome::Rejected => "本次被拒绝",
+            Outcome::Confirmed if r.screen != Frame::Off => image(r.screen, r.image_result),
+            Outcome::Confirmed => "",
+        })
+    };
     Head {
         headline,
         line,

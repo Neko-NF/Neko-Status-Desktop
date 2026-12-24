@@ -54,7 +54,7 @@ function scenario(kind: string) {
       state.trayUnavailable = true;
       break;
     case 'first': case 'legacy': case 'empty': case 'old': case 'locked':
-      Object.assign(state,{paired:false,saved:false,stage:'local',scope:emptyScope(),receipts:[],lastAck:null,nextAt:null});
+      Object.assign(state,{paired:false,saved:false,beforeReport:false,stage:'local',priorAck:false,scope:emptyScope(),receipts:[],lastAck:null,nextAt:null});
       if (kind === 'legacy') Object.assign(state,{legacy:'available',priorFeatures:['diagnostics','activity','stream','screen']});
       if (kind === 'old') state.previous = 'configured';
       if (kind === 'locked') Object.assign(state,{lockedCredential:true,storageWarning:true,saved:true});
@@ -94,6 +94,18 @@ function scenario(kind: string) {
       state.endpoint = 'https://' + ('documentation-reference-' + 'studio-'.repeat(5)+ '.').repeat(3) + 'example';
       state.scope.excluded.push('PRIVATE-'.repeat(13) + 'note.exe');
       break;
+    case 'recheck':
+      scenario('protected');
+      Object.assign(state,{stage:'sending',scope:emptyScope(),beforeReport:true,priorAck:true,nextAt:null});
+      break;
+    case 'preflight':
+      scenario('recheck');
+      Object.assign(state,{stage:'waiting',issue:'offline',nextAt:at+5000});
+      break;
+    case 'slow':
+      scenario('ready');
+      state.prefs.interval = 300;
+      break;
     case 'pending': Object.assign(state,{stage:'sending',receipts:[entry(0,{outcome:'pending',acknowledgedAt:null})],lastAck:null}); break;
     case 'images':
       state.scope.screen = true;
@@ -121,7 +133,7 @@ function publish(delta: Partial<Snapshot>) {
 window.scene = { replace:publish,current:clone,commands };
 function confirm(retry: boolean) {
   const context = state.context;
-  publish({stage:'sending',issue:null,nextAt:null});
+  publish({stage:'sending',beforeReport:true,issue:null,nextAt:null});
   const id = ++seq;
   timer = window.setTimeout(() => {
     if (state.context !== context || state.stage !== 'sending') return;
@@ -130,7 +142,7 @@ function confirm(retry: boolean) {
       title:!state.scope.title ? 'off' : retry ? 'retry' : 'shared',
       screen:!state.scope.screen ? 'off' : retry ? 'retry' : 'mosaic',
       imageResult:state.scope.screen && !retry ? 'stored' : 'none'});
-    publish({stage:'confirmed',lastAck:t,nextAt:t+30000,now:t,receipts:[row,...state.receipts].slice(0,12)});
+    publish({stage:'confirmed',lastAck:t,priorAck:false,beforeReport:false,nextAt:t+30000,now:t,receipts:[row,...state.receipts].slice(0,12)});
   },900);
 }
 const fixture: Bridge = {
@@ -166,7 +178,7 @@ const fixture: Bridge = {
         break;
       case 'start':
         if (active(state.stage) || !state.paired) return {state:clone(),issue:'busy'};
-        publish({scope:c.scope,stage:'queued',context:state.context+1,until:c.minutes ? state.now+c.minutes*60000 : null});
+        publish({scope:c.scope,stage:'queued',priorAck:state.lastAck!=null,beforeReport:true,context:state.context+1,until:c.minutes ? state.now+c.minutes*60000 : null});
         confirm(false); break;
       case 'retry': confirm(true); break;
       case 'pause': publish({stage:'paused',until:null,nextAt:null,issue:null,context:state.context+1}); break;

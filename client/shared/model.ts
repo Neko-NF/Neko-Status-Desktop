@@ -77,6 +77,10 @@ export interface Snapshot {
   until: number | null;
   nextAt: number | null;
   lastAck: number | null;
+  /** Retain the time, but distinguish responses from a previous grant. */
+  priorAck?: boolean;
+  /** No status body has been handed off for this attempt. Validation is separate. */
+  beforeReport?: boolean;
   issue: Issue | null;
   receipts: Receipt[]; // Newest first, never a title, app name, path, identifier or image.
   samples: Sample[]; // Oldest first.

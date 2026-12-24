@@ -818,36 +818,53 @@ impl View<'_> {
                     if caution { p.alert } else { p.accent },
                 );
                 let at = row.min + vec2(26., 20.);
-                text(ui, at, Align2::LEFT_CENTER, delivery(r), bold(13.), color);
-                let when = stamp(r.at, self.now);
-                text(
-                    ui,
-                    pos2(row.right(), at.y),
-                    Align2::RIGHT_CENTER,
-                    &when,
-                    regular(12.),
-                    p.quiet,
-                );
-                let what = format!(
-                    "设备状态 · {} · {}",
-                    title(r.title),
-                    image(r.screen, r.image_result)
-                );
-                let ack = r
-                    .acknowledged_at
-                    .map(|v| format!("服务于 {} 确认状态", stamp(v, self.now)));
-                let detail = if let Some(ack) = ack {
-                    format!("{what}\n{ack}")
+                let start = stamp(r.at, self.now);
+                let sent = format!("{start} 发送");
+                let received = r.acknowledged_at.map(|v| stamp(v, self.now));
+                let confirmed = !caution && r.outcome == Outcome::Confirmed && received.is_some();
+                let paired = confirmed
+                    && start.len() == 8
+                    && received.as_ref().is_some_and(|v| v.len() == 8);
+                let primary = if confirmed {
+                    sent.as_str()
                 } else {
-                    what
+                    delivery(r)
                 };
-                paragraph(
-                    ui,
-                    Rect::from_min_max(at + vec2(0., 13.), row.max),
-                    &detail,
-                    regular(13.),
-                    p.soft,
-                );
+                let secondary = if paired {
+                    format!("{} 收到确认", received.as_deref().unwrap_or_default())
+                } else if confirmed {
+                    String::new()
+                } else {
+                    sent.clone()
+                };
+                let left = text(ui, at, Align2::LEFT_CENTER, primary, bold(13.), color);
+                if !secondary.is_empty() {
+                    let right = text(
+                        ui,
+                        pos2(row.right(), at.y),
+                        Align2::RIGHT_CENTER,
+                        &secondary,
+                        regular(12.),
+                        p.quiet,
+                    );
+                    debug_assert!(
+                        left.right() + 4. <= right.left(),
+                        "receipt times overlapped"
+                    );
+                }
+                let frame = if r.image_result == ImageResult::Failed {
+                    "保护图可能已保留"
+                } else {
+                    image(r.screen, r.image_result)
+                };
+                let mut detail = format!("设备状态 · {} · {frame}", title(r.title));
+                if !paired && let Some(when) = received {
+                    detail.push_str(&format!("\n{when} 收到状态确认"));
+                }
+                let body =
+                    Rect::from_min_max(at + vec2(0., if paired { 16. } else { 12. }), row.max);
+                let used = paragraph(ui, body, &detail, regular(13.), p.soft);
+                debug_assert!(used <= body.height(), "receipt text overflow");
                 line(ui, lane(area, y, 0.), p.rule);
             }
         }
@@ -855,7 +872,7 @@ impl View<'_> {
         y + paragraph(
             ui,
             lane(area, y, 70.),
-            "仅显示本次运行最近 12 次发送。退出或移除配对后清空，不保存标题和图片。",
+            "时间以本机为准。仅保留本次运行最近 12 次发送的类型和结果，不保存标题和图片。退出或移除配对后清空。",
             regular(13.),
             p.soft,
         ) + 22.
