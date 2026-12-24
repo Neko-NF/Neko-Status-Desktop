@@ -221,7 +221,8 @@ export function paintHome(s: Snapshot, now: number) {
     setButton('primary-action','处理配对','link');
   } else {
     setButton('secondary',control ? '查看与撤回' : '隐私试算',control ? 'shield' : 'privacy');
-    setButton('primary-action',has ? '核对分享范围' : '连接服务',has ? 'play' : 'link');
+    if (prior) setButton('primary-action','检查旧版','archive');
+    else setButton('primary-action',has ? '核对分享范围' : '连接服务',has ? 'play' : 'link');
   }
   el('primary-action').setAttribute('aria-keyshortcuts',h.live ? 'Control+.' : 'Control+Enter');
   if (window.matchMedia('(min-width: 860px)').matches) paintJournal('side',s);

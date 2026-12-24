@@ -353,6 +353,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
       sender.setAttribute('aria-expanded', String(expanded));
       paintHome(s,now());
       if (expanded) el('destination').scrollIntoView({block:'nearest'});
+      sender.scrollIntoView({block:'nearest'});
       break;
     }
     case 'quick-pause': case 'pause-now': pause(); break;

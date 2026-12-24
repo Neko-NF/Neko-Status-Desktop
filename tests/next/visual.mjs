@@ -176,14 +176,34 @@ async function verifyFailureAndFocus() {
     await p.waitForFunction(()=>document.getElementById('content').scrollTop>50);
     assert.deepEqual(run.errors,[]);
   } finally { await run.context.close(); }
-  const long = await render('long',{width:360,height:440});
+  const old = await render('old',{width:344,height:401});
   try {
-    const p=long.page;
-    await p.getByRole('button',{name:'查看完整服务地址'}).click();
-    assert.equal(await p.innerText('#destination'),await p.evaluate(()=>window.scene.current().endpoint));
-    assert.equal(await p.evaluate(()=>document.getElementById('content').scrollWidth <= document.body.clientWidth),true);
-    assert.deepEqual(long.errors,[]);
-  } finally { await long.context.close(); }
+    const p=old.page;
+    await p.evaluate(()=>window.scene.replace({previous:'running'}));
+    assert.equal(await p.innerText('#title'),'本版本未分享');
+    assert.equal(await p.innerText('#line'),'旧版或活动代理仍在运行');
+    await p.getByRole('button',{name:'检查旧版'}).click();
+    assert.equal(await p.innerText('.question'),'旧版或活动代理仍在运行');
+    assert.deepEqual(old.errors,[]);
+  } finally { await old.context.close(); }
+  for (const [width,height] of [compact,[344,401]]) {
+    const long = await render('long',{width,height});
+    try {
+      const p=long.page;
+      await p.getByRole('button',{name:'查看完整服务地址'}).click();
+      assert.equal(await p.innerText('#destination'),await p.evaluate(()=>window.scene.current().endpoint));
+      assert.equal(await p.evaluate(()=>document.getElementById('content').scrollWidth <= document.body.clientWidth),true);
+      const focused = () => p.evaluate(()=>{
+        const r=document.getElementById('content').getBoundingClientRect();
+        const f=document.activeElement.getBoundingClientRect();
+        return document.activeElement.id==='origin' && f.top>=r.top-1 && f.bottom<=r.bottom+1;
+      });
+      assert.ok(await focused());
+      await p.keyboard.press('Enter');
+      assert.ok(await focused());
+      assert.deepEqual(long.errors,[]);
+    } finally { await long.context.close(); }
+  }
 }
 
 try {

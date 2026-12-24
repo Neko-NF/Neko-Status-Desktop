@@ -23,6 +23,18 @@ test('chart keeps a fixed axis and breaks at skipped, missing or stale samples',
   assert.equal(trend([{...reading(2,2),total:0}],'used').endpoint,undefined);
 });
 
+test('a local pause never makes a privacy claim about a previous instance', () => {
+  const s = {stage:'local', prefs:{interval:10}, receipts:[],lastAck:null,now:0} as unknown as Snapshot;
+  for (const previous of ['running','configured','unknown'] as const) {
+    const next = heading({...s,previous},0);
+    assert.equal(next.title,'本版本未分享');
+    assert.match(next.line,/旧版/);
+    assert.equal(heading({...s,previous,stage:'paused'},0).title,'已暂停');
+    assert.equal(heading({...s,previous,stage:'confirmed'},0).title,'正在分享');
+  }
+  assert.equal(heading({...s,previous:'clear'},0).title,'只在本机');
+});
+
 test('receipt is distinct from permission, routine preflight and current sample freshness', () => {
   const test = {stage:'confirmed', prefs:{interval:10}, receipts:[],lastAck:10000,now:12100} as unknown as Snapshot;
   assert.equal(heading(test,12100).title,'正在分享');

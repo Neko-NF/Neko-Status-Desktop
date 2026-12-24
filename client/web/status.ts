@@ -81,6 +81,13 @@ export function heading(s: Snapshot, now: number) {
       line = `每 ${period(s.prefs.interval)} · ${rule}`;
       break;
   }
+  // Local permission has no authority over the old agent. A fresh install
+  // cannot promise system-wide privacy before the handoff check succeeds.
+  if (!live && s.previous !== 'clear') {
+    if (s.stage === 'ready' || s.stage === 'local') title = '本版本未分享';
+    line = s.previous === 'running' ? '旧版或活动代理仍在运行'
+      : s.previous === 'configured' ? '旧版自启仍然开启' : '无法确定旧版运行状态';
+  }
   const ack = s.lastAck == null ? '尚无服务器确认' : `上次确认 ${stamp(s.lastAck, now)}${expiredAck ? ' · 已过期' : ''}`;
   const signal = idle && !!sent && sent.outcome === 'pending' ? '本次待确认' :
     sent?.outcome === 'unknown' ? '本次结果未知' :

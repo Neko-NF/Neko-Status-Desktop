@@ -20,7 +20,7 @@ function row(id: string, glyph: Icon, title: string, detail = '') {
 const themes = { system:'跟随系统', light:'浅色', dark:'深色' };
 const symbols = { system:'system', light:'sun', dark:'moon' } as const;
 const channels = { stable:'稳定版', beta:'测试版', nightly:'每日构建' };
-const engines = { electron: 'Electron', tauri: 'Rust · WebView2', native: 'Rust' };
+const engines = { electron: 'Electron', tauri: 'Rust · Tauri', native: 'Rust' };
 
 export function preferences(s: Snapshot) {
   const migration = s.legacy === 'available' || s.legacy === 'damaged';
