@@ -65,6 +65,7 @@ jobs:
         working-directory: native/desktop
         run: cargo test --locked -p neko-native --all-targets
       - name: Build a release client without lab features
+        id: native-release
         working-directory: native/desktop
         run: cargo build --locked --release -p neko-native
       - uses: actions/cache/save@v5
@@ -75,11 +76,19 @@ jobs:
             ~/.cargo/registry/cache
             native/desktop/target
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
-      - name: Test the dedicated Windows session observer
+      - name: Verify Windows Shell tray registration and targeted recovery
         if: runner.os == 'Windows'
+        timeout-minutes: 2
+        env:
+          NEKO_HOSTED_TRAY_CHECK: '1'
+        run: pwsh -NoProfile -NonInteractive -File scripts/native/tray-check.ps1
+      # Keep both application checks independent of Shell availability.
+      # A failed tray probe must never suppress the original window tests.
+      - name: Test the dedicated Windows session observer
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-release.outcome == 'success' }}
         run: ./scripts/native/window-smoke.ps1 -Runtime Native -Binary native/desktop/target/release/NekoNextNative.exe -Isolated
       - name: Test Windows accessibility, theme and keyboard return
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-release.outcome == 'success' }}
         run: pwsh -NoProfile -NonInteractive -MTA -File scripts/native/ui-check.ps1 -Binary native/desktop/target/release/NekoNextNative.exe
       - uses: actions/upload-artifact@v4
         with:

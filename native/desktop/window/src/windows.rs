@@ -92,7 +92,7 @@ impl Tray {
                 let _ = launcher.send_event(Signal::Open);
             }
         }));
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
             let signal = match event.id.as_ref() {
                 "open" => Signal::Open,
                 "pause" => Signal::Pause,
@@ -100,7 +100,7 @@ impl Tray {
                 _ => return,
             };
             let _ = proxy.send_event(signal);
-        }));
+        })));
         Some(Self {
             handle,
             label,

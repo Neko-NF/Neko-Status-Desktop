@@ -26,7 +26,7 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = { version = "0.22", default-features = false }
+tray-icon = { version = "0.27", default-features = false }
 windows-sys = { workspace = true, features = [
   "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading",
   "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_UI_Accessibility",
