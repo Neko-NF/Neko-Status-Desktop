@@ -62,8 +62,12 @@ pub fn set_startup(_enabled: bool) -> Result<(), Issue> {
     Err(Issue::Unavailable)
 }
 
+pub(crate) fn test_profile() -> bool {
+    std::env::var_os("NEKO_NEXT_HOME").is_some()
+}
+
 fn isolated() -> bool {
-    cfg!(test) || std::env::var_os("NEKO_NEXT_HOME").is_some()
+    cfg!(test) || test_profile()
 }
 
 fn device(name: &str, os: &str, arch: &str, cores: u32, bytes: u64) -> Identity {

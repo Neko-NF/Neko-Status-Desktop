@@ -55,6 +55,8 @@ export interface Snapshot {
   sessionMonitorUnavailable?: boolean;
   /** Local shell information only, never used in status requests. */
   trayUnavailable?: boolean;
+  /** Synthetic identity, numeric loopback origins only. */
+  isolated?: boolean;
   device: string;
   prefs: Preferences;
   startup: boolean;

@@ -22,12 +22,14 @@ function text(value: unknown, max: number, min = 1): asserts value is string {
 }
 
 // Keep the authority visible in full, do not accept fragments, URL credentials or hidden paths.
-export function endpoint(input: unknown): string {
+export function endpoint(input: unknown, isolated = false): string {
   text(input, 255);
   requireValid(/^https?:\/\/(?:\[[0-9a-f:]+\]|[A-Za-z0-9.\-]+)(?::[0-9]{1,5})?\/?$/u.test(input));
   let url: URL;
   try { url = new URL(input); } catch { throw new Fault('invalid'); }
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
+  // Synthetic profiles must never rely on DNS or a hosts file.
+  if (isolated) requireValid(url.hostname === '127.0.0.1' || url.hostname === '[::1]');
   requireValid((url.protocol === 'https:' || loopback) && url.port !== '0');
   requireValid(input.toLowerCase().replace(/\/$/, '') === url.origin ||
     input.toLowerCase().replace(/\/$/, '') === url.origin + (url.protocol === 'https:' ? ':443' : ':80'));

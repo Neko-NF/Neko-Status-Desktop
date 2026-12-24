@@ -56,7 +56,7 @@ export function preferences(s: Snapshot) {
       ${THEMES.map(x => `<button id="theme-${x}" type="button" data-action="theme" data-value="${x}" aria-pressed="${x === s.prefs.theme}">${icon(symbols[x],16)}${themes[x]}</button>`).join('')}
     </div>
     ${callout('reduced','减少动态效果','同时尊重系统中的减少动态设置。','switch',s.prefs.reduced)}
-    ${s.windows ? callout('startup','登录 Windows 时启动',s.trayUnavailable
+    ${s.windows && !s.isolated ? callout('startup','登录 Windows 时启动',s.trayUnavailable
       ? '托盘不可用时将显示窗口，不会自动分享。' : '进入托盘，不会自动分享。','switch',s.startup) : ''}
   </section>
   <section>
@@ -70,7 +70,7 @@ export function paintPreferences(s: Snapshot) {
   if (s.sessionMonitorUnavailable || s.storageBlocked) return;
   for (const theme of THEMES) el('theme-' + theme).setAttribute('aria-pressed', String(s.prefs.theme === theme));
   el<HTMLInputElement>('reduced').checked = s.prefs.reduced;
-  if (s.windows) el<HTMLInputElement>('startup').checked = s.startup;
+  if (s.windows && !s.isolated) el<HTMLInputElement>('startup').checked = s.startup;
   el<HTMLSelectElement>('interval').value = String(s.prefs.interval);
 }
 
@@ -131,15 +131,15 @@ export function paintUpdate(s: Snapshot) {
     failed: issueText[u.issue ?? 'internal'],
   };
   text('channel-note', s.prefs.channel === 'stable' ? '仅正式发布的版本。' : '包含预发布构建，功能和配置可能变化。');
-  text('update-status', !s.windows ? '此构建不支持 Windows 安装包更新。' : status[u.phase]);
+  text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。' : status[u.phase]);
   el<HTMLSelectElement>('channel').value = s.prefs.channel;
   disabled('channel',working);
-  show('check',s.windows && !working);
+  show('check',s.windows && !s.isolated && !working);
   show('cancel-update',working);
   show('download',u.phase === 'available');
   show('install',u.phase === 'verified');
   show('rollback',!working && u.rollback);
-  show('rollback-note',s.windows && !u.rollback && !working);
+  show('rollback-note',s.windows && !s.isolated && !u.rollback && !working);
 }
 export function confirmChange(s: Snapshot, undo: boolean) {
   return `<h2 class="question">${undo ? '回退至上一版本？' : `安装 ${escape(s.update.version ?? '')}？`}</h2>

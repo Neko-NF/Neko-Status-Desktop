@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use super::{Protocol, Reply, valid_token};
 use crate::{
     model::{Fault, Issue},
-    validate::endpoint,
+    validate::service_endpoint,
 };
 
 pub(super) const MAX_REPLY: usize = 96 * 1024;
@@ -83,7 +83,7 @@ impl Protocol {
         path: &'static str,
         bearer: Option<&str>,
     ) -> Result<RequestBuilder, Issue> {
-        let url = endpoint(origin)? + path;
+        let url = service_endpoint(origin, self.isolated)? + path;
         let request = self
             .client
             .request(method, url)

@@ -61,11 +61,12 @@ async function boundedJson(response: Response) {
 // Only fixed routes on the origin explicitly chosen for this pairing. Raw response
 // text and platform exceptions never cross the application boundary.
 export class Protocol {
-  constructor(private readonly identity: Identity, private readonly timeout = 8000) {}
+  constructor(private readonly identity: Identity, private readonly timeout = 8000,
+    private readonly isolated = false) {}
 
   private async request(origin: string, path: string, auth: string | null, body: Record<string, unknown> | FormData | null,
     signal: AbortSignal, timeout = this.timeout) {
-    const url = endpoint(origin) + path;
+    const url = endpoint(origin, this.isolated) + path;
     const clock = AbortSignal.timeout(timeout);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (auth !== null) {

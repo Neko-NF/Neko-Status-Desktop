@@ -14,6 +14,10 @@ fn text(value: &str, min: usize, max: usize) -> bool {
 }
 
 pub fn endpoint(input: &str) -> Result<String, Issue> {
+    service_endpoint(input, false)
+}
+
+pub fn service_endpoint(input: &str, isolated: bool) -> Result<String, Issue> {
     require(text(input, 1, 255))?;
     let (authority, tls) = if let Some(host) = input.strip_prefix("https://") {
         (host, true)
@@ -29,6 +33,10 @@ pub fn endpoint(input: &str) -> Result<String, Issue> {
         require(host.bytes().all(|b| !b.is_ascii_uppercase()))?;
     }
     let url = Url::parse(input).map_err(|_| Issue::Invalid)?;
+    // The lab never resolves a hostname, even one normally mapped to loopback.
+    if isolated {
+        require(matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))?;
+    }
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
     require((tls || loopback) && url.port() != Some(0))?;
     // Reject alternate IPv4 notations, normalized paths, ambiguous default or

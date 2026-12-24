@@ -388,8 +388,11 @@ async function connect() {
     return validation('endpoint','服务地址过长，请核对完整地址。最多 255 个字符。');
   }
   let origin: string;
-  try { origin = endpoint(value('endpoint').trim()); }
-  catch { validation('endpoint','请填写 HTTPS 服务地址，不要附带路径或账号。'); return; }
+  try { origin = endpoint(value('endpoint').trim(), s.isolated); }
+  catch {
+    validation('endpoint',s.isolated ? '隔离试用只允许本机地址 127.0.0.1 或 [::1]。' : '请填写 HTTPS 服务地址，不要附带路径或账号。');
+    return;
+  }
   if (login && value('user').length > inputLimit.user) return validation('user','用户名过长，请核对账号。');
   const user = login ? value('user').trim() : '';
   if (login && !user) { validation('user','请填写用户名。'); return; }

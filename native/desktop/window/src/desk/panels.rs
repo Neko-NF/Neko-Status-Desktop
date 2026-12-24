@@ -146,6 +146,7 @@ impl View<'_> {
                 !active
                     && !self.d.busy
                     && s.windows
+                    && !s.isolated
                     && (if page == Rollback {
                         s.update.rollback
                     } else {
@@ -511,7 +512,7 @@ impl View<'_> {
             });
         }
         y += 55.;
-        if s.windows {
+        if s.windows && !s.isolated {
             if self.choice(
                 ui,
                 lane(area, y, 52.),
@@ -614,6 +615,7 @@ impl View<'_> {
         y += 18.;
         let version = s.update.version.as_deref().unwrap_or("");
         let status = match s.update.phase {
+            Phase::Idle if s.isolated => "隔离试用不连接更新服务。".into(),
             Phase::Idle if !s.windows => "此系统不支持安装 Windows 更新。".into(),
             Phase::Idle => "尚未检查更新".into(),
             Phase::Checking => "正在检查更新…".into(),
@@ -640,7 +642,11 @@ impl View<'_> {
             Phase::Verified => Target::new("准备安装", "update", Main),
             _ => Target::new("检查更新", "retry", Quiet),
         };
-        if self.button(ui, lane(area, y, 42.), button.enabled(s.windows)) {
+        if self.button(
+            ui,
+            lane(area, y, 42.),
+            button.enabled(s.windows && !s.isolated),
+        ) {
             match s.update.phase {
                 Phase::Checking | Phase::Downloading => self.d.request(Command::Cancel {}),
                 Phase::Available => self.d.request(Command::Download {}),

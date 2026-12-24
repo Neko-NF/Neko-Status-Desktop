@@ -903,6 +903,28 @@ fn missing_session_monitor_erases_credentials_and_explains_how_to_exit() {
 }
 
 #[test]
+fn synthetic_profile_never_prefills_or_accepts_a_live_pairing_origin() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.isolated = true;
+    v.state.storage_warning = false;
+    v.state.endpoint = "https://service.invalid".into();
+    v.desk.enter(Pair, &v.state);
+    v.idle();
+    assert!(v.desk.pairing.address.is_empty());
+    v.desk.pairing.address = v.state.endpoint.clone();
+    v.desk.pairing.secret = Zeroizing::new("neko-test-only".into());
+    assert!(v.click("验证并配对").is_none());
+    assert!(v.desk.info.is_some_and(|(m, _)| m.contains("隔离试用")));
+    v.desk.pairing.address = "http://127.0.0.1:3200".into();
+    assert!(matches!(
+        v.click("验证并配对"),
+        Some(Effect::Send(Command::Pair(_), Finish::Verified))
+    ));
+}
+
+#[test]
 fn tray_loss_keeps_a_distinct_minimize_control_even_after_erasing_a_form() {
     let mut v = Viewport::layout();
     v.state.stage = Stage::Local;

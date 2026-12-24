@@ -17,6 +17,50 @@ use tokio::{
 const KEY: &str = "neko-test-only";
 const SESSION: &str = "test-session-0001";
 
+#[test]
+fn synthetic_profile_limits_every_request_to_numeric_loopback_before_transport() {
+    let mut api = Protocol::new(identity()).unwrap();
+    api.isolated = true;
+    for allowed in ["http://127.0.0.1:8080", "https://[::1]"] {
+        assert!(
+            api.request(HttpMethod::GET, allowed, "/api/device/validate", Some(KEY))
+                .is_ok()
+        );
+    }
+    for origin in [
+        "https://service.invalid",
+        "https://127.0.0.1.example",
+        "https://[2001:db8::1]",
+        "http://localhost:3000",
+        "https://127.0.0.2",
+        "http://127.1",
+    ] {
+        for path in [
+            "/api/auth/login",
+            "/api/auth/device-key",
+            "/api/auth/logout",
+            "/api/device/validate",
+            "/api/v2/status/report",
+            "/api/v2/status/lifecycle",
+        ] {
+            assert!(matches!(
+                api.request(HttpMethod::POST, origin, path, None),
+                Err(Issue::Invalid)
+            ));
+        }
+    }
+    api.isolated = false;
+    assert!(
+        api.request(
+            HttpMethod::GET,
+            "https://service.invalid",
+            "/api/device/validate",
+            Some(KEY)
+        )
+        .is_ok()
+    );
+}
+
 fn identity() -> Identity {
     Identity {
         device: "Fixture".into(),

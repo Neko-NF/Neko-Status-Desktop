@@ -10,7 +10,9 @@ cargo build --locked --release -p neko-native
 cargo run --locked --release -p neko-native
 ```
 
-Windows 程序为 `target/release/NekoNextNative.exe`，Linux 为 `target/release/NekoNextNative`。要隔离试用，先把 `NEKO_NEXT_HOME` 指向一个**新建的绝对路径**。该开关同时切换为合成输入并关闭对真实系统的开机启动操作。不要把它指向历史配置或他人的目录。旧版无需卸载，退出候选后可以直接返回原版。分享中切回前请先暂停，确认设备绑定没有变化。
+Windows 程序为 `target/release/NekoNextNative.exe`，Linux 为 `target/release/NekoNextNative`。要隔离试用，先把 `NEKO_NEXT_HOME` 指向一个**新建的绝对路径**。三个新版宿主都使用合成设备身份，拒绝公网、域名和非回环配对，禁用标题、截图、开机启动和应用更新。CPU、内存、电源与离开状态仍来自运行机器。可以全程离线。要验证发送，只能使用自己的本机测试服务与测试账号，地址用 `http://127.0.0.1:端口` 或 `http://[::1]:端口`。这项设置不提供系统级网络隔离，也不会阻止本机服务向外转发数据。不要把它指向历史配置或他人的目录。
+
+旧版无需卸载。切回前先暂停，确认服务器的设备绑定，关闭当前候选自启并彻底退出。旧版可能依照之前的设置自动开始上报。请先在受控环境确认旧设置。
 
 ## 一次分享
 

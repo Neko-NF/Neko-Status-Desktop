@@ -107,6 +107,8 @@ impl View<'_> {
         };
         let hint = if field == Field::Rule {
             "例如 Notes.exe"
+        } else if field == Field::Origin && self.s.isolated {
+            "http://127.0.0.1:端口"
         } else {
             ""
         };
@@ -174,8 +176,12 @@ impl View<'_> {
         y += paragraph(
             ui,
             lane(area, y, 40.),
-            if self.d.pairing.login {
+            if self.d.pairing.login && self.s.isolated {
+                "隔离试用，请使用测试账号。登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。"
+            } else if self.d.pairing.login {
                 "登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。"
+            } else if self.s.isolated {
+                "隔离试用。只向本机发送测试密钥和合成指纹，验证后仍需确认。"
             } else {
                 "将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。"
             },
@@ -270,7 +276,11 @@ impl View<'_> {
         y + paragraph(
             ui,
             note,
-            "只连接你信任的服务。服务可能记录访问地址。",
+            if self.s.isolated {
+                "隔离试用只允许本机地址，请使用测试账号和密钥。"
+            } else {
+                "只连接你信任的服务。服务可能记录访问地址。"
+            },
             regular(13.),
             p.soft,
         )
@@ -287,8 +297,12 @@ impl View<'_> {
             ui.memory_mut(|m| m.request_focus(Field::Origin.id(self.d.generation)));
             return;
         }
-        let Ok(origin) = validate::endpoint(pa.address.trim()) else {
-            self.d.warn("请填写 HTTPS 服务地址，不要附带账号或路径。");
+        let Ok(origin) = validate::service_endpoint(pa.address.trim(), self.s.isolated) else {
+            self.d.warn(if self.s.isolated {
+                "隔离试用只允许本机地址 127.0.0.1 或 [::1]。"
+            } else {
+                "请填写 HTTPS 服务地址，不要附带账号或路径。"
+            });
             ui.memory_mut(|m| m.request_focus(Field::Origin.id(self.d.generation)));
             return;
         };
@@ -370,7 +384,8 @@ impl View<'_> {
                 Item::Title => grant.scope.title,
                 Item::Screen => grant.scope.screen,
             };
-            let enabled = editable && (item == Item::All || s.windows && grant.basic);
+            let enabled =
+                editable && (item == Item::All || s.windows && !s.isolated && grant.basic);
             let height = self.choice_height(ui, area.width(), note);
             if self.choice(ui, lane(area, y, height), name, note, checked, enabled) {
                 let grant = &mut self.d.grant;
@@ -388,11 +403,15 @@ impl View<'_> {
             }
             y += height + 5.;
         }
-        if !s.windows {
+        if !s.windows || s.isolated {
             y += paragraph(
                 ui,
                 lane(area, y, 60.),
-                "仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。",
+                if s.isolated {
+                    "隔离试用不读取应用标题和屏幕，可使用合成桌面试算。"
+                } else {
+                    "仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。"
+                },
                 regular(13.),
                 p.soft,
             ) + 14.;

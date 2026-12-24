@@ -16,7 +16,7 @@ import { Updater } from './update';
 import { windows, type Win } from './windows';
 
 const isolated = process.env.NEKO_NEXT_HOME;
-if (isolated && !isAbsolute(isolated)) throw new Error('NEKO_NEXT_HOME requires an absolute directory');
+if (isolated !== undefined && !isAbsolute(isolated)) throw new Error('NEKO_NEXT_HOME requires an absolute directory');
 const base = app.getPath('appData');
 const folder = isolated ?? join(base, 'Neko Next Electron');
 const cache = join(folder, 'runtime');
@@ -319,10 +319,11 @@ function start() {
   const legacy = isolated ? [join(folder, 'legacy', 'neko-config.json')]
     : ['neko-status-desktop', 'NekoStatus', 'Neko Status', 'neko_status'].map(name => join(base, name, 'neko-config.json'));
   const sampler = new Sampler(system(power));
-  const updater = new Updater(folder, !!win, state => engine.update(state));
+  const updater = new Updater(folder, !!win && !isolated, state => engine.update(state));
   engine = new Engine({
     now: Date.now, elapsed: () => performance.now(), random: Math.random,
     windows: !!win, canSave: !!vault, canPair, device: identity.device,
+    isolated: !!isolated,
     trayUnavailable: () => !tray,
     sample(at) {
       const point = sampler.sample(at);
@@ -346,7 +347,7 @@ function start() {
         return win.thumbnail();
       },
     },
-    store: new Store(folder, legacy, vault), api: new Protocol(identity), updater,
+    store: new Store(folder, legacy, vault), api: new Protocol(identity, 8000, !!isolated), updater,
     notify, hide, quit,
   });
   try {

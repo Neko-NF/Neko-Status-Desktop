@@ -52,7 +52,7 @@ impl Actor<'_> {
         if c.remember && !self.session.state.can_save {
             return Err(Issue::Secret);
         }
-        c.endpoint = validate::endpoint(&c.endpoint)?;
+        c.endpoint = validate::service_endpoint(&c.endpoint, self.session.state.isolated)?;
         self.signals.borrow().permits(self.power)?;
         let api = self.api.clone()?;
         let work = Box::pin(async move {
@@ -189,7 +189,8 @@ impl Actor<'_> {
             return Err(Issue::Denied);
         }
         ready(!state.stage.active() && !state.connecting)?;
-        if !state.windows && (scope.title || scope.screen) {
+        validate::service_endpoint(&state.endpoint, state.isolated)?;
+        if (!state.windows || state.isolated) && (scope.title || scope.screen) {
             return Err(Issue::Unavailable);
         }
         self.session.check_previous(platform::previous())?;
@@ -256,7 +257,7 @@ impl Actor<'_> {
 
     fn update(&mut self, action: Action, answer: &mut Option<Answer>) -> Result<(), Issue> {
         let s = &mut self.session.state;
-        if !s.windows {
+        if !s.windows || s.isolated {
             return Err(Issue::Unavailable);
         }
         let launch = matches!(action, Action::Install | Action::Rollback);
@@ -434,7 +435,7 @@ impl Actor<'_> {
                 self.session.state.context += 1;
             }
             Command::Startup { enabled } => {
-                if !state.windows {
+                if !state.windows || state.isolated {
                     return Err(Issue::Unavailable);
                 }
                 let result = platform::set_startup(enabled);

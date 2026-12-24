@@ -157,6 +157,8 @@ pub struct Snapshot {
     // Local window status only, never stored or sent to the service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_unavailable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
     pub device: String,
     pub prefs: Preferences,
     pub startup: bool,

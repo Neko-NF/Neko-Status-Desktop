@@ -28,6 +28,7 @@ const FINAL_TIMEOUT: Duration = Duration::from_millis(1200);
 pub struct Protocol {
     identity: Identity,
     client: Client,
+    isolated: bool,
 }
 
 // Serialize borrowed values directly. Account credentials never enter a
@@ -132,6 +133,7 @@ impl Protocol {
         Ok(Self {
             identity,
             client: http::client()?,
+            isolated: crate::platform::test_profile(),
         })
     }
 

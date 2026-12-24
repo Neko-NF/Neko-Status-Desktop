@@ -32,6 +32,22 @@ function rewriteReceipt(t: TestContext, change: (data: Record<string, unknown>, 
   });
 }
 
+test('isolated profiles reject named or external destinations before any transport, including lifecycle', async t => {
+  const { pair, auth, s } = await start(t);
+  const api = new Protocol(identity, 4000, true);
+  assert.equal(await api.pair(pair,signal()),s.key);
+  const transport = t.mock.method(globalThis,'fetch',() => { throw new Error('unexpected network'); });
+  for (const endpoint of ['https://service.invalid','https://127.0.0.1.example','https://[2001:db8::1]',
+    'http://localhost:3000','https://127.0.0.2','http://127.1']) {
+    const destination = {...auth,endpoint};
+    await assert.rejects(api.authorize(destination,signal()),/invalid/);
+    await assert.rejects(api.pair({...pair,endpoint,method:'login',user:'fixture'},signal()),/invalid/);
+    await assert.rejects(api.send(destination,basic,power,signal()),/invalid/);
+    await assert.rejects(api.exit(destination,'window_close'),/invalid/);
+  }
+  assert.equal(transport.mock.callCount(),0);
+});
+
 test('preflight only validates a key. Login exchanges credentials once, then ends the account session', async t => {
   const { api, s, pair, requests } = await start(t);
   assert.equal(await api.pair(pair, signal()), s.key);

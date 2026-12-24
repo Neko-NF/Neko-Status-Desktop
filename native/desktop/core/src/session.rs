@@ -60,6 +60,7 @@ impl Session {
             windows: cfg!(windows),
             session_monitor_unavailable: false,
             tray_unavailable: false,
+            isolated: crate::platform::test_profile(),
             device,
             previous,
             prefs: profile.prefs,

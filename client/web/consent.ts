@@ -1,6 +1,7 @@
 import { LIMITS, active, type Example, type Limit, type Scope, type Selection, type Snapshot } from '../shared/model';
 import { button, callout, disabled, el, escape, options, text } from './dom';
 import { icon } from './icons';
+import { endpoint } from '../shared/validate';
 import layers from '../assets/trial.json';
 import { imageResult, period, time, titleResult } from './status';
 
@@ -27,13 +28,18 @@ export function endpointLabel(s: Snapshot) {
 export const inputLimit = {endpoint:255, user:128, secret:2048, rule:128} as const;
 
 export function pairing(s: Snapshot, login: boolean) {
+  let initial = '';
+  if (!s.storageWarning) {
+    try { initial = endpoint(s.endpoint,s.isolated); } catch { /* never prefill an ineligible origin */ }
+  }
   return `<p class="lead">${login
-    ? '登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。'
+    ? (s.isolated ? '隔离试用，请使用测试账号。' : '') + '登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。'
+    : s.isolated ? '隔离试用。只向本机发送测试密钥和合成指纹，验证后仍需确认。'
     : '将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。'}</p>
     <form id="pair-form" autocomplete="off" novalidate>
       ${s.storageWarning ? '<p class="fine">设置有异常，请重新填写信任的服务地址，分享前核对排除名单。</p>' : ''}
       <label class="field" for="endpoint">服务地址
-        <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${s.storageWarning ? '' : escape(s.endpoint)}">
+        <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escape(initial)}" ${s.isolated ? 'placeholder="http://127.0.0.1:端口"' : ''}>
       </label>
       <div class="segments" role="group" aria-label="配对方式">
         <button type="button" data-action="by-key" id="by-key" aria-pressed="${!login}">设备密钥</button>
@@ -49,7 +55,7 @@ export function pairing(s: Snapshot, login: boolean) {
       ${s.canSave ? callout('remember','在本机记住设备密钥','仅当前 Windows 账户可用，重启后分享仍关闭。')
         : '<p class="fine">此环境不保存密钥，退出后需重新配对。</p>'}
     </form>
-    <p class="trust">${icon('lock',16)}<span>只连接你信任的服务。服务可能记录访问地址。</span></p>`;
+    <p class="trust">${icon('lock',16)}<span>${s.isolated ? '隔离试用只允许本机地址，请使用测试账号和密钥。' : '只连接你信任的服务。服务可能记录访问地址。'}</span></p>`;
 }
 export function paintPair(s: Snapshot, login: boolean, waiting = false, accepting = false) {
   const busy = waiting || s.connecting;
@@ -68,10 +74,11 @@ export function scopePage(s: Snapshot, d: Draft) {
     <p class="lead">每 ${period(s.prefs.interval)} 发送一次。CPU 和内存读数始终留在本机。</p>
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}
-      ${callout('allow-title','应用与窗口标题','包括程序名、文档名等私密文字。服务可能记录使用时段。','check',d.scope.title,!s.windows || !d.basic)}
-      ${callout('allow-screen','屏幕截图','仅主屏 16 × 10 色块保护图，仍可能透露配色和布局。','check',d.scope.screen,!s.windows || !d.basic)}
+      ${callout('allow-title','应用与窗口标题','包括程序名、文档名等私密文字。服务可能记录使用时段。','check',d.scope.title,!s.windows || s.isolated || !d.basic)}
+      ${callout('allow-screen','屏幕截图','仅主屏 16 × 10 色块保护图，仍可能透露配色和布局。','check',d.scope.screen,!s.windows || s.isolated || !d.basic)}
     </div>
-    ${!s.windows ? '<p class="fine">仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。</p>' : ''}
+    ${s.isolated ? '<p class="fine">隔离试用不读取应用标题和屏幕，可使用合成桌面试算。</p>'
+      : !s.windows ? '<p class="fine">仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。</p>' : ''}
     <button type="button" id="try-scope" data-action="try-scope" class="row-link">
       ${icon('shield')}<span class="grow"><b>排除应用与试算</b><small id="excluded-count">${exclusionLine(d.scope)}</small></span>${icon('right',16)}</button>
     <label class="select-line" for="until"><b>自动停止</b><select id="until">${options(LIMITS,d.minutes,n => n === 0 ? '暂停或退出时' : period(n * 60) + '后')}</select></label>
@@ -86,7 +93,7 @@ export function paintScope(s: Snapshot, d: Draft, starting = false) {
   if (label.textContent !== caption) label.textContent = caption;
   text('cancel',starting ? '立即停发' : '取消');
   for (const key of ['allow-title','allow-screen']) {
-    disabled(key,starting || !s.windows || !d.basic);
+    disabled(key,starting || !s.windows || s.isolated || !d.basic);
     el<HTMLInputElement>(key).checked = key === 'allow-title' ? d.scope.title : d.scope.screen;
   }
 }

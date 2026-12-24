@@ -259,7 +259,8 @@ impl Desk {
         self.retire();
         match next {
             Pair if !s.storage_warning => {
-                self.pairing.address = s.endpoint.clone();
+                self.pairing.address =
+                    validate::service_endpoint(&s.endpoint, s.isolated).unwrap_or_default();
             }
             Consent => {
                 self.grant = Grant {

@@ -13,6 +13,7 @@ export interface Environment {
   elapsed(): number;
   random(): number;
   windows: boolean;
+  isolated?: boolean;
   device: string;
   canSave: boolean;
   canPair(): boolean;
@@ -105,6 +106,7 @@ export class Engine {
     this.s = {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
       windows: host.windows, device: host.device, previous: this.previous(),
+      ...(host.isolated ? {isolated:true} : {}),
       prefs: profile.prefs, startup: host.getStartup(), legacy, priorFeatures, storageWarning: warning, storageBlocked,
       paired: !!this.auth, saved: !!this.auth || locked, canSave: host.canSave, connecting: false,
       lockedCredential: locked, endpoint: profile.endpoint, stage: this.auth ? 'ready' : 'local',
@@ -324,7 +326,7 @@ export class Engine {
       this.host.store.checkPairing(this.profile);
       if (remember && !this.s.canSave) throw new Fault('secret');
       this.notify();
-      const origin = endpoint(cmd.endpoint);
+      const origin = endpoint(cmd.endpoint, this.host.isolated);
       if (this.pairing !== op || context !== this.s.context || !this.canPair()) throw new Fault('cancelled');
       const key = await this.host.api.pair({ ...cmd, endpoint: origin }, op.controller.signal);
       if (this.pairing !== op || context !== this.s.context || !this.canPair()) throw new Fault('cancelled');
@@ -454,7 +456,8 @@ export class Engine {
       this.notify();
       throw new Fault('legacy');
     }
-    if (!this.s.windows && (cmd.scope.title || cmd.scope.screen)) throw new Fault('unavailable');
+    if (this.s.isolated) endpoint(this.s.endpoint, true);
+    if ((!this.s.windows || this.s.isolated) && (cmd.scope.title || cmd.scope.screen)) throw new Fault('unavailable');
     if (JSON.stringify(this.profile.excluded) !== JSON.stringify(cmd.scope.excluded)) {
       verify();
       this.save({ excluded: [...cmd.scope.excluded] }, false, verify);
@@ -578,13 +581,13 @@ export class Engine {
           break;
         }
         case 'startup':
-          if (!this.s.windows) throw new Fault('unavailable');
+          if (!this.s.windows || this.s.isolated) throw new Fault('unavailable');
           this.s.startup = this.host.setStartup(c.enabled);
           this.notify();
           if (this.s.startup !== c.enabled) throw new Fault('storage');
           break;
         case 'checkUpdate': case 'download': case 'install': case 'rollback': {
-          if (!this.s.windows) throw new Fault('unavailable');
+          if (!this.s.windows || this.s.isolated) throw new Fault('unavailable');
           const launch = c.kind === 'install' || c.kind === 'rollback';
           requireIdle(!this.handedOff && (!launch || (!this.pairing && !active(this.s.stage))));
           if (launch) this.handedOff = true;

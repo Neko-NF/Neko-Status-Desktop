@@ -222,6 +222,8 @@ try {
   const first = await command(w,{kind:'read'});
   assert.equal(first.state.stage,'local');
   assert.equal(first.state.windows,process.platform === 'win32','native adapter must load');
+  assert.equal(first.state.isolated,true);
+  assert.equal((await command(w,{kind:'checkUpdate'})).issue,'unavailable');
   assert.equal(first.state.device,'Fixture');
   assert.equal(first.state.legacy,'available');
   assert.ok(first.state.samples.at(-1).used > 0);
@@ -248,7 +250,14 @@ try {
   console.log('Local sampling, filtered IPC, read-only import and offline privacy preview passed');
 
   await click(w,'primary-action');
+  assert.equal(await w.inputValue('#endpoint'),'','never prefill a live site in the lab');
   await w.fill('#secret','ephemeral-input');
+  await w.fill('#endpoint','https://service.invalid');
+  await click(w,'connect');
+  assert.match(await w.locator('#message').innerText(),/隔离试用/);
+  const context = (await command(w,{kind:'read'})).state.context;
+  assert.equal((await command(w,{kind:'pair',context,endpoint:'https://service.invalid',
+    user:'',method:'key',secret:'ephemeral-input',remember:false})).issue,'invalid');
   await w.fill('#endpoint','http://example.com');
   await click(w,'connect');
   assert.equal(await w.locator('#endpoint').getAttribute('aria-invalid'),'true');
