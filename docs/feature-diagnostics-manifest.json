@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/host/store.ts", "diagnostics": "none", "reason": "本地凭据与迁移资料仅在宿主内处理" },
     { "source": "client/shared/model.ts", "diagnostics": "none", "reason": "跨窗口仅传状态与指令，候选未启用诊断" },
     { "source": "client/shared/validate.ts", "diagnostics": "none", "reason": "本地契约与权限校验，不记录输入" },
     { "source": "client/host/privacy.ts", "diagnostics": "none", "reason": "应用、标题与图像禁止用于诊断" },

@@ -1,0 +1,341 @@
+import { test, type TestContext } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEFAULTS, DEFAULT_ENDPOINT, type Preferences, type Snapshot } from '../../client/shared/model';
+import { Fault } from '../../client/shared/validate';
+import { Store, type Profile, type Vault } from '../../client/host/store';
+
+const initial = (): Profile => ({
+  prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, excluded: [], key: null, migration: null,
+});
+const paired: Profile = {
+  prefs: { ...DEFAULTS, theme: 'dark' }, endpoint: 'https://device.example',
+  excluded: ['Private.exe'], key: 'synthetic-device-key', migration: null,
+};
+const issue = (code: string) => (error: unknown) => error instanceof Fault && error.issue === code;
+
+function setup(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'neko-profile-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const folder = join(directory, 'next');
+  const legacy = join(directory, 'legacy.json');
+  const primary = join(folder, 'profile.v1.json');
+  const backup = primary + '.bak';
+  // An isolated stand-in for the platform vault. The files never contain the
+  // original values and a fresh unconnected stand-in cannot open the records.
+  const secrets = new Map<string, string>();
+  const vault: Vault = {
+    encrypt(value) {
+      const handle = 'opaque-' + secrets.size;
+      secrets.set(handle, value);
+      return Buffer.from(handle);
+    },
+    decrypt(buffer) {
+      const value = secrets.get(buffer.toString());
+      if (!value) throw new Error('invalid vault handle');
+      return value;
+    },
+  };
+  const store = new Store(folder, [legacy], vault);
+  return { folder, primary, legacy, backup, vault, secrets, store };
+}
+
+const fixtures: {
+  name: string;
+  legacy: Record<string, unknown>;
+  prefs: Preferences;
+  excluded: string[];
+  priorFeatures: Snapshot['priorFeatures'];
+}[] = JSON.parse(readFileSync('tests/next/profiles.json', 'utf8'));
+
+test('new installation has no deferred write, network destination override or remembered consent', t => {
+  const { folder, store, secrets } = setup(t);
+  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: false, locked: false });
+  assert.throws(() => store.migration(true), issue('legacy'));
+  assert.equal(secrets.size, 0);
+  assert.throws(() => readdirSync(folder), { code: 'ENOENT' });
+});
+
+for (const fixture of fixtures) {
+  test('shared profile migration · ' + fixture.name, t => {
+    const { store, legacy, primary, secrets } = setup(t);
+    const old = JSON.stringify(fixture.legacy);
+    writeFileSync(legacy, old);
+    assert.deepEqual(store.read(), {
+      profile: initial(), legacy: 'available', priorFeatures: fixture.priorFeatures, warning: false, locked: false,
+    });
+    const migrated = { ...initial(), prefs: fixture.prefs, excluded: fixture.excluded, migration: 'imported' };
+    assert.deepEqual(store.migration(true), migrated);
+    assert.deepEqual(store.read(), { profile: migrated, legacy: 'imported', priorFeatures: [], warning: false, locked: false });
+    assert.deepEqual(store.migration(true), migrated);
+    assert.equal(readFileSync(legacy, 'utf8'), old);
+    assert.doesNotMatch(readFileSync(primary, 'utf8'), /synthetic|legacy\.example|localhost|sharing|enableActivity|enableAuto|diagnostic|pendingInstall/i);
+    assert.equal(secrets.size, 0);
+  });
+}
+
+test('declining import persists without mutating the old files or asking a second time', t => {
+  const { folder, legacy, store } = setup(t);
+  writeFileSync(legacy, '{"themeMode":"dark"}');
+  assert.deepEqual(store.migration(false), { ...initial(), migration: 'dismissed' });
+  assert.equal(readFileSync(legacy, 'utf8'), '{"themeMode":"dark"}');
+  const next = new Store(folder, [legacy], null);
+  assert.equal(next.read().legacy, 'dismissed');
+  assert.equal(next.read().profile.prefs.theme, 'system');
+});
+
+test('read-only backup detection prefers the first complete legacy source and never combines accounts', t => {
+  const { folder, legacy, vault } = setup(t);
+  writeFileSync(legacy, '{"unexpected":"synthetic-secret"');
+  writeFileSync(legacy + '.bak', '{"themeMode":"light","privacyRules":["First.exe"],"deviceKey":"synthetic"}');
+  writeFileSync(legacy + '.second', '{"themeMode":"dark","privacyRules":["Second.exe"]}');
+  const store = new Store(folder, [legacy, legacy + '.second'], vault);
+  assert.equal(store.read().legacy, 'available');
+  assert.equal(store.read().warning, true);
+  const profile = store.migration(true);
+  assert.equal(profile.prefs.theme, 'light');
+  assert.deepEqual(profile.excluded, ['First.exe']);
+  assert.equal(profile.key, null);
+  assert.equal(readFileSync(legacy, 'utf8'), '{"unexpected":"synthetic-secret"');
+  assert.match(readFileSync(legacy + '.bak', 'utf8'), /First\.exe/);
+});
+
+for (const [name, invalid] of Object.entries({
+  'truncated': '{"themeMode":',
+  'non-object': '[]',
+  'unknown shape': '{"other":true}',
+  'invalid rule': JSON.stringify({ privacyRules: ['safe.exe', 'C:\\folder\\private.exe'] }),
+  'wrong rule type': '{"privacyRules":[123]}',
+  'not a list': '{"privacyRules":"example.exe"}',
+  'too many rules': JSON.stringify({ privacyRules: Array.from({ length: 65 }, (_, n) => n + '.exe') }),
+  'oversized': '{"themeMode":"dark","discard":"' + 'x'.repeat(5 * 1024 * 1024) + '"}',
+})) {
+  test('legacy import fails closed · ' + name, t => {
+    const { legacy, store } = setup(t);
+    writeFileSync(legacy, invalid);
+    assert.equal(store.read().legacy, 'damaged');
+    assert.equal(store.read().warning, true);
+    assert.throws(() => store.migration(true), issue('legacy'));
+    assert.deepEqual(store.migration(false), { ...initial(), migration: 'dismissed' });
+    assert.equal(readFileSync(legacy, 'utf8'), invalid);
+  });
+}
+
+test('a well-formed old profile with an invalid exclusion never falls back to less restrictive rules', t => {
+  const { legacy, store } = setup(t);
+  writeFileSync(legacy, '{"privacyRules":["Private.exe","bad/path.exe"]}');
+  writeFileSync(legacy + '.bak', '{"privacyRules":[]}');
+  assert.equal(store.read().legacy, 'damaged');
+  assert.throws(() => store.migration(true), issue('legacy'));
+});
+
+test('migration preserves current exclusions, vault binding and update preference', t => {
+  const { legacy, store } = setup(t);
+  const goal: Profile = { ...paired, prefs: { ...paired.prefs, channel: 'beta', reduced: true } };
+  store.write(goal);
+  writeFileSync(legacy, JSON.stringify({
+    themeMode: 'light', reportInterval: 60, privacyRules: ['private.exe', 'Second.exe'],
+    serverUrlProd: 'https://other.example', deviceKey: 'synthetic-old-key', updateChannel: 'nightly',
+  }));
+  assert.deepEqual(store.migration(true), {
+    ...goal, prefs: { ...goal.prefs, theme: 'light', interval: 60 },
+    excluded: ['Private.exe', 'Second.exe'], migration: 'imported',
+  });
+});
+
+test('migration cannot silently discard an existing exclusion when the combined set is too large', t => {
+  const { legacy, store } = setup(t);
+  store.write(paired);
+  writeFileSync(legacy, JSON.stringify({ privacyRules: Array.from({ length: 64 }, (_, n) => n + '.exe') }));
+  assert.throws(() => store.migration(true), issue('legacy'));
+  assert.deepEqual(store.read().profile, paired);
+});
+
+test('vault-backed device identity round-trips and is bound to the normalized destination', t => {
+  const { primary, folder, store, vault } = setup(t);
+  store.write({ ...paired, endpoint: 'https://DEVICE.example:443/' });
+  assert.deepEqual(new Store(folder, [], vault).read().profile, paired);
+  const raw = readFileSync(primary, 'utf8');
+  assert.doesNotMatch(raw, /synthetic-device-key/);
+  writeFileSync(primary, raw.replace('https://device.example', 'https://changed.example'));
+  const tampered = new Store(folder, [], vault).read();
+  assert.equal(tampered.profile.key, null);
+  assert.equal(tampered.warning, true);
+  assert.equal(tampered.locked, true);
+});
+
+test('read failure or a locked vault cannot overwrite the saved profile', t => {
+  const { folder, store, primary } = setup(t);
+  store.write(paired);
+  const raw = readFileSync(primary, 'utf8');
+  const unavailable = new Store(folder, [], null);
+  assert.equal(unavailable.read().profile.key, null);
+  assert.equal(unavailable.read().warning, true);
+  assert.equal(unavailable.read().locked, true);
+  assert.throws(() => unavailable.write(paired), issue('secret'));
+  const broken = new Store(folder, [], { encrypt: () => Buffer.from('opaque'), decrypt: () => 'wrong' });
+  assert.throws(() => broken.write(paired), issue('secret'));
+  assert.equal(readFileSync(primary, 'utf8'), raw);
+  assert.deepEqual(store.read().profile, paired);
+});
+
+test('explicit forget works without vault access and does not leave credentials in any fallback', t => {
+  const { folder, store, primary, backup } = setup(t);
+  store.write(paired);
+  new Store(folder, [], null).write({ ...paired, key: null });
+  assert.equal(store.read().profile.key, null);
+  assert.equal(store.read().locked, false);
+  assert.equal(JSON.parse(readFileSync(primary, 'utf8')).protectedKey, null);
+  assert.equal(JSON.parse(readFileSync(backup, 'utf8')).protectedKey, null);
+  assert.deepEqual(readdirSync(folder).sort(), ['profile.v1.json', 'profile.v1.json.bak']);
+  writeFileSync(primary, '{broken');
+  assert.equal(store.read().profile.key, null);
+  assert.equal(store.read().warning, true);
+  assert.equal(readFileSync(primary, 'utf8'), '{broken');
+});
+
+test('a stale or injected backup never supplies a credential and is never passed to the vault', t => {
+  const { folder, primary, backup, store } = setup(t);
+  store.write(paired);
+  writeFileSync(backup, readFileSync(primary));
+  writeFileSync(primary, 'null');
+  let vaultCalls = 0;
+  const forbidden = (): never => { vaultCalls += 1; throw new Error(); };
+  const readout = new Store(folder, [], { encrypt: forbidden, decrypt: forbidden }).read();
+  assert.equal(vaultCalls, 0);
+  assert.equal(readout.profile.key, null);
+  assert.equal(readout.profile.prefs.theme, 'dark');
+  assert.equal(readout.warning, true);
+});
+
+test('invalid preferences, transport settings and extra approval fields fail before touching storage', t => {
+  const { store, folder } = setup(t);
+  for (const invalid of [
+    { ...paired, endpoint: 'http://external.example' },
+    { ...paired, prefs: { ...DEFAULTS, interval: 0 } },
+    { ...paired, excluded: ['bad/path.exe'] },
+    { ...paired, excluded: ['Foo.exe', 'foo.exe'] },
+    { ...paired, enableScreenshot: true },
+  ]) {
+    assert.throws(() => store.write(invalid as Profile), issue('storage'));
+  }
+  assert.throws(() => store.write({ ...paired, key: 'bad\nkey' }), issue('secret'));
+  assert.throws(() => readdirSync(folder), { code: 'ENOENT' });
+});
+
+test('write errors surface cleanly and cannot remove a previous working primary', t => {
+  const { primary, backup, store, folder } = setup(t);
+  store.write(paired);
+  const original = readFileSync(primary, 'utf8');
+  mkdirSync(backup);
+  assert.throws(() => store.write(initial()), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), original);
+  assert.equal(readdirSync(folder).some(name => name.endsWith('.tmp')), false);
+  assert.deepEqual(store.read().profile, paired);
+});
+
+test('damaged current and fallback files are left untouched by read', t => {
+  const { folder, primary, backup, store } = setup(t);
+  mkdirSync(folder);
+  writeFileSync(primary, '{"version":99,"secret":"synthetic"}');
+  writeFileSync(backup, 'not JSON');
+  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: true, locked: false });
+  assert.equal(readFileSync(backup, 'utf8'), 'not JSON');
+  assert.match(readFileSync(primary, 'utf8'), /"version":99/);
+});
+
+test('an encrypted profile that cannot be opened is not forgotten by a migration choice', t => {
+  const { store, folder, primary, legacy } = setup(t);
+  writeFileSync(legacy, '{"themeMode":"system"}');
+  store.write(paired);
+  const before = readFileSync(primary, 'utf8');
+  const locked = new Store(folder, [legacy], null);
+  assert.throws(() => locked.migration(true), issue('secret'));
+  assert.throws(() => locked.migration(false), issue('secret'));
+  assert.equal(readFileSync(primary, 'utf8'), before);
+});
+
+test('the previous settings backup retains newly added exclusions without ever retaining authority', t => {
+  const { store, primary } = setup(t);
+  store.write(paired);
+  store.write({ ...paired, prefs: { ...paired.prefs, theme: 'light' }, excluded: ['Private.exe', 'Mail.exe'] });
+  writeFileSync(primary, '{');
+  const readout = store.read();
+  assert.equal(readout.profile.key, null);
+  assert.equal(readout.profile.prefs.theme, 'dark');
+  assert.deepEqual(readout.profile.excluded, ['Private.exe', 'Mail.exe']);
+  assert.equal(readout.warning, true);
+});
+
+test('declining or forgetting cannot leave a malformed backup containing a stale protected key', t => {
+  const { store, primary, backup } = setup(t);
+  store.write(paired);
+  const stale = JSON.parse(readFileSync(primary, 'utf8'));
+  stale.prefs = null;
+  writeFileSync(primary, 'invalid');
+  writeFileSync(backup, JSON.stringify(stale));
+  store.write(initial());
+  assert.equal(JSON.parse(readFileSync(backup, 'utf8')).protectedKey, null);
+  assert.equal(store.read().profile.key, null);
+});
+
+test('a newer schema is never downgraded or replaced by a rollback client', t => {
+  const { store, folder, primary } = setup(t);
+  mkdirSync(folder);
+  const future = '{"version":2,"options":{"unknown":true}}';
+  writeFileSync(primary, future);
+  assert.equal(store.read().warning, true);
+  assert.throws(() => store.write(initial()), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), future);
+});
+
+test('a storage path collision cannot mutate a legacy file even on explicit dismissal', t => {
+  const { folder, primary } = setup(t);
+  mkdirSync(folder);
+  const original = '{"themeMode":"dark"}';
+  writeFileSync(primary, original);
+  const store = new Store(folder, [primary], null);
+  assert.throws(() => store.migration(false), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), original);
+});
+
+test('storage errors and vault exceptions never expose platform text or secret values', t => {
+  const { folder } = setup(t);
+  const fail = (): never => { throw new Error('synthetic-private-content'); };
+  const store = new Store(folder, [], { encrypt: fail, decrypt: fail });
+  assert.throws(() => store.write(paired), (error: unknown) =>
+    issue('secret')(error) && !/synthetic-private-content|synthetic-device-key/.test(String(error)));
+});
+
+test('a vault adapter returning the original plaintext is rejected', t => {
+  const { folder } = setup(t);
+  const store = new Store(folder, [], {
+    encrypt: value => Buffer.from(value),
+    decrypt: bytes => bytes.toString(),
+  });
+  assert.throws(() => store.write(paired), issue('secret'));
+});
+
+test('malformed consent inputs cannot trigger legacy import', t => {
+  const { store, legacy } = setup(t);
+  writeFileSync(legacy, '{"themeMode":"dark"}');
+  assert.throws(() => store.migration('false' as unknown as boolean), issue('legacy'));
+  assert.equal(store.read().legacy, 'available');
+});
+
+test('a malformed primary cannot launder a locked credential through the preferences backup', t => {
+  const { store, primary } = setup(t);
+  store.write(initial());
+  store.write(paired);
+  const data = JSON.parse(readFileSync(primary, 'utf8'));
+  data.excluded = 'invalid';
+  writeFileSync(primary, JSON.stringify(data));
+  assert.equal(store.read().profile.key, null);
+  assert.equal(store.read().locked, true);
+  assert.equal(store.read().warning, true);
+  assert.throws(() => store.migration(false), issue('secret'));
+  store.write(initial());
+  assert.equal(store.read().locked, false);
+});
