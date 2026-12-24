@@ -363,6 +363,10 @@ class Run:
         if job in DURATION:
             visible = job in ['idle', 'active']
             if not visible:
+                # 8334925 performs a second unconditional show at 1.8 seconds.
+                # Finish startup first on every variant, then exercise a single
+                # close. A later remap must still fail the measurement.
+                self.duration('opened', 3, True, 1)
                 self.hide()
             self.duration('settling', 35, visible)
             self.duration(job, DURATION[job], visible)
