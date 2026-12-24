@@ -34,3 +34,9 @@ pwsh -NoProfile -NonInteractive -MTA -File scripts/native/ui-check.ps1 -Binary n
 本机 Linux 环境已用 PowerShell 7.4.19 对脚本做语法解析，并将 C# 辅助代码以警告视为错误的方式编译。未操作本机桌面。Windows 的运行结果须以实际执行以上脚本的工作流为准。该检查覆盖系统无障碍接口中的控件语义与可达性，视觉对比、读屏软件播报及真实高对比度桌面仍需单独验收。
 
 winit 0.30.13 通过窗口线程的 `GetKeyState` 判断 Ctrl。单独投递 Ctrl 按键消息无法可靠改变修饰键状态。脚本不改动系统或其他线程的键盘状态，因此 Windows 上的 Ctrl+, 和 Ctrl+Q 保留为人工复验项。设置和退出通过无障碍操作实际完成。
+
+## 辅助输入与收起
+
+[Windows 首轮通过](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51656414357/job/159674884680)完成上表的主题、收窗、再次启动和退出。此项不输入密钥。
+
+随后补足标准 UI Automation `SetValue` 的处理。只有当前窗体中可编辑的单行输入框接受替换。超长或含控制字符的输入清空并提示，替换不会自动提交。密码框将可访问值置空，输给已切换账号、收起或正在验证的旧节点的数据不生效。新增测试从 AccessKit 生成的真实控件树取出标识并模拟操作，另测 Ctrl+W 后在隐藏期松开 Ctrl，避免重显后裸按 Q 被判作退出。39 个光栅场景逐字节一致。合成事件的结果不替代实际读屏器及输入法体验。

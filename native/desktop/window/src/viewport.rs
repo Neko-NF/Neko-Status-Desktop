@@ -126,12 +126,19 @@ impl Viewport {
             theme: None,
         })
     }
-    pub fn access(&mut self, request: accesskit_winit::Event) {
+    pub fn access(&mut self, request: accesskit_winit::Event, desk: &mut Desk, state: &Snapshot) {
         if request.window_id != self.window.id() {
             return;
         }
         match request.window_event {
             accesskit_winit::WindowEvent::InitialTreeRequested => self.ctx.enable_accesskit(),
+            accesskit_winit::WindowEvent::ActionRequested(action)
+                if action.action == egui::accesskit::Action::SetValue =>
+            {
+                if let Some(id) = desk.replace_accessible_value(action, state) {
+                    egui::text_edit::TextEditState::default().store(&self.ctx, id);
+                }
+            }
             accesskit_winit::WindowEvent::ActionRequested(action) => {
                 self.input.on_accesskit_action_request(action)
             }
@@ -191,5 +198,40 @@ impl Viewport {
         self.ctx.memory_mut(|m| m.stop_text_input());
         // Discard queued text and pointer events that preceded a lock/hide.
         self.input.take_egui_input(&self.window);
+        discard_focus(self.input.egui_input_mut());
+    }
+    pub fn resume_input(&mut self) {
+        let input = self.input.egui_input_mut();
+        input.focused = self.window.has_focus();
+        input.events.push(egui::Event::WindowFocused(input.focused));
+    }
+}
+
+fn discard_focus(input: &mut egui::RawInput) {
+    // RawInput::take retains modifiers. A release after Ctrl+W can be
+    // delivered while hidden, when keyboard input must be ignored.
+    input.modifiers = egui::Modifiers::NONE;
+    input.focused = false;
+    input.events.clear();
+    input.events.push(egui::Event::WindowFocused(false));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn releasing_ctrl_while_hidden_cannot_turn_plain_q_into_quit() {
+        let mut queued = egui::RawInput {
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::Text("discard".into())],
+            ..Default::default()
+        };
+        let _ = queued.take();
+        assert!(queued.modifiers.ctrl);
+        super::discard_focus(&mut queued);
+        assert!(queued.modifiers.is_none() && !queued.focused);
+        assert!(matches!(
+            queued.events.as_slice(),
+            [egui::Event::WindowFocused(false)]
+        ));
     }
 }

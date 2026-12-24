@@ -4,6 +4,7 @@ use super::{
     widgets::{Target, Tone::*, *},
     *,
 };
+use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 use neko_core::privacy::example;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,8 +25,8 @@ impl Field {
     fn overflow(self, raw: &str) -> bool {
         raw.encode_utf16().count() > self.limit()
     }
-    fn id(self) -> Id {
-        Id::new(("input", self as u8))
+    fn id(self, generation: u64) -> Id {
+        Id::new(("input", generation, self as u8))
     }
     fn label(self, login: bool) -> &'static str {
         match self {
@@ -35,6 +36,61 @@ impl Field {
             Self::Secret => "设备密钥",
             Self::Rule => "程序文件名",
         }
+    }
+}
+
+impl Desk {
+    // Handle the native text replacement directly, before egui clones the
+    // input into frame history. SetValue never submits or activates a button.
+    pub fn replace_accessible_value(
+        &mut self,
+        request: ActionRequest,
+        state: &Snapshot,
+    ) -> Option<Id> {
+        let Some(ActionData::Value(value)) = request.data else {
+            return None;
+        };
+        let mut text = Zeroizing::new(value.into_string());
+        if request.action != Action::SetValue
+            || request.target_tree != TreeId::ROOT
+            || self.busy
+            || state.connecting
+            || state.session_monitor_unavailable
+        {
+            return None;
+        }
+        let field = [Field::Origin, Field::User, Field::Secret, Field::Rule]
+            .into_iter()
+            .find(|f| f.id(self.generation).accesskit_id() == request.target_node)?;
+        let id = field.id(self.generation);
+        let enabled = match self.place.page {
+            Pair => self.opened_at == state.context && !state.paired && !state.locked_credential,
+            Trial => {
+                self.trial.can_edit && self.trial.context == state.context && !state.stage.active()
+            }
+            _ => false,
+        };
+        if !enabled {
+            return None;
+        }
+        let entry = match (self.place.page, field) {
+            (Pair, Field::Origin) => &mut self.pairing.address,
+            (Pair, Field::User) if self.pairing.login => &mut *self.pairing.user,
+            (Pair, Field::Secret) => &mut *self.pairing.secret,
+            (Trial, Field::Rule) => &mut self.trial.rule,
+            _ => return None,
+        };
+        entry.zeroize();
+        if text.len() > field.limit() * 4
+            || field.overflow(&text)
+            || text.chars().any(char::is_control)
+        {
+            self.warn("输入过长或含有控制字符。请重新填写完整的单行内容。");
+        } else {
+            std::mem::swap(entry, &mut *text);
+            self.info = None;
+        }
+        Some(id)
     }
 }
 
@@ -62,7 +118,7 @@ impl View<'_> {
             .rect_filled(box_area, 8., if enabled { p.field } else { p.wash });
         let mut edit = child(ui, box_area, name);
         let mut out = egui::TextEdit::singleline(target)
-            .id(field.id())
+            .id(field.id(self.d.generation))
             .interactive(enabled)
             .font(regular(15.))
             .hint_text(hint)
@@ -80,6 +136,18 @@ impl View<'_> {
         out.state.clear_undoer();
         out.state.store(ui.ctx(), out.response.id);
         let r = out.response.response.labelled_by(index);
+        ui.ctx().accesskit_node_builder(r.id, |node| {
+            if enabled {
+                node.add_action(Action::SetValue);
+            } else {
+                node.set_disabled();
+                node.set_read_only();
+            }
+            if field == Field::Secret {
+                // Password providers can accept a new value, never expose it.
+                node.set_value("");
+            }
+        });
         if r.gained_focus() {
             r.scroll_to_me(None);
         }
@@ -119,7 +187,7 @@ impl View<'_> {
             } else {
                 Field::Secret
             };
-            ui.memory_mut(|m| m.request_focus(next.id()));
+            ui.memory_mut(|m| m.request_focus(next.id(self.d.generation)));
         }
         y += 81.;
         if let Some(login) = self.tabs(
@@ -129,17 +197,19 @@ impl View<'_> {
             self.d.pairing.login,
             enabled,
         ) {
+            // Reject delayed replacements addressed to the previous form.
+            self.d.generation = self.d.generation.wrapping_add(1);
             self.d.pairing.login = login;
             self.d.pairing.secret.zeroize();
             self.d.pairing.user.zeroize();
             let next = if login { Field::User } else { Field::Secret };
-            ui.memory_mut(|m| m.request_focus(next.id()));
+            ui.memory_mut(|m| m.request_focus(next.id(self.d.generation)));
         }
         y += 57.;
         let login = self.d.pairing.login;
         if login {
             if self.input(ui, lane(area, y, 65.), Field::User, enabled) {
-                ui.memory_mut(|m| m.request_focus(Field::Secret.id()));
+                ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
             }
             y += 79.;
         }
@@ -204,27 +274,27 @@ impl View<'_> {
         if Field::Origin.overflow(&pa.address) {
             self.d
                 .warn("服务地址过长，请核对完整地址。最多 255 个字符。");
-            ui.memory_mut(|m| m.request_focus(Field::Origin.id()));
+            ui.memory_mut(|m| m.request_focus(Field::Origin.id(self.d.generation)));
             return;
         }
         let Ok(origin) = validate::endpoint(pa.address.trim()) else {
             self.d.warn("请填写 HTTPS 服务地址，不要附带账号或路径。");
-            ui.memory_mut(|m| m.request_focus(Field::Origin.id()));
+            ui.memory_mut(|m| m.request_focus(Field::Origin.id(self.d.generation)));
             return;
         };
         if pa.login && Field::User.overflow(&pa.user) {
             self.d.warn("用户名过长，请核对账号。");
-            ui.memory_mut(|m| m.request_focus(Field::User.id()));
+            ui.memory_mut(|m| m.request_focus(Field::User.id(self.d.generation)));
             return;
         }
         if pa.login && pa.user.trim().is_empty() {
             self.d.warn("请填写用户名。");
-            ui.memory_mut(|m| m.request_focus(Field::User.id()));
+            ui.memory_mut(|m| m.request_focus(Field::User.id(self.d.generation)));
             return;
         }
         if Field::Secret.overflow(&pa.secret) {
             self.d.warn("输入过长，请核对完整密钥或密码。");
-            ui.memory_mut(|m| m.request_focus(Field::Secret.id()));
+            ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
             return;
         }
         if pa.secret.is_empty() || (!pa.login && !validate::valid_key(&pa.secret)) {
@@ -234,7 +304,7 @@ impl View<'_> {
                 "请填写完整密钥，去掉空格。"
             };
             self.d.warn(msg);
-            ui.memory_mut(|m| m.request_focus(Field::Secret.id()));
+            ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
             return;
         }
         let cmd = Command::Pair(PairCommand {
@@ -695,7 +765,7 @@ impl View<'_> {
             );
             if submitted || add {
                 self.append();
-                ui.memory_mut(|m| m.request_focus(Field::Rule.id()));
+                ui.memory_mut(|m| m.request_focus(Field::Rule.id(self.d.generation)));
             }
             y += 81.;
         } else {
@@ -745,7 +815,7 @@ impl View<'_> {
         }
         if let Some(i) = remove {
             self.d.trial.scope.excluded.remove(i);
-            ui.memory_mut(|m| m.request_focus(Field::Rule.id()));
+            ui.memory_mut(|m| m.request_focus(Field::Rule.id(self.d.generation)));
         }
         y
     }

@@ -155,6 +155,9 @@ impl Host {
         self.visible = true;
         view.window.set_visible(true);
         view.window.focus_window();
+        if !was_visible {
+            view.resume_input();
+        }
         if !was_visible && self.paint() {
             service::interactive(true);
         }
@@ -334,7 +337,7 @@ impl ApplicationHandler<Signal> for Host {
                 if let Some(v) = &mut self.view
                     && self.visible
                 {
-                    v.access(*request);
+                    v.access(*request, &mut self.desk, &self.snapshot);
                 }
             }
             Signal::Service(Event::Hide) => self.hide(false),
@@ -371,7 +374,13 @@ impl ApplicationHandler<Signal> for Host {
             {
                 self.open(el)
             }
+            WindowEvent::ThemeChanged(_) | WindowEvent::Focused(false) if !self.visible => {
+                let _ = view.input.on_window_event(&view.window, &event);
+            }
             _ if self.visible => {
+                if matches!(event, WindowEvent::Focused(false)) {
+                    view.input.egui_input_mut().modifiers = egui::Modifiers::NONE;
+                }
                 let response = view.input.on_window_event(&view.window, &event);
                 if response.repaint
                     || matches!(

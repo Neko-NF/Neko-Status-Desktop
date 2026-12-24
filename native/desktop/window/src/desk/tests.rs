@@ -823,3 +823,75 @@ fn missing_session_monitor_erases_credentials_and_explains_how_to_exit() {
     );
     assert!(matches!(v.click("退出 Neko"), Some(Effect::Exit)));
 }
+
+#[test]
+fn assistive_text_replacement_is_write_only_scoped_and_cannot_submit() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.ctx.enable_accesskit();
+    v.desk.enter(Pair, &v.state);
+    v.idle();
+    let field = |v: &Viewport, role| {
+        v.tree
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.supports_action(Action::SetValue))
+            .map(|(id, _)| *id)
+            .expect("missing editable field")
+    };
+    let set = |v: &mut Viewport, target_node: NodeId, text: &str| {
+        let request = ActionRequest {
+            target_node,
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            data: Some(ActionData::Value(text.into())),
+        };
+        v.desk.replace_accessible_value(request, &v.state).is_some()
+    };
+    let origin = field(&v, Role::TextInput);
+    let key = field(&v, Role::PasswordInput);
+    assert!(set(&mut v, origin, "https://fixture.example"));
+    assert!(set(&mut v, key, "synthetic-key-write-only"));
+    v.idle();
+    assert_eq!(v.desk.pairing.address, "https://fixture.example");
+    assert_eq!(v.desk.pairing.secret.as_str(), "synthetic-key-write-only");
+    assert!(!format!("{:?}", v.tree).contains("synthetic-key-write-only"));
+    assert!(v.desk.action.is_none());
+    v.desk.busy = true;
+    assert!(!set(&mut v, key, "not-while-busy"));
+    v.idle();
+    assert!(
+        !v.tree
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::PasswordInput && n.supports_action(Action::SetValue))
+    );
+    v.desk.busy = false;
+    assert!(set(&mut v, origin, "https://wrong.\nexample"));
+    assert!(v.desk.pairing.address.is_empty() && v.desk.info.is_some());
+    assert!(set(&mut v, key, &"x".repeat(2049)));
+    assert!(v.desk.pairing.secret.is_empty());
+    v.click("账号登录");
+    v.idle();
+    assert!(!set(&mut v, key, "previous"));
+    let password = field(&v, Role::PasswordInput);
+    assert_ne!(key, password);
+    assert!(set(&mut v, password, "per-account"));
+    v.desk.hidden();
+    v.desk.enter(Pair, &v.state);
+    v.idle();
+    assert!(!set(&mut v, password, "late"));
+    assert!(v.desk.pairing.secret.is_empty());
+    assert_ne!(key, field(&v, Role::PasswordInput));
+    v.state.session_monitor_unavailable = true;
+    let newest = field(&v, Role::PasswordInput);
+    assert!(!set(&mut v, newest, "blocked"));
+    v.idle();
+    assert!(v.desk.pairing.secret.is_empty());
+}
