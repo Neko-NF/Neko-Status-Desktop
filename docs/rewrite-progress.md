@@ -94,3 +94,4 @@
 - [凭据和旧配置](rewrite/rust-store.md)、[协议](rewrite/rust-protocol.md)、Windows 系统读数、应用互斥、自启及受限 GDI 已接入同一内核。开机、配对和恢复旧偏好都不自动开始分享。上一批出现的占用失败已修复，在有效主文件、损坏主文件两条路径核对备份。`cargo test --locked -p neko-core --all-targets` 在 Linux 58 项，通过隔离 Wine 的 Windows GNU 64 项。两端 clippy（Windows 目标为 MSVC）均以 `-D warnings` 通过。新增[双平台检查](../.github/workflows/desktop-rust.yml)。
 - [本地真实服务](rewrite/server.md)上 Rust 与比较版分别走过两次报告、一次截图和撤回后的无图报告。Rust 网络模块拆分前后均通过八项持久化断言。用户提供的服务端代码未改动。
 - `8b469db` 的[便携包进程测试](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51638670745/job/159615658919)已在 Windows 托管机上成功。此项直接运行打包的 Electron 对照版，不能替代用户 Windows 会话的托盘、系统缩放和长期资源验收。下一步把 Rust 事件循环、定时分享与两个宿主联合验证。
+- 在 Electron 比较版复现相同的备份回退问题。Linux 注入重命名失败，Windows Node 22 + Wine 中用 `CreateFileW` 占用测试文件。两个场景修复前各 35 通过、2 失败，修正后分别 37 通过。独立复跑 106 项、类型检查和整个窗口冒烟流程成功。Rust release 内核构建已通过。

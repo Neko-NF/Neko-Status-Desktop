@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 修复比较版主文件被占用时，备份可能提前丢失排除规则的问题。
+
 - Rust 桌面内核接入 Windows 用户级 DPAPI、系统读数、前台和互斥控制、旧配置迁移与真实 V2 API。失败写入保留备份排除规则，凭据不从备份自动恢复。
 
 - 新增 Rust 版指令校验和截图保护。与窗口共享测试输入，截图只以 16 × 10 的量化色块进入发送层，锁屏、窗口变化或规则异常时丢弃。

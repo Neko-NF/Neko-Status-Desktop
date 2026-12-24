@@ -339,3 +339,49 @@ test('a malformed primary cannot launder a locked credential through the prefere
   store.write(initial());
   assert.equal(store.read().locked, false);
 });
+
+for (const damaged of [false, true]) {
+  test('failed primary replacement preserves recovery exclusions · ' + (damaged ? 'backup source' : 'current source'), t => {
+    const { store, primary, backup, folder } = setup(t);
+    store.write(paired);
+    store.write(paired);
+    if (damaged) {
+      // Even an injected old backup must be sanitized on the recovery path.
+      writeFileSync(backup, readFileSync(primary));
+      writeFileSync(primary, 'invalid');
+    }
+    const before = readFileSync(primary);
+    const attempt = () => assert.throws(() => store.write(initial()), issue('storage'));
+    if (process.platform === 'win32' && process.arch === 'x64') {
+      // Keep read access, deny FILE_SHARE_DELETE only for the temporary
+      // synthetic primary. Both backup renames must still be possible.
+      const kernel = (require('koffi') as typeof import('koffi')).load('kernel32.dll');
+      const open = kernel.func('CreateFileW', 'uintptr_t',
+        ['str16', 'uint32_t', 'uint32_t', 'void *', 'uint32_t', 'uint32_t', 'uintptr_t']);
+      const close = kernel.func('CloseHandle', 'int32_t', ['uintptr_t']);
+      const handle = open(primary, 0x80000000, 1, null, 3, 0x80, 0);
+      assert.notEqual(BigInt.asIntN(64, BigInt(handle)), -1n);
+      try { attempt(); } finally { assert.equal(close(handle), 1); }
+    } else {
+      const fs: typeof import('node:fs') = require('node:fs');
+      const rename = fs.renameSync;
+      const blocked = t.mock.method(fs, 'renameSync', (source: string, target: string) => {
+        if (target === primary) throw new Error('synthetic lock');
+        rename(source, target);
+      });
+      try { attempt(); } finally { blocked.mock.restore(); }
+    }
+    assert.deepEqual(readFileSync(primary), before);
+    assert.deepEqual(store.read().profile.excluded, paired.excluded);
+    assert.equal(store.read().warning, damaged);
+    assert.equal(store.read().profile.key, damaged ? null : paired.key);
+    const recovery = JSON.parse(readFileSync(backup, 'utf8'));
+    assert.deepEqual(recovery.excluded, paired.excluded);
+    assert.equal(recovery.protectedKey, null);
+    assert.deepEqual(readdirSync(folder).sort(), ['profile.v1.json', 'profile.v1.json.bak']);
+
+    store.write(initial());
+    assert.deepEqual(store.read().profile, initial());
+    assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, []);
+  });
+}

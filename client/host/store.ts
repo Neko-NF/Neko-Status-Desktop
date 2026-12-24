@@ -1,5 +1,5 @@
 import {
-  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync,
+  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -139,25 +139,60 @@ function reveal(vault: Vault | null, origin: string, encoded: string): string {
   return payload[2];
 }
 
-function atomicWrite(file: string, value: Stored): void {
-  const body = JSON.stringify(value) + '\n';
-  if (Buffer.byteLength(body) > MAX_PROFILE) throw new Fault('storage');
+interface Staged { commit(): void; discard(): void }
+
+function stage(file: string, value: Stored): Staged {
+  const body = Buffer.from(JSON.stringify(value) + '\n');
+  if (body.length > MAX_PROFILE) throw new Fault('storage');
   const temp = join(dirname(file), '.' + randomUUID() + '.tmp');
-  const fd = openSync(temp, 'wx', 0o600);
+  const fd = openSync(temp, 'wx+', 0o600);
+  let pending = true;
+  function discard() {
+    if (!pending) return;
+    try { unlinkSync(temp); } catch { /* never mask the failed commit */ }
+  }
   try {
     try {
-      writeFileSync(fd, body, 'utf8');
+      writeFileSync(fd, body);
       fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    if (readFileSync(temp, 'utf8') !== body) throw new Fault('storage');
-    // Sibling rename replaces the target on Windows without first unlinking
-    // it. A locked destination fails closed with the old file still in place.
-    renameSync(temp, file);
+      const check = Buffer.alloc(body.length + 1);
+      let used = 0;
+      while (used < check.length) {
+        const count = readSync(fd, check, used, check.length - used, used);
+        if (!count) break;
+        used += count;
+      }
+      if (!body.equals(check.subarray(0, used))) throw new Fault('storage');
+    } finally { closeSync(fd); }
+    return {
+      commit() { renameSync(temp, file); pending = false; },
+      discard,
+    };
   } catch (error) {
-    try { unlinkSync(temp); } catch { /* never mask the failed commit */ }
+    discard();
     throw error;
+  }
+}
+
+function atomicWrite(file: string, next: Stored, previous: Stored | undefined) {
+  const replacement = stage(file, next);
+  let recovery: Staged | undefined, fallback: Staged | undefined;
+  try {
+    if (previous) {
+      // Never copy raw bytes or a credential. If the primary is locked,
+      // restore its previous rules even when we loaded them from the backup.
+      const backup = file + '.bak';
+      const safe = { ...previous, protectedKey: null };
+      if (JSON.stringify(previous.excluded) !== JSON.stringify(next.excluded)) recovery = stage(backup, safe);
+      fallback = stage(backup, { ...safe, excluded: next.excluded });
+      fallback.commit();
+    }
+    try { replacement.commit(); }
+    catch (error) { recovery?.commit(); throw error; }
+  } finally {
+    replacement.discard();
+    fallback?.discard();
+    recovery?.discard();
   }
 }
 
@@ -279,16 +314,10 @@ export class Store {
         if (source.state === 'ok' && record(source.value)
           && typeof source.value.version === 'number' && source.value.version > 1) throw new Fault('storage');
       }
-      const previous = stored(primary) ?? stored(savedBackup);
-      if (previous || savedBackup.state !== 'missing') {
-        // Never copy raw profile bytes. Restore earlier display settings but
-        // keep the latest restrictions, even if the backup was malformed.
-        const fallback: Stored = previous ?? {
-          version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
-        };
-        atomicWrite(backup, { ...fallback, excluded: clean.excluded, protectedKey: null });
-      }
-      atomicWrite(this.file, next);
+      const previous = stored(primary) ?? stored(savedBackup) ?? (savedBackup.state === 'missing' ? undefined : {
+        version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
+      });
+      atomicWrite(this.file, next, previous);
     } catch (error) {
       if (error instanceof Fault && error.issue === 'secret') throw error;
       throw new Fault('storage');
