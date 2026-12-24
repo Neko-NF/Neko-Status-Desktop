@@ -34,7 +34,7 @@ async function run(binary, args, env = {}) {
 async function buildWeb() {
   await mkdir(web, { recursive: true });
   await build({ ...common, entryPoints: ['client/web/app.ts'], outfile: join(web, 'app.js'),
-    platform: 'browser', target: 'chrome120', format: 'iife', minify: true });
+    platform: 'browser', loader: { '.svg': 'text' }, target: 'chrome120', format: 'iife', minify: true });
   await copyFile('client/web/index.html', join(web, 'index.html'));
 }
 async function buildApp() {

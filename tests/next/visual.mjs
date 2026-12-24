@@ -176,12 +176,37 @@ async function verifyFailureAndFocus() {
     await p.waitForFunction(()=>document.getElementById('content').scrollTop>50);
     assert.deepEqual(run.errors,[]);
   } finally { await run.context.close(); }
+  const compactSummary = p => p.evaluate(()=>{
+    const content=document.getElementById('content').getBoundingClientRect();
+    return ['line-base','line-screen','line-title'].every(id=>{
+      const rect=document.getElementById(id).getBoundingClientRect();
+      return rect.top>=content.top-1 && rect.bottom<=content.bottom+1;
+    });
+  });
+  for (const [width,height] of [[344,401],[360,410],[360,420]]) {
+    const paused = await render('protected',{width,height});
+    try {
+      await paused.page.keyboard.press('Control+Period');
+      await paused.page.waitForSelector('#message.success');
+      assert.ok(await compactSummary(paused.page));
+      assert.ok(await paused.page.evaluate(()=>{
+        const pane=document.getElementById('content');
+        const line=document.getElementById('destination');
+        const edge=pane.getBoundingClientRect().bottom;
+        const r=line.getBoundingClientRect();
+        line.scrollIntoView({block:'nearest'});
+        return (r.top>=edge-1 || r.bottom<=edge+1) && line.getBoundingClientRect().bottom<=edge+1 &&
+          line.innerText===window.scene.current().endpoint;
+      }));
+    } finally { await paused.context.close(); }
+  }
   const old = await render('old',{width:344,height:401});
   try {
     const p=old.page;
     await p.evaluate(()=>window.scene.replace({previous:'running'}));
     assert.equal(await p.innerText('#title'),'本版本未分享');
     assert.equal(await p.innerText('#line'),'旧版或活动代理仍在运行');
+    assert.ok(await compactSummary(p));
     await p.getByRole('button',{name:'检查旧版'}).click();
     assert.equal(await p.innerText('.question'),'旧版或活动代理仍在运行');
     assert.deepEqual(old.errors,[]);

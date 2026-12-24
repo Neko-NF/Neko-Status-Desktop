@@ -564,7 +564,7 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   .scene .retry { min-height: 26px; }
   .scope-line { min-height: 24px; }
 }
-@media (max-height: 410px) {
+@media (max-height: 420px) {
   #primary .scope-line { min-height: 23px; }
   #primary .metric-grid { margin: 0; }
   #primary .metrics { padding-block: 4px; }
@@ -594,6 +594,16 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   .scope #destination { order: 1; margin: 4px 0 0; }
   .advised .notice { margin-top: 7px; padding: 2px 8px; }
   .advised .metrics { padding-block: 4px; }
+}
+@media (max-height: 420px) {
+  #message { padding-block: 6px; }
+  #primary.advised .scene { height: 74px; }
+  #primary.advised #destination.unpaired { display: none; }
+  /* A one-line confirmation temporarily borrows space from the scroll area.
+     Start the next line below the fold instead of showing half a URL. */
+  #root:has(#message.success:not([hidden])) #primary .scope:not(.long-host) #destination {
+    margin-block-start: clamp(6px, calc(100vh - 394px), 26px);
+  }
 }
 #output-example.indeterminate .mockdesk > * { display: none; }
 #output-example.indeterminate .mockdesk { background: var(--wash); border: 1px dashed var(--field-edge); }

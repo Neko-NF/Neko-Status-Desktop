@@ -10,9 +10,9 @@ const identity: Identity = { device: 'Fixture', fingerprint: 'synthetic', sessio
 const signal = () => new AbortController().signal;
 const power = { ac: true, battery: 77, away: false };
 const basic = { title: 'off', screen: 'off' } as const;
-async function start(t: TestContext, scenarios: string[] = []) {
+async function start(t: TestContext, scenarios: string[] = [], received?: () => void) {
   const requests: Received[] = [];
-  const s = await startServer({ onRequest: item => requests.push(item), scenarios });
+  const s = await startServer({ onRequest: item => { requests.push(item); received?.(); }, scenarios });
   t.after(() => s.close());
   const pair: PairCommand = { kind: 'pair', user: '', secret: s.key, method: 'key', endpoint: s.origin, remember: false, context: 0 };
   const auth = { key: s.key, endpoint: s.origin };
@@ -81,13 +81,31 @@ test('no gateway, HTML, implicit, redirect or negative response can be labelled 
   assert.equal(s.counts.confirmed, 1);
 });
 
-test('time limits, cancellation and explicit lifecycle retain a single owner', async t => {
-  const { api, auth, requests, s } = await start(t, ['hang']);
+test('a real 120 ms deadline covers even the first connection', async t => {
+  const { auth } = await start(t, ['hang']);
+  await assert.rejects(new Protocol(identity, 120).send(auth, basic, power, signal()), /timeout/);
+});
+
+test('time limits, cancellation and explicit lifecycle retain a single owner', {timeout:10000}, async t => {
+  const received = Promise.withResolvers<void>();
+  const { api, auth, requests, s } = await start(t, ['hang'], received.resolve);
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(api.send(auth, basic, power, controller.signal), /cancelled/);
   assert.equal(requests.length, 0);
-  await assert.rejects(new Protocol(identity, 120).send(auth, basic, power, signal()), /timeout/);
+  // The previous test checks the actual wall clock deadline, which can fire
+  // before the server receives anything on a busy runner. Here we explicitly
+  // model a timeout *after* receipt and verify there is exactly one request.
+  const clock = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', (ms:number) => {
+    assert.equal(ms,120);
+    return clock.signal;
+  }, {times:1});
+  const pending = assert.rejects(new Protocol(identity, 120).send(auth, basic, power, signal()), /timeout/);
+  await received.promise;
+  clock.abort();
+  await pending;
+  assert.equal(timeout.mock.callCount(),1);
   assert.equal(s.counts.reports, 1);
   await api.exit(auth, 'tray');
   const event = requests[1]?.data;

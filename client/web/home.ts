@@ -188,6 +188,7 @@ export function paintHome(s: Snapshot, now: number) {
   const enabled = h.live ? 1 + Number(s.scope.title) + Number(s.scope.screen) : 0;
   text('manage-text',enabled ? `允许 ${enabled} 项` : '全部关闭');
   text('destination', s.paired ? s.endpoint : '尚未连接服务');
+  el('destination').classList.toggle('unpaired',!s.paired);
   const long = s.paired && s.endpoint.length > 36;
   el('scope-summary').classList.toggle('long-host',long);
   show('origin',long);
