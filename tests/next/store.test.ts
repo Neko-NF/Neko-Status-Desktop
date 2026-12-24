@@ -132,6 +132,52 @@ test('a well-formed old profile with an invalid exclusion never falls back to le
   assert.throws(() => store.migration(true), issue('legacy'));
 });
 
+test('ambiguous legacy objects never substitute an older backup or another account', t => {
+  const { folder, legacy, vault } = setup(t);
+  const alternate = legacy + '.second';
+  writeFileSync(alternate, '{"themeMode":"light","privacyRules":[]}');
+  const store = new Store(folder, [legacy, alternate], vault);
+  for (const ambiguous of [
+    '{"privacyRules":["Private.exe"],"privacyRules":[]}',
+    '{"privacyRules":["Private.exe"],"\\u0070rivacyRules" \r\n\t: []}',
+    '{"themeMode":"light","_secure":{"values":{"streamKey":"synthetic","stream\\u004bey":null}}}',
+    '{"privacyRules":[],"nested":[{"🚀":1,"\\uD83D\\uDE80":2}]}',
+    '{"themeMode":"dark","nested":{"__proto__":true,"__proto__":false}}',
+    '{"themeMode":"dark","deep":' + '['.repeat(512) + '0' + ']'.repeat(512) + '}',
+    '{"themeMode":"dark","wide":[' + '0,'.repeat(65_536) + '0]}',
+  ]) {
+    for (const [first, backup] of [[ambiguous, '{"privacyRules":[]}'], ['{', ambiguous]] as const) {
+      writeFileSync(legacy, first);
+      writeFileSync(legacy + '.bak', backup);
+      const view = store.read();
+      assert.equal(view.legacy, 'damaged');
+      assert.equal(view.warning, true);
+      assert.deepEqual(view.priorFeatures, []);
+      assert.throws(() => store.migration(true), issue('legacy'));
+      assert.equal(readFileSync(legacy, 'utf8'), first);
+      assert.equal(readFileSync(legacy + '.bak', 'utf8'), backup);
+    }
+  }
+  assert.throws(() => readdirSync(folder), { code: 'ENOENT' });
+});
+
+test('legacy names are scoped to each object and punctuation inside strings is data', t => {
+  const { legacy, store } = setup(t);
+  const value = {
+    privacyRules: ['Private.exe'], themeMode: 'light',
+    nested: [
+      { privacyRules: [], '"\\}]': '","privacyRules":[]}' },
+      { privacyRules: [], '"\\}]': 'end\\' },
+    ],
+    other: { privacyRules: ['Ignored.exe'] },
+  };
+  writeFileSync(legacy, '\uFEFF' + JSON.stringify(value).replace('"privacyRules"', '"\\u0070rivacyRules"'));
+  assert.equal(store.read().warning, false);
+  assert.deepEqual(store.migration(true), {
+    ...initial(), excluded: ['Private.exe'], prefs: { ...DEFAULTS, theme: 'light' }, migration: 'imported',
+  });
+});
+
 test('migration preserves current exclusions, vault binding and update preference', t => {
   const { legacy, store } = setup(t);
   const goal: Profile = { ...paired, prefs: { ...paired.prefs, channel: 'beta', reduced: true } };
@@ -209,6 +255,56 @@ test('a stale or injected backup never supplies a credential and is never passed
   assert.equal(readout.profile.key, null);
   assert.equal(readout.profile.prefs.theme, 'dark');
   assert.equal(readout.warning, true);
+});
+
+test('duplicate primary members never authorize a credential or permit overwriting either copy', t => {
+  const { folder, primary, backup, store } = setup(t);
+  store.write(paired);
+  const raw = readFileSync(primary, 'utf8');
+  writeFileSync(backup, raw);
+  let vaultCalls = 0;
+  const forbidden = (): never => { vaultCalls++; throw new Error(); };
+  for (const ambiguous of [
+    raw.replace('{', '{"version":2,'),
+    raw.replace('{', '{"\\u0065ndpoint":"https://other.example",'),
+    raw.replace('{', '{"excluded":[],'),
+    raw.replace('{', '{"protectedKey":null,'),
+    raw.replace(/}\s*$/, ',"protected\\u004bey":null}'),
+    raw.replace('"prefs":{', '"prefs":{"th\\u0065me":"light",'),
+  ]) {
+    assert.notEqual(ambiguous, raw);
+    writeFileSync(primary, ambiguous);
+    const reader = new Store(folder, [], { encrypt: forbidden, decrypt: forbidden });
+    const view = reader.read();
+    assert.equal(view.storageBlocked, true);
+    assert.equal(view.warning, true);
+    assert.deepEqual(view.profile, { ...paired, key: null });
+    assert.throws(() => reader.checkPairing(view.profile), issue('storage'));
+    assert.throws(() => reader.write(initial()), issue('storage'));
+    assert.throws(() => reader.migration(false), issue('storage'));
+    assert.equal(readFileSync(primary, 'utf8'), ambiguous);
+    assert.equal(readFileSync(backup, 'utf8'), raw);
+    assert.equal(vaultCalls, 0);
+  }
+});
+
+test('an ambiguous backup blocks writes and pairing even if it changed after a clean read', t => {
+  const { primary, backup, store } = setup(t);
+  store.write(initial());
+  const expected = store.read().profile;
+  store.checkPairing(expected);
+  const before = readFileSync(primary, 'utf8');
+  const ambiguous = before.replace('{', '{"excluded":["Private.exe"],');
+  writeFileSync(backup, ambiguous);
+  assert.throws(() => store.checkPairing(expected), issue('storage'));
+  assert.throws(() => store.write(paired), issue('storage'));
+  assert.equal(readFileSync(primary, 'utf8'), before);
+  assert.equal(readFileSync(backup, 'utf8'), ambiguous);
+  writeFileSync(primary, '{"version":');
+  const view = store.read();
+  assert.equal(view.storageBlocked, true);
+  assert.equal(view.warning, true);
+  assert.deepEqual(view.profile, initial());
 });
 
 test('invalid preferences, transport settings and extra approval fields fail before touching storage', t => {

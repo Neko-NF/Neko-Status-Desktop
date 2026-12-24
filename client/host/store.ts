@@ -34,15 +34,17 @@ type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures' | 'warning'> & {
   prefs?: Partial<Preferences>;
   excluded?: string[];
 };
-type FileData = { state: 'missing' | 'damaged' | 'unreadable' } | { state: 'ok'; value: unknown };
+type FileData = { state: 'missing' | 'damaged' | 'ambiguous' | 'unreadable' } | { state: 'ok'; value: unknown };
 
 function blocked(source: FileData) {
-  return source.state === 'unreadable' || (source.state === 'ok' && record(source.value)
-    && Object.hasOwn(source.value, 'version') && source.value.version !== 1);
+  return source.state === 'unreadable' || source.state === 'ambiguous'
+    || (source.state === 'ok' && record(source.value) && Object.hasOwn(source.value, 'version') && source.value.version !== 1);
 }
 
 const MAX_PROFILE = 128 * 1024;
 const MAX_LEGACY = 4 * 1024 * 1024;
+const MAX_DEPTH = 128;
+const MAX_ENTRIES = 65_536;
 const DEFAULT_PROFILE = (): Profile => ({
   prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, excluded: [], migration: null, key: null,
 });
@@ -54,6 +56,41 @@ const oldFields = [
   'enableExperimentalUiLabEntry', 'enableExperimentalCurveLoaders', 'uiAppearanceProfile',
   'enableAutoStart', 'enableAutoServiceStart', 'deviceKey', '_secure',
 ];
+
+// JSON.parse drops earlier members before a reviver can inspect them. Scan
+// delimiters first, with a separate name set per object. Only JSON.parse
+// decodes escapes and validates the document. No recursion or value copies.
+function unambiguous(text: string): boolean {
+  const scopes: (Set<string> | null)[] = [];
+  let entries = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '{' || char === '[' || char === ',') {
+      // One opening delimiter plus each comma bounds every container's size.
+      if (++entries > MAX_ENTRIES) return false;
+      if (char === ',') continue;
+      if (scopes.length >= MAX_DEPTH) return false;
+      scopes.push(char === '{' ? new Set() : null);
+    } else if (char === '}' || char === ']') {
+      scopes.pop();
+    } else if (char === '"') {
+      const start = i;
+      while (++i < text.length) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '"') break;
+      }
+      const names = scopes.at(-1);
+      if (!names) continue;
+      let next = i + 1;
+      while (text[next] === ' ' || text[next] === '\t' || text[next] === '\r' || text[next] === '\n') next++;
+      if (text[next] !== ':') continue;
+      const name: string = JSON.parse(text.slice(start, i + 1));
+      if (names.has(name)) return false;
+      names.add(name);
+    }
+  }
+  return true;
+}
 
 // Reads never restore, rewrite or quarantine a file. In particular, opening the
 // new client does not mutate a legacy profile needed by a rollback installation.
@@ -74,8 +111,10 @@ function readFile(file: string, limit: number): FileData {
       }
       if (used !== stat.size) return { state: 'unreadable' };
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, used));
-      try { return { state: 'ok', value: JSON.parse(text) }; }
-      catch { return {state:'damaged'}; }
+      try {
+        if (!unambiguous(text)) return { state: 'ambiguous' };
+        return { state: 'ok', value: JSON.parse(text) };
+      } catch { return { state: 'damaged' }; }
     } finally {
       bytes.fill(0);
       closeSync(fd);
@@ -246,6 +285,9 @@ function legacySource(files: string[]): LegacySource {
     for (const file of [primary, primary + '.bak']) {
       const data = readFile(file, MAX_LEGACY);
       if (data.state === 'missing') continue;
+      // A duplicate may mask a newer exclusion. Neither an older backup
+      // nor another account can establish which rules apply.
+      if (data.state === 'ambiguous') return { legacy: 'damaged', priorFeatures: [], warning: true };
       const value = data.state === 'ok' ? data.value : null;
       if (!record(value) || !oldFields.some(key => Object.hasOwn(value, key))) {
         warning = true;
