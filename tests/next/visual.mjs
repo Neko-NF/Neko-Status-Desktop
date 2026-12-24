@@ -206,6 +206,22 @@ async function verifyFailureAndFocus() {
       }));
     } finally { await paused.context.close(); }
   }
+  const monitor = await render('first',{width:344,height:401});
+  try {
+    const p=monitor.page;
+    await p.click('#primary-action');
+    await p.fill('#secret','temporary-fixture');
+    await p.evaluate(()=>window.scene.replace({sessionMonitorUnavailable:true}));
+    await p.waitForSelector('#scene[data-stage="local"]');
+    assert.equal(await p.locator('#secret').count(),0);
+    assert.equal(await p.innerText('#title'),'无法检测锁屏');
+    await p.keyboard.press('Control+Enter');
+    await p.waitForSelector('#exit');
+    assert.equal(await p.locator('#interval,#pair').count(),0);
+    await p.click('#exit');
+    assert.ok(await p.evaluate(()=>window.scene.commands.includes('exit') && !window.scene.commands.includes('pair')));
+    assert.deepEqual(monitor.errors,[]);
+  } finally { await monitor.context.close(); }
   const pairing = await render('first',{width:344,height:401});
   try {
     const p=pairing.page;

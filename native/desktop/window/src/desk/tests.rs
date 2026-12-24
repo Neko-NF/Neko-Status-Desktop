@@ -287,6 +287,17 @@ fn visual_states_use_the_real_rasterizer() {
     v.state.receipts.clear();
     v.state.last_ack = None;
     v.capture("first");
+    let point_history = std::mem::take(&mut v.state.samples);
+    v.capture("startup-empty");
+    v.state.session_monitor_unavailable = true;
+    v.size = [344, 401];
+    v.capture("monitor");
+    v.desk.enter(Preferences, &v.state);
+    v.capture("monitor-recovery");
+    v.desk.reset();
+    v.state.session_monitor_unavailable = false;
+    v.state.samples = point_history;
+    v.size = [520, 716];
     v.desk.enter(Pair, &v.state);
     v.capture("pair");
     v.desk.pairing.login = true;
@@ -786,4 +797,29 @@ fn failed_removal_preserves_disk_warning_and_a_safe_retry_path() {
     v.idle();
     assert_eq!(v.desk.place.page, Forget);
     assert!(v.at("移除本机配对").1);
+}
+
+#[test]
+fn missing_session_monitor_erases_credentials_and_explains_how_to_exit() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.scope = Scope::default();
+    v.desk.enter(Pair, &v.state);
+    v.desk.pairing.secret = Zeroizing::new("fixture".into());
+    v.state.session_monitor_unavailable = true;
+    v.idle();
+    assert!(v.desk.pairing.secret.is_empty());
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.at("查看原因").1);
+    v.key(Key::Enter, Modifiers::CTRL);
+    v.idle();
+    assert_eq!(v.desk.place.page, Preferences);
+    assert!(
+        !v.desk
+            .hits
+            .iter()
+            .any(|(name, _, _)| name == "连接服务" || name == "深色")
+    );
+    assert!(matches!(v.click("退出 Neko"), Some(Effect::Exit)));
 }

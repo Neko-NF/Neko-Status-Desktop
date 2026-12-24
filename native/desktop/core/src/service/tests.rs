@@ -169,6 +169,168 @@ fn start(client: &Client) -> Command {
 }
 
 #[tokio::test]
+async fn session_monitor_failure_is_visible_and_latched_until_restart() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for runtime in [Runtime::Tauri, Runtime::Native] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let service = Service::start_at(
+            runtime,
+            Paths {
+                folder: dir.path().to_owned(),
+                legacy: vec![],
+            },
+            move |event| {
+                let _ = tx.send(event);
+            },
+        )
+        .unwrap();
+        let c = &service.client;
+        let normal = serde_json::to_value(&*c.latest()).unwrap();
+        assert!(normal.get("sessionMonitorUnavailable").is_none());
+        let old: Snapshot = serde_json::from_value(normal).unwrap();
+        assert!(!old.session_monitor_unavailable);
+
+        c.no_session_monitor();
+        let blocked = refused(c, pair(c, &listener), Issue::SessionMonitor).await;
+        assert!(blocked.state.session_monitor_unavailable);
+        assert!(!blocked.state.connecting && !blocked.state.paired);
+        let wire = serde_json::to_value(blocked).unwrap();
+        assert_eq!(wire["issue"], "sessionMonitor");
+        assert_eq!(wire["state"]["sessionMonitorUnavailable"], true);
+        // In particular, a startup registration failure must not emit Hide.
+        let event = timeout(BUDGET, events.recv()).await.unwrap().unwrap();
+        assert!(matches!(event, Event::Changed(s) if s.session_monitor_unavailable));
+        c.suspend(true);
+        c.suspend(false);
+        c.lock(false);
+        let state = run(c, Command::Read {}).await.state;
+        assert!(state.session_monitor_unavailable && !state.stage.active());
+        let context = state.context;
+        for command in [
+            pair(c, &listener),
+            Command::AcceptPair { context },
+            start(c),
+            Command::Retry {},
+            Command::Startup { enabled: true },
+            Command::CheckUpdate {},
+            Command::Download {},
+            Command::Install {},
+            Command::Rollback {},
+            Command::Settings {
+                prefs: state.prefs,
+                context,
+            },
+            Command::Rules {
+                excluded: vec![],
+                context,
+            },
+        ] {
+            let denied = refused(c, command, Issue::SessionMonitor).await;
+            assert!(denied.state.session_monitor_unavailable);
+            assert_eq!(denied.state.context, context);
+        }
+        let preview = run(
+            c,
+            Command::Preview {
+                scope: Scope::default(),
+                example: Example::Regular,
+            },
+        )
+        .await;
+        assert!(preview.preview.is_some());
+        for command in [Command::Recheck {}, Command::Cancel {}, Command::Pause {}] {
+            assert!(run(c, command).await.state.session_monitor_unavailable);
+        }
+        assert!(!dir.path().join("profile.v1.json").exists());
+        service.close(Some(ExitSource::WindowClose));
+        silent(&listener).await;
+    }
+}
+
+#[tokio::test]
+async fn session_monitor_failure_discards_a_verified_key_without_writing_it() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = service(dir.path(), |_| {});
+    let c = &service.client;
+    let context = verified(c, &listener).await;
+    c.no_session_monitor();
+    let state = run(c, Command::Read {}).await.state;
+    assert!(state.session_monitor_unavailable && !state.connecting && !state.paired);
+    assert_eq!(state.context, context + 1);
+    refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+    assert!(!dir.path().join("profile.v1.json").exists());
+    service.close(Some(ExitSource::Tray));
+    silent(&listener).await;
+}
+
+#[tokio::test]
+async fn session_monitor_failure_coalesced_with_quit_never_sends_a_lifecycle() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let handle = Arc::new(OnceLock::<Client>::new());
+    let owner = handle.clone();
+    let service = service(dir.path(), move |event| {
+        if matches!(event, Event::Changed(ref s) if s.stage == Stage::Queued) {
+            // Same actor turn, before the first preflight can run.
+            let c = owner.get().unwrap();
+            c.no_session_monitor();
+            c.quit(Some(ExitSource::Tray));
+        }
+    });
+    let c = service.client.clone();
+    assert!(handle.set(c.clone()).is_ok());
+    accepted(&c, &listener).await;
+    run(&c, start(&c)).await;
+    service.close(None);
+    assert!(c.latest().session_monitor_unavailable && !c.latest().stage.active());
+    silent(&listener).await;
+}
+
+#[tokio::test]
+async fn session_monitor_failure_stops_a_pending_report_and_keeps_revocation_available() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = service(dir.path(), |_| {});
+    let c = &service.client;
+    accepted(c, &listener).await;
+    run(c, start(c)).await;
+    check(&listener).await;
+    let (pending, _) = receive(&listener, "POST /api/v2/status/report ").await;
+    c.no_session_monitor();
+    c.lock(false);
+    let paused = status(c, Stage::Paused).await;
+    assert!(paused.session_monitor_unavailable && paused.paired);
+    assert!(paused.until.is_none() && paused.next_at.is_none());
+    assert_eq!(paused.receipts[0].outcome, Outcome::Unknown);
+    drop(pending);
+    refused(c, start(c), Issue::SessionMonitor).await;
+    let withdrawn = run(
+        c,
+        Command::Withdraw {
+            item: Item::All,
+            context: paused.context,
+        },
+    )
+    .await;
+    let forgotten = run(
+        c,
+        Command::Forget {
+            context: withdrawn.state.context,
+        },
+    )
+    .await;
+    assert!(forgotten.state.session_monitor_unavailable && !forgotten.state.paired);
+    service.close(Some(ExitSource::Tray));
+    silent(&listener).await;
+}
+
+#[tokio::test]
 async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() {
     let _guard = HOST.lock().await;
     let dir = tempdir().unwrap();

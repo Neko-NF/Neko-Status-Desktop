@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- Windows 锁屏监听注册失败后，Rust 候选会停发，清除待确认凭据，显示故障原因与退出入口。唤醒和解锁都不会自行解除保护。
+
 - 修复超长粘贴可能把配对请求发送到截短地址的问题。移除配对遇到磁盘故障时保留风险提示和重试入口，登录前说明交换设备密钥要使用的字段。
 
 - 两种 Rust 宿主增加 Windows x64 免安装包和当前用户安装包。升级中断后可以恢复程序、开始菜单和卸载登记，卸载保留旧版和当前配置。

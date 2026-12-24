@@ -212,6 +212,23 @@ impl Actor<'_> {
         }
     }
 
+    pub(super) fn observe_monitor(&mut self, control: Control) {
+        if !control.session_monitor_unavailable || self.session.state.session_monitor_unavailable {
+            return;
+        }
+        // Registration runs before opening the first form. Also fence any
+        // work already in flight if failure arrives during an operation.
+        self.session.state.session_monitor_unavailable = true;
+        self.cancel_pair();
+        if self.session.state.stage.active() {
+            self.report = None;
+            self.session.halt(Stage::Paused);
+        }
+        if self.updating.is_some() {
+            self.clear_update();
+        }
+    }
+
     fn tick(&mut self, now: Moment, allow_network: bool) {
         let mut changed = self.expire(now);
         if !self.power.asleep && self.sample_at <= now.mono {
@@ -279,6 +296,7 @@ impl Actor<'_> {
                     }
                     // The watch channel may coalesce lock/unlock. Even in
                     // that case an in-flight capture must not survive.
+                    self.observe_monitor(control);
                     self.stop_report(now);
                     if self.power.interrupts != control.interrupts {
                         self.invalidate_pair();
@@ -299,8 +317,8 @@ impl Actor<'_> {
                 Wake::Request(input) => {
                     // Copy before publishing. An observer may submit a control
                     // signal synchronously from its notification callback.
-                    let admission = signals.borrow().admission();
-                    if self.request(input, admission) {
+                    let current = *signals.borrow();
+                    if self.request(input, current) {
                         break Some(ExitSource::WindowClose);
                     }
                 }
@@ -320,6 +338,10 @@ impl Actor<'_> {
             }
         };
         inbox.close();
+        // A failed registration and quit can coalesce. Keep the old context
+        // until accepted reductions have drained, and never send a lifecycle.
+        self.session.state.session_monitor_unavailable =
+            signals.borrow().session_monitor_unavailable;
         self.shutdown(source, &mut inbox).await;
     }
 
@@ -329,7 +351,10 @@ impl Actor<'_> {
         self.cancel_pair();
         self.clear_update();
         let revoked = self.drain_privacy(inbox, context).await;
-        let allowed = !self.expire(self.now()) && self.session.state.stage.active() && !revoked;
+        let allowed = !self.session.state.session_monitor_unavailable
+            && !self.expire(self.now())
+            && self.session.state.stage.active()
+            && !revoked;
         if self.session.state.stage.active() {
             self.session.halt(Stage::Paused);
         }
@@ -400,7 +425,7 @@ mod tests {
 
     fn dispatch(owner: &mut Actor<'_>, command: Command, admission: Option<u64>) -> Reply {
         let (answer, mut response) = oneshot::channel();
-        let current = owner.power.admission();
+        let current = owner.power;
         assert!(!owner.request(
             Request {
                 command,
@@ -410,6 +435,28 @@ mod tests {
             current
         ));
         response.try_recv().unwrap()
+    }
+
+    #[test]
+    fn session_monitor_failure_precedes_the_first_read_even_if_the_inbox_woke_first() {
+        let (_home, mut owner) = idle();
+        let unavailable = Control {
+            session_monitor_unavailable: true,
+            ..Control::default()
+        };
+        for command in [Command::Read {}, Command::Retry {}] {
+            let reading = matches!(command, Command::Read {});
+            let (answer, mut response) = oneshot::channel();
+            let input = Request {
+                command,
+                answer,
+                admission: Some(0),
+            };
+            assert!(!owner.request(input, unavailable));
+            let reply = response.try_recv().unwrap();
+            assert!(reply.state.session_monitor_unavailable);
+            assert_eq!(reply.issue, (!reading).then_some(Issue::SessionMonitor));
+        }
     }
 
     #[test]

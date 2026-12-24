@@ -74,7 +74,7 @@ impl View<'_> {
     fn footer(&mut self, ui: &mut Ui, row: Rect, page: Route) {
         let s = self.s;
         let active = s.stage.active();
-        let idle = !active && !s.locked_credential;
+        let idle = !active && !s.locked_credential && !s.session_monitor_unavailable;
         let migrating = idle && matches!(s.legacy, Legacy::Available | Legacy::Damaged);
         let pair_busy = s.connecting || self.d.busy;
         let link = self.d.stack.last().is_some_and(|v| v.page == Consent);
@@ -277,6 +277,43 @@ impl View<'_> {
             );
             y + 27.
         };
+        if s.session_monitor_unavailable {
+            y = heading(ui, y, "无法检测锁屏");
+            y += paragraph(
+                ui,
+                lane(area, y, 55.),
+                reason(Issue::SessionMonitor),
+                regular(14.),
+                p.alert,
+            ) + 12.;
+            y += paragraph(
+                ui,
+                lane(area, y, 55.),
+                "设置暂时只读，仍可移除配对。收起窗口不会重新检测。",
+                regular(14.),
+                p.soft,
+            ) + 16.;
+            if self.button(
+                ui,
+                lane(area, y, 42.),
+                Target::new("退出 Neko", "exit", Main),
+            ) {
+                self.d.action = Some(Effect::Exit);
+            }
+            y += 55.;
+            if s.paired || s.locked_credential {
+                self.link(
+                    ui,
+                    lane(area, y, 57.),
+                    "管理配对",
+                    &s.endpoint,
+                    "link",
+                    Forget,
+                );
+                y += 57.;
+            }
+            return y;
+        }
         if s.storage_warning {
             y = heading(ui, y, "本机设置未能读取或保存");
             y += paragraph(

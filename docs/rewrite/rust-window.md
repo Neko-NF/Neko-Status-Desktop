@@ -54,3 +54,13 @@ NEKO_NATIVE_EVIDENCE="$PWD/target/screens" cargo test --locked -p neko-native --
 - [构建脚本](../../native/desktop/window/build.rs)将同一组 SVG、图标和主题色编成日夜场景。内置正文和粗体由 Noto Sans CJK SC 按 OFL 子集化并改名，见[许可证](../../native/desktop/window/assets/FONT-LICENSE.txt)。更新中文静态文案后运行 `python scripts/native/subset.py`，需要脚本注明的字体和 fontTools。动态名称按需尝试系统字体。
 - [Windows](../../native/desktop/window/src/windows.rs)使用系统托盘和会话观察窗。Linux 仅支持 X11，桌面提供 StatusNotifierItem 时才有托盘，可再次运行同一程序唤回。具体采集、凭据与系统绑定能力依[平台实现](rust-platform.md)而异。Linux 和 Wine 不能代替 Windows 交互验收。
 - [WebView 候选](tauri.md)与 [Electron 窗台](visual-review.md)仍用于交叉检查。正式迁移前保留原构建、历史凭据、旧实验功能的退路。运行时与生产服务的切换条件见[能力表](capability-audit.md)。部署端未结问题检查未完成。
+
+## 锁屏保护不可用
+
+|尚无读数|监听注册失败|可操作的恢复说明|
+|---|---|---|
+|![冷启动等待数据](evidence/native/startup-empty.png)|![344 点停发状态](evidence/native/monitor.png)|![恢复说明](evidence/native/monitor-recovery.png)|
+
+真实首次运行可能尚无任何读数，因此单列空数据帧。上面的「一次分享」采用已有本地趋势、尚未配对的状态。
+
+Windows 如果无法注册会话通知，不能确认每一次锁屏。这时自动启动也要显示窗口，避免无提示地停发。分享、设备配对和更改偏好保持不可用，可以撤回、移除配对、查看[原因](evidence/window/restore-monitor-light.png)并退出重开。单次系统解锁不会让监听器恢复。[WebView 使用同一状态](evidence/window/session-monitor-light.png)。检查在注入注册失败后是否丢弃表单、停止上报与密钥交换，另验证正常锁屏不会变成永久故障。故障系测试注入，未强行干预 Windows 会话服务。

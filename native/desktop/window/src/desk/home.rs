@@ -99,6 +99,8 @@ impl View<'_> {
         }
         let next = if live {
             Target::new("暂停分享", "pause", Main)
+        } else if s.session_monitor_unavailable {
+            Target::new("查看原因", "shield", Main)
         } else if s.locked_credential || s.stage == Stage::Denied {
             Target::new("处理配对", "link", Main)
         } else if s.previous != Previous::Clear {

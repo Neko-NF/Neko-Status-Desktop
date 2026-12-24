@@ -11,6 +11,7 @@ pub struct Presentation {
     stage: Stage,
     screen: bool,
     previous: Previous,
+    session_monitor_unavailable: bool,
     stops_before_retry: bool,
 }
 
@@ -20,6 +21,9 @@ impl Presentation {
     }
 
     pub fn label(self) -> String {
+        if self.session_monitor_unavailable {
+            return "无法监听锁屏，本版本已停发 · 请退出重开".into();
+        }
         let status = match self.stage {
             Stage::Waiting if self.stops_before_retry => "连接中断，到时停止",
             Stage::Limited if self.stops_before_retry => "服务限流，到时停止",
@@ -56,6 +60,7 @@ impl From<&Snapshot> for Presentation {
             stage: state.stage,
             screen: state.scope.screen,
             previous: state.previous,
+            session_monitor_unavailable: state.session_monitor_unavailable,
             stops_before_retry: Presentation::stops_before_retry(state.until, state.next_at),
         }
     }
@@ -71,6 +76,7 @@ mod tests {
                 stage,
                 screen,
                 previous: Previous::Clear,
+                session_monitor_unavailable: false,
                 stops_before_retry: false,
             }
             .label()
@@ -90,8 +96,18 @@ mod tests {
             stage: Stage::Local,
             screen: false,
             previous: Previous::Clear,
+            session_monitor_unavailable: false,
             stops_before_retry: false,
         };
+        let unavailable = Presentation {
+            session_monitor_unavailable: true,
+            ..base
+        };
+        assert!(unavailable != base && !unavailable.active());
+        assert_eq!(
+            unavailable.label(),
+            "无法监听锁屏，本版本已停发 · 请退出重开"
+        );
         for stage in [Stage::Local, Stage::Ready] {
             for previous in [Previous::Unknown, Previous::Configured, Previous::Running] {
                 let occupied = Presentation {

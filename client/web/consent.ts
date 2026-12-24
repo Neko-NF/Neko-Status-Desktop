@@ -122,7 +122,9 @@ function picture() {
   </div>`;
 }
 
-export function simulator(d: Draft, editable: boolean, fromScope: boolean) {
+export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot) {
+  const unavailable = state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
+    : state.lockedCredential ? '请先处理受锁凭据。' : '请先暂停分享，再调整排除名单。';
   return `<p class="lead">只使用合成画面。不会查看电脑内容或发送数据。</p>
     <div class="test-options">
       ${callout('test-title','模拟允许标题','','check',d.scope.title)}
@@ -142,7 +144,7 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean) {
     <p class="fine">只检查当前前台程序。命中后跳过标题和整张保护图，设备状态仍可发送。不能遮挡后台或并排窗口。</p>
     ${editable ? `<form id="rule-form" class="rule-edit" novalidate>
       <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
-      ${button('append-rule','添加','secondary','plus',16)}</form>` : '<p class="fine">请先暂停分享，再调整排除名单。</p>'}
+      ${button('append-rule','添加','secondary','plus',16)}</form>` : `<p class="fine">${unavailable}</p>`}
     <ul id="rules" class="rules"></ul>
     <p class="fine">${fromScope ? '只有排除名单会带回确认页，试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;
 }

@@ -702,7 +702,9 @@ impl View<'_> {
             y += paragraph(
                 ui,
                 lane(area, y, 40.),
-                if self.s.locked_credential {
+                if self.s.session_monitor_unavailable {
+                    "锁屏检测不可用，排除名单暂时只读。"
+                } else if self.s.locked_credential {
                     "请先处理受锁凭据。"
                 } else {
                     "请先暂停，再重新打开试算调整名单。"

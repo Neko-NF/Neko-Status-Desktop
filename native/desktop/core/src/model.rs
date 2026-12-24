@@ -29,7 +29,7 @@ vocabulary! {
     PriorFeature { Activity, Screen, Stream, Diagnostics, Lab, Automatic }
     Issue {
         Offline, Timeout, Unconfirmed, Denied, Limited, Invalid, Storage, Secret,
-        Legacy, Unavailable, Busy, Stale, Integrity, Cancelled, Internal,
+        Legacy, Unavailable, Busy, Stale, Integrity, Cancelled, SessionMonitor, Internal,
     }
     Frame { Off, Mosaic, Excluded, Unavailable, Retry, Locked }
     Title { Off, Shared, Excluded, Unavailable, Retry, Locked }
@@ -151,6 +151,9 @@ pub struct Snapshot {
     pub version: String,
     pub runtime: Runtime,
     pub windows: bool,
+    // Absent on existing snapshots and hosts without a registration failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_monitor_unavailable: bool,
     pub device: String,
     pub prefs: Preferences,
     pub startup: bool,

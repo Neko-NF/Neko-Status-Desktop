@@ -225,7 +225,9 @@ impl Desk {
     }
     fn begin(&mut self, s: &Snapshot) {
         if !s.stage.active() {
-            let route = if s.locked_credential || s.stage == Stage::Denied {
+            let route = if s.session_monitor_unavailable {
+                Preferences
+            } else if s.locked_credential || s.stage == Stage::Denied {
                 Forget
             } else if s.previous != Previous::Clear {
                 Handoff
@@ -277,7 +279,9 @@ impl Desk {
                 self.trial = TrialData {
                     scope,
                     context: s.context,
-                    can_edit: !s.stage.active() && !s.locked_credential,
+                    can_edit: !s.stage.active()
+                        && !s.locked_credential
+                        && !s.session_monitor_unavailable,
                     ..TrialData::default()
                 };
             }
@@ -456,6 +460,15 @@ impl Desk {
         style.spacing.item_spacing = vec2(0., 0.);
         style.spacing.scroll.floating = true;
         style.spacing.scroll.bar_width = 5.;
+        if s.session_monitor_unavailable
+            && (matches!(
+                self.place.page,
+                Pair | Consent | Updates | Install | Rollback
+            ) || (self.place.page == Trial && self.trial.can_edit))
+        {
+            self.reset();
+            self.fail(Issue::SessionMonitor);
+        }
         // An old confirmation must never retarget the currently paired
         // service or pretend it can still remove the previous pairing.
         if self.place.page == Forget && !self.busy && self.opened_at != s.context {

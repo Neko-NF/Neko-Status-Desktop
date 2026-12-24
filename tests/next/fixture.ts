@@ -41,6 +41,10 @@ const state: Snapshot = {
 
 function scenario(kind: string) {
   switch (kind) {
+    case 'monitor':
+      scenario('ready');
+      state.sessionMonitorUnavailable=true;
+      break;
     case 'first': case 'legacy': case 'empty': case 'old': case 'locked':
       Object.assign(state,{paired:false,saved:false,stage:'local',scope:emptyScope(),receipts:[],lastAck:null,nextAt:null});
       if (kind === 'legacy') Object.assign(state,{legacy:'available',priorFeatures:['diagnostics','activity','stream','screen']});

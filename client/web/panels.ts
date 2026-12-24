@@ -23,6 +23,13 @@ const channels = { stable:'稳定版', beta:'测试版', nightly:'每日构建' 
 const engines = { electron: 'Electron', tauri: 'Rust · Tauri', native: 'Rust' };
 
 export function preferences(s: Snapshot) {
+  if (s.sessionMonitorUnavailable) return `<section>
+    <h2 class="section-name">无法检测锁屏</h2>
+    <p>无法确认 Windows 锁屏状态，已阻止配对和分享。请退出 Neko 后重新打开。</p>
+    <p class="fine">设置暂时只读，仍可移除配对。收起窗口不会重新检测。</p>
+    <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
+    ${s.paired || s.lockedCredential ? row('forget','link','管理配对',escape(s.endpoint)) : ''}
+  </section>`;
   const migration = s.legacy === 'available' || s.legacy === 'damaged';
   return `<section>
     ${s.storageWarning ? '<h2 class="section-name">本机设置未能读取或保存</h2><p>请检查磁盘空间和配置目录的读写权限。保留原文件，修复后重试。</p>' : ''}
@@ -51,6 +58,7 @@ export function preferences(s: Snapshot) {
   </section>`;
 }
 export function paintPreferences(s: Snapshot) {
+  if (s.sessionMonitorUnavailable) return;
   for (const theme of THEMES) el('theme-' + theme).setAttribute('aria-pressed', String(s.prefs.theme === theme));
   el<HTMLInputElement>('reduced').checked = s.prefs.reduced;
   if (s.windows) el<HTMLInputElement>('startup').checked = s.startup;

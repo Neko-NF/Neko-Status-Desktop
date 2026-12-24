@@ -68,6 +68,7 @@ struct Control {
     asleep: bool,
     resumes: u64,
     locked: bool,
+    session_monitor_unavailable: bool,
     interrupts: u64,
     quitting: bool,
     source: Option<ExitSource>,
@@ -77,7 +78,8 @@ impl Control {
     // The watch channel can merge a lock and a quick unlock. A queued
     // grant must not cross either boundary, even if both flags are clear.
     fn admission(self) -> Option<u64> {
-        (!self.asleep && !self.locked && !self.quitting).then_some(self.interrupts)
+        (!self.asleep && !self.locked && !self.session_monitor_unavailable && !self.quitting)
+            .then_some(self.interrupts)
     }
 }
 
@@ -157,11 +159,13 @@ impl Client {
         });
     }
 
-    // No session monitor was available at startup. Keep admission closed
-    // without inventing a lock transition that would hide the first window.
-    #[cfg(windows)]
+    // A failed Windows registration is permanent for this owner. An unlock
+    // or resume must not reopen admission. Do not fake a lock transition
+    // that would hide the explanation in the first window.
+    #[cfg(any(windows, test))]
     pub(crate) fn no_session_monitor(&self) {
-        self.control.send_modify(|state| state.locked = true);
+        self.control
+            .send_modify(|c| c.session_monitor_unavailable = true);
     }
 
     pub fn quit(&self, source: Option<ExitSource>) {

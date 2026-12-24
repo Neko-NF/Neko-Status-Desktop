@@ -56,6 +56,9 @@ pub fn reason(issue: Issue) -> &'static str {
         Issue::Stale => "连接或授权已改变，请返回后重新核对。",
         Issue::Integrity => "完整性或发布者验证失败，已阻止安装。",
         Issue::Cancelled => "操作已取消。",
+        Issue::SessionMonitor => {
+            "无法确认 Windows 锁屏状态，已阻止配对和分享。请退出 Neko 后重新打开。"
+        }
         Issue::Internal => "操作未完成，请重新打开 Neko 后再试。",
     }
 }
@@ -177,6 +180,10 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         }
         line = legacy(s.previous).into();
     }
+    if s.session_monitor_unavailable && !live {
+        headline = "无法检测锁屏";
+        line = "已阻止分享，请退出后重开 Neko".into();
+    }
     let ack = s.last_ack.map_or_else(
         || "尚无服务器确认".into(),
         |at| {
@@ -202,7 +209,7 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         line,
         ack,
         note,
-        warning: overdue || lost || late,
+        warning: s.session_monitor_unavailable || overdue || lost || late,
         attention: overdue || late || last.is_some_and(uncertain),
     }
 }

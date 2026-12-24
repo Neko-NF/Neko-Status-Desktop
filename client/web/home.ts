@@ -217,6 +217,9 @@ export function paintHome(s: Snapshot, now: number) {
   if (h.live) {
     setButton('secondary','查看与撤回','shield');
     setButton('primary-action','暂停分享','pause');
+  } else if (s.sessionMonitorUnavailable) {
+    setButton('secondary',control ? '查看与撤回' : '隐私试算',control ? 'shield' : 'privacy');
+    setButton('primary-action','查看原因','shield');
   } else if (s.lockedCredential || s.stage === 'denied') {
     setButton('secondary','隐私试算','privacy');
     setButton('primary-action','处理配对','link');

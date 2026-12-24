@@ -285,7 +285,11 @@ impl Actor<'_> {
                     Command::Cancel {} | Command::Preview { .. } | Command::Recheck {}
                 )
             {
-                return Err(Issue::Cancelled);
+                return Err(if state.session_monitor_unavailable {
+                    Issue::SessionMonitor
+                } else {
+                    Issue::Cancelled
+                });
             }
         }
         match cmd {
@@ -384,7 +388,10 @@ impl Actor<'_> {
         Ok(None)
     }
 
-    pub(super) fn request(&mut self, request: Request, current: Option<u64>) -> bool {
+    pub(super) fn request(&mut self, request: Request, current: Control) -> bool {
+        // Registration can fail between polling the control channel and
+        // dequeuing the first UI request. Return the reason immediately.
+        self.observe_monitor(current);
         let Request {
             command,
             answer,
@@ -393,8 +400,9 @@ impl Actor<'_> {
         let reading = matches!(command, Command::Read {} | Command::Preview { .. });
         let exit = matches!(command, Command::Exit {});
         let mut answer = Some(answer);
-        let interrupted =
-            admission.is_none() || admission != current || admission != self.power.admission();
+        let interrupted = admission.is_none()
+            || admission != current.admission()
+            || admission != self.power.admission();
         let result = self.apply(command, &mut answer, interrupted);
         if matches!(result, Err(Issue::Storage | Issue::Secret)) {
             self.session.state.storage_warning = true;

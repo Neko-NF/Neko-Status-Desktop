@@ -18,6 +18,22 @@
 5. 前台只查询窗口所属进程的文件名。未授权标题时不调用标题 API。自身窗口、焦点变化或所属进程变化时放弃。[隐私判断](../../native/desktop/core/src/privacy.rs)在获取缩略图前后复核锁定、前台和排除名单。仅授权应用时也要做最终锁定检查。排除规则针对前台应用，无法屏蔽所有背景窗口。
 6. [GDI 适配](../../native/desktop/core/src/platform/windows/gdi.rs)从主显示器直接缩放到 96 × 60 的临时 DIB，隐私层再转换成 16 × 10 色块。没有全分辨率应用缓冲区，原始缩略图不写入文件。GDI 绘制结束后同步，析构时恢复选入的对象、清除像素并释放句柄。合成测试只通过内存 DC 构造两色图，未调用真实屏幕读取。
 
+## Windows 锁屏监听不可用
+
+原生窗口和 Tauri 在首窗打开前通过[会话观察窗](../../native/desktop/core/src/desktop/windows.rs)登记 Windows 锁屏通知。如果 `WTSRegisterSessionNotification` 失败，托盘和窗口提示退出 Neko 后重新打开。仅关闭窗口、解锁或唤醒都不能解除本次进程的保护。正常锁屏继续沿用原来的暂停采集和清理草稿逻辑。
+
+[共享服务](../../native/desktop/core/src/service.rs)把故障记为 `sessionMonitorUnavailable`，只在故障快照中发送。窗口仍能看到本机读数、使用合成试算、撤回授权、移除配对或退出。配对、开始分享、保存设置和检查更新均返回 `sessionMonitor`，不发送状态和退出通知。此标记不持久化，不含系统错误码、设备信息或凭据。设置 `NEKO_NEXT_HOME` 也不会绕过保护。Electron 沿用自己的电源与锁屏事件来源。
+
+2026-12-24 UTC，Linux x64 的 115 项核心测试通过。对[服务回归](../../native/desktop/core/src/service/tests.rs)和[首个请求的次序](../../native/desktop/core/src/service/actor.rs)另做 16 轮重复验证，每轮五项均通过。在独立 Xvfb 和临时 Wine 前缀下，Windows x64 GNU 目标的这五项、两项托盘测试和一项系统事件映射测试也通过。Linux 与 Windows x64 MSVC 均通过全功能严格 Clippy。
+
+测试直接向服务注入注册失败，使用临时目录和回环监听器。断言覆盖故障首次可读、两种宿主均不会因注册失败收到隐藏事件、恢复后继续阻止配对与发送、待确认密钥丢弃、在途请求结果未知、仍可移除配对以及退出不再发通知。未修改真实 Windows 服务、登录项或锁屏状态。仍须在一次性 Windows 系统上检查登录初期的注册失败，以及退出重开后能否恢复。
+
+```sh
+cd native/desktop
+cargo test --locked -p neko-core --all-targets --all-features
+cargo test --locked -p neko-core --target x86_64-pc-windows-gnu -- session_monitor desktop::tests::tray_ desktop::windows::tests:: --test-threads=1
+```
+
 ## 验证与复跑
 
 2026-12-24 UTC，Rust 1.101.0，Linux x64。平台测试 Linux 8 项通过。Windows GNU 目标在 Debian Wine 10.0 下 15 项通过，包括 192 × 120 合成图重复缩放 40 次、标题路径边界、锁屏拒绝、互斥与连续 30 天闲置阈值。MSVC 目标和 Linux 的严格 Clippy 通过。Wine 可能缺少有效的 GDI 资源计数器，仍需在真实 Windows 观测长期句柄变化。

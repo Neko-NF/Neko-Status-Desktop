@@ -98,9 +98,7 @@ impl Observer {
                     self.client.suspend(asleep);
                 }
             }
-            Transition::Lock(locked) => {
-                self.client.lock(locked || !self.registered);
-            }
+            Transition::Lock(locked) => self.client.lock(locked),
         }
     }
 }

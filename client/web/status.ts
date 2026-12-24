@@ -31,6 +31,7 @@ export const issueText: Record<Issue, string> = {
   stale: '连接或授权已改变。请重新核对。',
   integrity: '未通过完整性或发布者验证，已阻止安装。',
   cancelled: '已取消。',
+  sessionMonitor: '无法确认 Windows 锁屏状态，已阻止配对和分享。请退出 Neko 后重新打开。',
   internal: '操作未完成，请重新打开 Neko 后再试。',
 };
 const outcome = { pending: '等候确认', confirmed: '已确认', rejected: '服务拒绝', unknown: '结果未知' };
@@ -93,13 +94,17 @@ export function heading(s: Snapshot, now: number) {
     line = s.previous === 'running' ? '旧版或活动代理仍在运行'
       : s.previous === 'configured' ? '旧版自启仍然开启' : '无法确定旧版运行状态';
   }
+  if (s.sessionMonitorUnavailable && !live) {
+    title = '无法检测锁屏';
+    line = '已阻止分享，请退出后重开 Neko';
+  }
   const ack = s.lastAck == null ? '尚无服务器确认' : `上次确认 ${stamp(s.lastAck, now)}${expiredAck ? ' · 已过期' : ''}`;
   const signal = idle && !!sent && sent.outcome === 'pending' ? '本次待确认' :
     sent?.outcome === 'unknown' ? (s.stage === 'denied' ? '内容可能已送达' : live ? '本次结果未知' : '上次发送结果未知') :
     sent?.outcome === 'rejected' ? '本次被拒绝' :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
     sent && sent.screen !== 'off' ? imageResult(sent) : '';
-  return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: overdue || offline || expiredAck || s.stage === 'denied',
+  return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: !!s.sessionMonitorUnavailable || overdue || offline || expiredAck || s.stage === 'denied',
     uncertain: !!sent && (sent.outcome === 'unknown' || sent.outcome === 'rejected' || sent.imageResult === 'failed' ||
       (sent.imageResult === 'unknown' && sent.outcome !== 'pending')) };
 }

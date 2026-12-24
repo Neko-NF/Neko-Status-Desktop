@@ -204,3 +204,8 @@
 
 - [Windows 实测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51655452624)中 Tauri 的 MSVC 评审包通过首次安装、占用回滚、升级降级、便携版和安装版收起与唤回、卸载及保留配置。另验证随包 SHA-256 和 ZIP 完整性。会话与电源事件为模拟，未签名。
 - [Windows 对照脚本复审](rewrite/performance-hosted.md#第二版采样与启动复核)修复 1,512 毫秒空隙被误判成 511 毫秒、缺行后孤立进程丢失、WebView2 目录冲突与角色误判。保留旧数据解析。39 + 67 项 PowerShell 与 27 项 Node 合成检查通过。部署端未结问题检查未完成。
+
+## Windows 无法确认锁屏时阻止分享
+
+- [平台行为](rewrite/rust-platform.md)与[窗口恢复](rewrite/rust-window.md#锁屏保护不可用)联动。Rust 两宿主在监听注册失败时不允许静默自启、连接或分享。窗口清除草稿，保留退出、移除配对和收回授权。无需重装，先退出重开重试。Electron 不使用这条注册路径。
+- 共享核心 Linux 115 项、Windows GNU 目标 Wine 121 项。新增五类故障用例另重复 16 次。原生窗台 Linux 和 Wine 各 17 项，Tauri Wine 7 项，严格 Clippy，TypeScript 130 项、Electron 隔离冒烟、115 个场景与 66 次自动无障碍检查通过。合成故障不能代表真实系统登录、睡眠或多桌面测试。为保证冷缓存的 MSVC 编译能进入真实交互阶段，原生工作流只合并排队任务，运行中的检查保留。部署端未结问题检查未完成。

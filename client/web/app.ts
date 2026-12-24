@@ -35,7 +35,7 @@ const sheet = el('surface');
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const rail = matchMedia('(min-width: 860px)');
 const linkedTrial = () => stack.at(-1)?.page === 'scope';
-const editing = () => !active(s.stage) && !s.lockedCredential;
+const editing = () => !active(s.stage) && !s.lockedCredential && !s.sessionMonitorUnavailable;
 const now = () => s.now + Math.max(0, Date.now() - lastRead);
 
 function message(detail = '', temporary = false) {
@@ -123,7 +123,8 @@ function pause() {
 
 function begin() {
   if (active(s.stage)) return;
-  if (s.lockedCredential || s.stage === 'denied') move('forget');
+  if (s.sessionMonitorUnavailable) move('preferences');
+  else if (s.lockedCredential || s.stage === 'denied') move('forget');
   else if (s.previous !== 'clear') move('import');
   else move(s.paired ? 'scope' : 'pair');
 }
@@ -142,12 +143,12 @@ function markup(): string {
       button('cancel-pair','取消','secondary') + button('connect','验证并配对','primary'));
     case 'scope': return panel('核对分享范围',scopePage(s,grant),cancel + button('start','确认并开始','primary','play'));
     case 'access': return panel('查看与撤回',accessPage(s),button('withdraw','撤回全部并停发','secondary danger','shield'));
-    case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial()),
+    case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial(),s),
       button('finish-trial', linkedTrial() ? '返回核对范围' : '完成','primary'));
     case 'preferences': return panel('设置',preferences(s),'','settings');
     case 'forget': return panel('管理配对',pairingInfo(s),cancel + button('forget-now','移除本机配对','primary critical'));
     case 'import': {
-      const can = !active(s.stage) && !s.lockedCredential;
+      const can = editing();
       const foot = s.legacy === 'available' && can ? button('dismiss','不再提示','secondary') + button('apply','导入偏好','primary') :
         s.legacy === 'damaged' && can ? button('dismiss','不再提示','secondary') : button('cancel','返回','primary');
       return panel('旧版交接',handoff(s),foot);
@@ -265,6 +266,11 @@ function receive(state: Snapshot) {
   if (!running || background || document.hidden) return;
   if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
     text('announce',heading(s,s.now).title);
+  }
+  if (s.sessionMonitorUnavailable && !before?.sessionMonitorUnavailable && page !== 'home') {
+    move('home',false);
+    message(issueText.sessionMonitor);
+    return;
   }
   if (page === 'forget' && s.paired && screenContext !== s.context) {
     move('home',false);
