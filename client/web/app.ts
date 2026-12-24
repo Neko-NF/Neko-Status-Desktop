@@ -432,9 +432,9 @@ async function connect() {
 
 function addRule() {
   if (value('app-rule').length > inputLimit.rule) return validation('app-rule','程序文件名过长，请核对后重试。');
-  const name = value('app-rule').trim();
+  const name = value('app-rule');
   const rules = simulation.scope.excluded;
-  if (!validRule(name)) return validation('app-rule','请只填程序文件名，例如 Notes.exe，不含目录。');
+  if (!validRule(name)) return validation('app-rule','请填完整文件名，如 Notes.exe。不要包含路径或隐藏字符。');
   if (rules.some(x => x.toLowerCase() === name.toLowerCase())) return validation('app-rule','该程序已在排除名单。');
   if (rules.length >= 64) return validation('app-rule','最多可排除 64 个程序，请先移除不需要的项目。');
   rules.push(name);
@@ -548,7 +548,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
       break;
     }
     case 'finish-trial': {
-      if (editing() && value('app-rule').trim()) { validation('app-rule','请先添加这个名称，或清空输入。'); break; }
+      if (editing() && value('app-rule')) { validation('app-rule','请先添加这个名称，或清空输入。'); break; }
       const excluded = [...simulation.scope.excluded];
       if (linkedTrial()) grant.scope.excluded = excluded;
       else if (editing() && JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded)) {

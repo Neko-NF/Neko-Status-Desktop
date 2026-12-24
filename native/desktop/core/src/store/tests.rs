@@ -682,6 +682,7 @@ fn unknown_settings_or_unrecoverable_rules_preserve_both_files() {
         "root",
         "preference",
         "invalid rule",
+        "invisible rule",
         "long rule",
         "overflow",
     ] {
@@ -694,6 +695,7 @@ fn unknown_settings_or_unrecoverable_rules_preserve_both_files() {
             "root" => main["extra"] = json!(true),
             "preference" => main["prefs"]["extra"] = json!(true),
             "invalid rule" => main["excluded"] = json!(["Private.exe", "bad/path.exe"]),
+            "invisible rule" => main["excluded"] = json!(["Private.exe", "Notes\u{200b}.exe"]),
             "long rule" => main["excluded"] = json!(["Private.exe", "😀".repeat(62) + "a.exe"]),
             _ => main["prefs"]["theme"] = json!("future"),
         }

@@ -601,7 +601,7 @@ test('a valid JSON document with a foreign root must not be replaced as a trunca
 });
 
 test('unknown settings or unrecoverable lists keep the original files intact', t => {
-  for (const damage of ['root', 'preference', 'invalid rule', 'long rule', 'overflow']) {
+  for (const damage of ['root', 'preference', 'invalid rule', 'invisible rule', 'long rule', 'overflow']) {
     const { store, primary, backup } = setup(t);
     store.write(paired);
     const raw = JSON.parse(readFileSync(primary, 'utf8'));
@@ -610,6 +610,7 @@ test('unknown settings or unrecoverable lists keep the original files intact', t
     if (damage === 'root') raw.next = true;
     if (damage === 'preference') raw.prefs.next = true;
     if (damage === 'invalid rule') raw.excluded.push('bad/path.exe');
+    if (damage === 'invisible rule') raw.excluded.push('Notes\u200b.exe');
     if (damage === 'long rule') raw.excluded.push('😀'.repeat(62) + 'a.exe');
     if (damage === 'overflow') raw.prefs.theme = 'future';
     writeFileSync(primary, JSON.stringify(raw));

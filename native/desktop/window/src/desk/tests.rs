@@ -1385,3 +1385,31 @@ fn mixed_delivery_details_fit_a_narrow_journal_and_do_not_touch_the_next_row() {
         }
     }
 }
+
+#[test]
+fn invisible_process_names_require_correction_before_leaving_the_trial() {
+    let mut v = Viewport::layout();
+    v.ctx.enable_accesskit();
+    v.state.stage = Stage::Ready;
+    v.state.scope = Scope::default();
+    v.size = [520, 940];
+    v.desk.enter(Trial, &v.state);
+    for invalid in [
+        "Notes\u{200b}.exe",
+        "\u{feff}Private.exe",
+        "F\u{202e}iles.exe",
+    ] {
+        v.desk.trial.rule = invalid.into();
+        assert!(v.click("添加").is_none());
+        v.idle();
+        assert_eq!(v.desk.trial.rule, invalid);
+        assert!(v.desk.trial.scope.excluded.is_empty());
+        assert!(format!("{:?}", v.tree).contains("隐藏字符"));
+        assert!(v.click("完成").is_none());
+        assert_eq!(v.desk.place.page, Trial);
+    }
+    v.desk.trial.rule = "工作笔记.exe".into();
+    assert!(v.click("添加").is_none());
+    assert_eq!(v.desk.trial.scope.excluded, ["工作笔记.exe"]);
+    assert!(v.desk.trial.rule.is_empty());
+}

@@ -269,3 +269,26 @@ fn malformed_or_transparent_pixels_fail_closed() {
         assert!(protect(&input).is_err());
     }
 }
+
+#[test]
+fn invisible_names_cannot_authorize_a_foreground_or_an_exclusion_list() {
+    for name in [
+        "Editor\u{200b}.exe",
+        "Editor\u{202e}.exe",
+        "Editor\u{85}.exe",
+    ] {
+        let mut scope = grant();
+        let ambiguous = Foreground {
+            id: "foreground".into(),
+            name: name.into(),
+            title: "synthetic".into(),
+        };
+        assert_eq!(choose(&scope, Some(&ambiguous)), unavailable(&scope));
+        scope.excluded = vec![name.into()];
+        let source = Source::default();
+        let result = collect(&scope, &source, false);
+        assert_eq!(result.selection, unavailable(&scope));
+        assert!(result.png.is_none() && result.app.is_none());
+        assert_eq!(source.images.get(), 0);
+    }
+}

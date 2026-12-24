@@ -36,16 +36,23 @@ export function endpoint(input: unknown, isolated = false): string {
   return url.origin;
 }
 
+// Process names are security boundaries. Invisible characters must never
+// silently change which program a visible exclusion actually protects.
+const hidden = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cs}\u2028\u2029]/u;
 export function validRule(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128 && value === value.trim() &&
-    /^[^\\/<>:"|?*\u0000-\u001f\u007f]+\.exe$/iu.test(value);
+  return typeof value === 'string' && value.length <= 128 && value === value.trim() && !hidden.test(value) &&
+    /^[^\\/<>:"|?*]+\.exe$/iu.test(value);
+}
+
+export function validRules(rules: unknown): rules is string[] {
+  return Array.isArray(rules) && rules.length <= 64 && rules.every(validRule)
+    && new Set(rules.map(name => name.toLowerCase())).size === rules.length;
 }
 
 export function validateScope(scope: unknown): asserts scope is Scope {
   exact(scope, ['screen', 'title', 'excluded']);
   requireValid(typeof scope.screen === 'boolean' && typeof scope.title === 'boolean');
-  requireValid(Array.isArray(scope.excluded) && scope.excluded.length <= 64 && scope.excluded.every(validRule));
-  requireValid(new Set(scope.excluded.map(name => name.toLowerCase())).size === scope.excluded.length);
+  requireValid(validRules(scope.excluded));
 }
 export function validatePreferences(prefs: unknown): asserts prefs is Preferences {
   exact(prefs, ['theme', 'reduced', 'interval', 'channel']);

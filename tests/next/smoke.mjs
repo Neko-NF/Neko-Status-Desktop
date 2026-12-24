@@ -242,6 +242,15 @@ try {
   await panel(w,'simulate');
   await w.locator('[data-value="private"]').click();
   await w.waitForFunction(() => document.getElementById('verdict').textContent.includes('截图已排除'));
+  for (const name of ['Notes\u200b.exe','\ufeffPrivate.exe','F\u202eiles.exe']) {
+    await w.fill('#app-rule',name);
+    await w.press('#app-rule','Enter');
+    assert.match(await w.locator('#message').innerText(),/隐藏字符/);
+    assert.equal(await w.locator('#rules li').count(),2);
+    assert.equal(await w.inputValue('#app-rule'), name);
+    await click(w,'finish-trial');
+    assert.match(await w.locator('#message').innerText(),/清空输入/);
+  }
   await w.fill('#app-rule','Private.exe');
   await w.press('#app-rule','Enter');
   await click(w,'finish-trial');

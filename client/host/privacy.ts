@@ -1,6 +1,6 @@
 import { crc32, deflateSync } from 'node:zlib';
 import type { Example, Scope, Selection } from '../shared/model';
-import { Fault, validRule } from '../shared/validate';
+import { Fault, validRule, validRules } from '../shared/validate';
 
 export interface Foreground { name: string; id: string; title: string }
 export interface Thumbnail { width: number; height: number; pixels: Buffer } // BGRA
@@ -19,7 +19,7 @@ function block(scope: Scope, reason: 'excluded' | 'unavailable' | 'locked' | 're
 }
 
 export function choose(scope: Scope, focus: Foreground | null): Selection {
-  if (!focus?.id || !validRule(focus.name)) return block(scope, 'unavailable');
+  if (!focus?.id || !validRule(focus.name) || !validRules(scope.excluded)) return block(scope, 'unavailable');
   if (scope.excluded.some(rule => rule.toLowerCase() === focus.name.toLowerCase())) return block(scope, 'excluded');
   return { title: scope.title ? (focus.title && focus.title.length <= 191 && focus.name.length <= 128 ? 'shared' : 'unavailable') : 'off',
     screen: scope.screen ? 'mosaic' : 'off' };

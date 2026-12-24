@@ -55,10 +55,22 @@ pub fn valid_key(value: &str) -> bool {
     (1..=2048).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+// Match Unicode Default_Ignorable_Code_Point in client/shared/validate.ts,
+// plus controls and the two line/paragraph separators. Never remove them and
+// accidentally turn one process name into a different rule.
+fn hidden_in_name(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+        0x00ad | 0x034f | 0x061c | 0x115f..=0x1160 | 0x17b4..=0x17b5 |
+        0x180b..=0x180f | 0x200b..=0x200f | 0x2028..=0x202e |
+        0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 |
+        0xfff0..=0xfff8 | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a |
+        0xe0000..=0xe0fff)
+}
+
 pub fn valid_rule(value: &str) -> bool {
-    // U+FEFF is treated as whitespace by ECMAScript trim, but not Rust trim.
-    text(value, 5, 128)
-        && !value.starts_with('\u{feff}')
+    (5..=128).contains(&value.encode_utf16().count())
+        && !value.chars().any(hidden_in_name)
         && value == value.trim()
         && value.to_ascii_lowercase().ends_with(".exe")
         && !value.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])

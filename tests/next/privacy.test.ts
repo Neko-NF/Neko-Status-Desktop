@@ -97,3 +97,15 @@ test('bad caption cannot introduce an extra app name when a process rule cannot 
     assert.deepEqual(result, { screen: 'unavailable', title: 'unavailable' });
   }
 });
+
+test('an ambiguous rule or process name prevents both title and image disclosure', async () => {
+  for (const name of ['Editor\u200b.exe','Editor\u202e.exe','Editor\u0085.exe','Editor\ud800.exe']) {
+    const withheld = {title:'unavailable',screen:'unavailable'};
+    assert.deepEqual(choose(grant,{...focus,name}), withheld);
+    assert.deepEqual(choose({...grant,excluded:[name]},focus), withheld);
+    const result = await collect({...grant,excluded:[name]},source({
+      thumbnail: async () => assert.fail('ambiguous rules must block capture'),
+    }),false,signal());
+    assert.deepEqual(result,withheld);
+  }
+});

@@ -907,10 +907,11 @@ impl View<'_> {
     }
 
     fn append(&mut self) {
-        let rule = self.d.trial.rule.trim();
+        let rule = self.d.trial.rule.as_str();
         let list = &mut self.d.trial.scope.excluded;
         if Field::Rule.overflow(&self.d.trial.rule) || !validate::valid_rule(rule) {
-            self.d.warn("请只填程序文件名，例如 Notes.exe，不含目录。");
+            self.d
+                .warn("请填完整文件名，如 Notes.exe。不要包含路径或隐藏字符。");
         } else if list.len() >= 64 {
             self.d.warn("最多可排除 64 个程序，请先移除不需要的项目。");
         } else if list.iter().any(|v| v.to_lowercase() == rule.to_lowercase()) {
@@ -928,7 +929,7 @@ impl View<'_> {
             self.d.fail(Issue::Stale);
             return;
         }
-        if t.can_edit && !t.rule.trim().is_empty() {
+        if t.can_edit && !t.rule.is_empty() {
             self.d.warn("请先添加这个名称，或清空输入。");
             return;
         }
