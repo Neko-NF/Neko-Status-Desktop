@@ -1669,6 +1669,7 @@ class ActivityAgentController {
     try { socket?.destroy(); } catch {}
     if (!agentClearedIdentity) {
       const cleanup = this.clearActivityIdentitySync();
+      agentClearedIdentity = cleanup.ok === true && !cleanup.skipped;
       if (!cleanup.ok && !cleanup.skipped) {
         this.logger.warn('[ActivityAgent] offline identity cleanup failed:', cleanup.message || cleanup.status);
       }
@@ -1713,7 +1714,7 @@ class ActivityAgentController {
     if (typeof this.configStore.setMany === 'function') {
       this.configStore.setMany({ activityDeviceId: null, activityDeviceName: '' });
     }
-    return this.publishStatus({
+    const snapshot = this.publishStatus({
       state: 'disabled',
       connection: 'offline',
       provisioned: false,
@@ -1721,6 +1722,9 @@ class ActivityAgentController {
       code: null,
       message: null,
     });
+    // A disabled UI state is not proof that the independent native process
+    // acknowledged shutdown. Report only locally confirmed cleanup here.
+    return { ...snapshot, ok: agentClearedIdentity };
   }
 
   isActive() {

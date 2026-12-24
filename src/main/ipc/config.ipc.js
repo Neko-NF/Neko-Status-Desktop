@@ -37,7 +37,7 @@ function registerConfigIpc(services) {
     try { configStore.setMany(ACTIVITY_OFF); } catch {}
     try {
       const result = await activityAgent.revoke('disable');
-      if (result?.ok !== false) return;
+      if (result?.ok === true) return;
     } catch {}
     try {
       const stopped = await activityAgent.releaseForAppExit({ exitAll: true, reason: 'disable' });

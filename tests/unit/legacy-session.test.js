@@ -631,6 +631,7 @@ test('an agent unable to save its installation identity cannot enroll or revoke 
     configStore: r.config, logger: { warn() {} },
   });
   const requests = [];
+  agent.getAgentPath = () => null;
   agent.activityRequest = async (...args) => requests.push(args);
   agent.command = async (...args) => requests.push(args);
   assert.equal(agent.isEnabled(), false);
@@ -654,4 +655,45 @@ test('an active snapshot publisher must stop if a stricter rule cannot be saved 
     assert.equal(r.calls('revoke').length, 1);
     if (!failWrite) assert.equal(r.config.get('enableActivitySnapshots'), false);
   }
+});
+
+test('agent construction waits for Electron readiness before reading or migrating credentials', async () => {
+  const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
+  class NoExecutable extends ActivityAgentController {
+    getAgentPath() { return null; }
+  }
+  const ready = Promise.withResolvers();
+  const app = { isReady: () => false, whenReady: () => ready.promise };
+  const primary = path.join('/synthetic', 'neko-config.json');
+  const raw = JSON.stringify({ deviceKey: 'synthetic-legacy' });
+  const files = new Map([[primary, raw]]);
+  const { config } = createRuntime({ files });
+  const agent = new NoExecutable({ app, configStore: config });
+  assert.equal(agent.isEnabled(), false);
+  assert.equal(agent.provisionIdentity(), null);
+  assert.equal(files.get(primary), raw);
+  ready.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  const reread = createRuntime({ files });
+  assert.equal(reread.config.get('deviceKey'), 'synthetic-legacy');
+  assert.match(agent.activityInstallationId, /^[a-f0-9-]{36}$/);
+  assert.equal(reread.config.get('activityInstallationId'), agent.activityInstallationId);
+  assert.doesNotMatch(files.get(primary), /synthetic-legacy/);
+});
+
+test('a disabled status without a confirmed native shutdown cannot suppress the privacy fallback', async () => {
+  const r = createRuntime();
+  r.prepare({ enableActivityFeature: true, enableActivitySnapshots: true });
+  const calls = [];
+  Object.assign(r.activityAgent, {
+    isEnabled: () => true,
+    syncProfile: async () => ({ ok: false }),
+    revoke: async () => ({ state: 'disabled' }),
+    releaseForAppExit: async ({ exitAll }) => { calls.push(exitAll); return { ok: true, skipped: true }; },
+    shutdownForUpdateSync: () => { calls.push('offline'); return { ok: true }; },
+  });
+  const result = await r.invoke('config:set', 'privacyRules', ['Notes.exe']);
+  assert.equal(result.ok, false);
+  assert.deepEqual(calls, [true, 'offline']);
+  assert.equal(r.config.get('enableActivitySnapshots'), false);
 });
