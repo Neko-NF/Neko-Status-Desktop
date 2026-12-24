@@ -92,7 +92,8 @@ function Assert-NekoHome {
     $script:stage = $sourceStage
 }
 
-function Invoke-NekoButton([ValidateSet('设置','退出 Neko','连接服务','隐私试算','分享记录','查看全部')][string]$Name) {
+function Invoke-NekoButton([ValidateSet('设置','退出 Neko','连接服务','隐私试算','分享记录','查看全部',
+    '查看','预览导入偏好','新增 1 个应用，保留本机 1 个','确认导入','重新读取')][string]$Name) {
     $element = Wait-NekoState {
         $button = Find-NekoControl $Name
         if ($null -ne $button -and $button.Current.IsEnabled) { return $button }
@@ -337,6 +338,124 @@ function Assert-NekoDark {
     }
 }
 
+function Get-NekoBackupApproval([bool]$Approved) {
+    $confirm = Find-NekoControl '确认导入'
+    $choice = Find-NekoControl '已核对来源和排除名单' ([ControlType]::CheckBox)
+    if (!$choice -or !$choice.Current.IsEnabled -or !$confirm -or $confirm.Current.IsEnabled -ne $Approved) { return }
+    $toggle = $choice.GetCurrentPattern([TogglePattern]::Pattern)
+    $expected = if ($Approved) { [ToggleState]::On } else { [ToggleState]::Off }
+    if ($toggle.Current.ToggleState -eq $expected) { return $choice }
+}
+
+function Confirm-NekoBackup {
+    $null = Wait-NekoState {
+        (Find-NekoControl '旧版备份' ([ControlType]::Text)) -and
+        (Find-NekoControl '主设置不可用。备份可能遗漏近期的排除项。' ([ControlType]::Text)) -and
+        (Get-NekoBackupApproval $false)
+    }
+    Invoke-NekoButton '新增 1 个应用，保留本机 1 个'
+    $choice = Wait-NekoState {
+        if ((Find-NekoControl '合成备份.exe' ([ControlType]::Text)) -and
+            !(Find-NekoControl '合成主文件.exe' ([ControlType]::Text))) { Get-NekoBackupApproval $false }
+    }
+    if (![NekoNativeUi]::Visible($owner,$window) -or $choice.Current.ProcessId -ne $owner.Id -or
+        $choice.Current.IsOffscreen) { throw 'Backup approval unavailable' }
+    $choice.GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+    $null = Wait-NekoState { Get-NekoBackupApproval $true }
+}
+
+function Test-NekoMigration {
+    $script:stage = 'migration-fixture'
+    # Legacy discovery happens on launch. Give this run a second, empty
+    # temporary profile, with no inherited credentials.
+    $lab = [IO.Directory]::CreateTempSubdirectory('neko-native-ui-')
+    $script:importLab = $lab
+    $homeDir = Join-Path $lab.FullName 'profile'
+    $profileFile = Join-Path $homeDir 'profile.v1.json'
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $homeDir 'legacy'))
+    $primary = Join-Path $dir.FullName 'neko-config.json'
+    # Latch even a short connection to either loopback fixture endpoint.
+    # Never read, reply, forward or record the contents.
+    $script:guard = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $guard.Start()
+    $script:traffic = $guard.AcceptSocketAsync()
+    $port = $guard.LocalEndpoint.Port
+    $endpoint = "http://127.0.0.1:$port"
+    $previous = "https://127.0.0.1:$port"
+    $local = [ordered]@{
+        version=1; prefs=@{theme='dark'; reduced=$true; interval=30; channel='stable'}
+        endpoint=$endpoint; excluded=@('Local.exe'); migration=$null; protectedKey=$null
+    } | ConvertTo-Json -Compress
+    $backup = @{
+        themeMode='light'; reportInterval=5; privacyRules=@('LOCAL.EXE','合成备份.exe','合成备份.EXE')
+        enableScreenshot=$true; enableActivityPublishing=$true; enableAutoServiceStart=$true
+        serverUrlProd=$previous; serverUrlLocal=$previous; deviceKey=[Guid]::NewGuid().ToString('N')
+    } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($profileFile,$local)
+    [IO.File]::WriteAllText($primary,'{"themeMode":"auto","privacyRules":["合成主文件.exe"]}')
+    [IO.File]::WriteAllText("$primary.bak",$backup)
+
+    $script:stage = 'migration-primary'
+    $script:importOwner = Start-NekoCandidate
+    $owner = $importOwner
+    $window = Get-NekoVisibleWindow
+    Assert-NekoHome
+    $null = [NekoNativeUi]::Fit($owner,$window,520,716,$false)
+    $null = Wait-NekoState { Find-NekoControl '旧版偏好可选择导入' ([ControlType]::Text) }
+    Invoke-NekoButton '查看'
+    Invoke-NekoButton '预览导入偏好'
+    $null = Wait-NekoState { Find-NekoControl '旧版主设置' ([ControlType]::Text) }
+    Invoke-NekoButton '新增 1 个应用，保留本机 1 个'
+    $null = Wait-NekoState { Find-NekoControl '合成主文件.exe' ([ControlType]::Text) }
+
+    $script:stage = 'migration-stale'
+    if ([IO.File]::ReadAllText($profileFile) -cne $local -or $traffic.IsCompleted) { throw 'Preview wrote changes' }
+    [IO.File]::WriteAllText($primary,'{')
+    Invoke-NekoButton '确认导入'
+    $null = Wait-NekoState {
+        (Find-NekoControl '设置已变化。请重新核对导入内容。 点击关闭提示') -and
+        (Find-NekoControl '预览导入偏好') -and !(Find-NekoControl '确认导入')
+    }
+    if ([IO.File]::ReadAllText($profileFile) -cne $local -or $traffic.IsCompleted) { throw 'Review changed state' }
+    $script:stage = 'migration-backup'
+    Invoke-NekoButton '预览导入偏好'
+    Confirm-NekoBackup
+    $script:stage = 'migration-reload'
+    Invoke-NekoButton '重新读取'
+    # Reload must retire the previous checkbox, expanded list and approval.
+    Confirm-NekoBackup
+    if ([IO.File]::ReadAllText($profileFile) -cne $local -or $traffic.IsCompleted) { throw 'Unexpected approval write' }
+    $script:stage = 'migration-import'
+    Invoke-NekoButton '确认导入'
+    Assert-NekoHome
+    $null = Wait-NekoState { Find-NekoControl '已导入本机偏好，分享仍关闭。 点击关闭提示' }
+    $script:stage = 'migration-no-traffic'
+    Start-Sleep -Seconds 6 # One full imported reporting interval, plus scheduler margin.
+    Assert-NekoHome
+    if ($traffic.IsCompleted) { throw 'Unexpected connection' }
+    $script:stage = 'migration-theme'
+    Invoke-NekoButton '设置'
+    $null = Wait-NekoState { (Get-NekoSelection '浅色' $true) -and !(Find-NekoControl '旧版交接') }
+    $script:stage = 'migration-exit'
+    [NekoNativeUi]::PageDown($owner,$window)
+    Invoke-NekoButton '退出 Neko'
+    if (!$owner.WaitForExit(11000) -or $owner.ExitCode -ne 0) { throw 'Unclean exit' }
+
+    $script:stage = 'migration-result'
+    $result = [IO.File]::ReadAllText($profileFile) | ConvertFrom-Json -AsHashtable
+    if ($traffic.IsCompleted -or $result.version -ne 1 -or $result.endpoint -cne $endpoint -or
+        $result.migration -cne 'imported' -or $null -ne $result.protectedKey -or
+        $result.prefs.theme -cne 'light' -or $result.prefs.interval -ne 5 -or
+        !$result.Contains('protectedKey') -or !$result.prefs.reduced -or $result.prefs.channel -cne 'stable' -or
+        $result.excluded.Count -ne 2 -or $result.excluded[0] -cne 'Local.exe' -or
+        $result.excluded[1] -cne '合成备份.exe' -or
+        ![Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($primary),[Text.Encoding]::UTF8.GetBytes('{')) -or
+        ![Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes("$primary.bak"),[Text.Encoding]::UTF8.GetBytes($backup))) {
+        throw 'Unexpected migration outcome'
+    }
+}
+
+$importLab = $importOwner = $guard = $traffic = $null
 $owner = $second = $third = $lab = $failure = $null
 $evidence = [Collections.Generic.List[object]]::new()
 $stage = 'candidate'
@@ -438,6 +557,7 @@ try {
     [NekoNativeUi]::PageDown($owner, $window)
     Invoke-NekoButton '退出 Neko'
     if (!$owner.WaitForExit(11000) -or $owner.ExitCode -ne 0) { throw 'Unclean exit' }
+    Test-NekoMigration
 } catch {
     # Do not expose exception data, paths, profile contents or UIA labels.
     $failure = $stage
@@ -445,7 +565,7 @@ try {
         try { Add-NekoGeometry 'failure' ([NekoNativeUi]::Inspect($owner,$window)) } catch {}
     }
 } finally {
-    foreach ($proc in @($third, $second, $owner)) {
+    foreach ($proc in @($importOwner, $third, $second, $owner)) {
         if ($null -eq $proc) { continue }
         try {
             if (!$proc.HasExited) {
@@ -455,8 +575,15 @@ try {
             $proc.Dispose()
         } catch { $failure = 'process-cleanup' }
     }
-    if ($null -ne $lab) {
-        try { $lab.Delete($true) } catch { $failure = 'temporary-profile-cleanup' }
+    if ($null -ne $guard) {
+        try {
+            $guard.Stop()
+            if ($null -ne $traffic -and $traffic.IsCompletedSuccessfully) { $traffic.Result.Dispose() }
+        } catch { $failure = 'migration-guard-cleanup' }
+    }
+    foreach ($folder in @($importLab,$lab)) {
+        if ($null -eq $folder) { continue }
+        try { $folder.Delete($true) } catch { $failure = 'temporary-profile-cleanup' }
     }
 }
 if ($null -ne $failure) {
@@ -468,5 +595,6 @@ if ($null -ne $failure) {
     editing='synthetic-cjk'; password='tab-and-role'; focus='restored'
     geometry=$evidence.ToArray(); history='header-and-rail'; keyboard='trial-tab-enter'
     minimize='pairing-retired'; maximize='size-restored'
+    migration='stale-rejected-backup-reviewed-merged'; migrationConnections=0
     activation='restored'; rebuild='observed'; sharing='off'; exit='clean'
 } | ConvertTo-Json -Compress -Depth 4
