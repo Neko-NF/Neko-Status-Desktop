@@ -158,6 +158,7 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
     width,
     height,
     useContentSize: true,
+    enableLargerThanScreen: true,
     backgroundColor: theme === 'light' ? '#f4f7fb' : '#0b1120',
     webPreferences: {
       preload: PRELOAD,
@@ -169,6 +170,11 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
       spellcheck: false,
     },
   });
+
+  // Some Windows runners constrain the *initial* outer bounds to a 1024x768
+  // desktop. Reassert the requested content size before renderer layout.
+  win.setMenu(null);
+  win.setContentSize(width, height, false);
 
   win.webContents.on('console-message', (_event, details) => {
     const level = typeof details === 'object' ? details.level : Number(details);
@@ -245,8 +251,19 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
   // to submit frames continuously; the window never takes focus.
   win.setPosition(-10000, -10000, false);
   win.showInactive();
+  // On Windows the first show can clamp the size a second time. Verify the
+  // actual viewport, never resize a screenshot or substitute another baseline.
+  const [currentWidth, currentHeight] = win.getContentSize();
+  if (currentWidth !== width || currentHeight !== height) {
+    const [outerWidth, outerHeight] = win.getSize();
+    win.setMinimumSize(width + outerWidth - currentWidth, height + outerHeight - currentHeight);
+    win.setContentSize(width, height, false);
+  }
   win.webContents.setZoomFactor(zoom);
   await sleep(320);
+  const [actualWidth, actualHeight] = win.getContentSize();
+  assertVisual(actualWidth === width && actualHeight === height, 'requested viewport is rendered at full size',
+    { width, height, actualWidth, actualHeight });
   return { win, rendererErrors };
 }
 
@@ -484,6 +501,8 @@ async function captureBaseline(win, name) {
     ratio: Number(comparison.ratio.toFixed(6)),
     changed: comparison.changed,
     total: comparison.total,
+    actualSize: image.getSize(),
+    expectedSize: expected.getSize(),
   });
   if (comparison.ratio > MAX_PIXEL_DIFF_RATIO) {
     const actualPath = path.join(ARTIFACT_DIR, `${name}.actual.png`);
