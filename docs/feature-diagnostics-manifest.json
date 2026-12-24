@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/window/src/desk/migration.rs", "diagnostics": "none", "reason": "只在当前本机窗口展示一次性旧设置预览，不记录名单、文件内容、路径或确认编号。" },
+    { "source": "client/web/migration.ts", "diagnostics": "none", "reason": "本机按需核对旧偏好与排除名单，不记录、诊断或发送程序名称、来源或凭据。" },
     { "source": "client/host/startup.ts", "diagnostics": "none", "reason": "仅核对当前用户的固定登录项。归属、注册表内容、可执行文件路径和操作结果均不上传。" },
     { "source": "native/desktop/core/src/desktop/sni.rs", "diagnostics": "none", "reason": "在 Linux 会话总线上维护本机托盘菜单，失去入口时通知窗口，状态文字不写诊断。" },
     { "source": "native/desktop/core/src/store/structure.rs", "diagnostics": "none", "reason": "仅在内存中校验配置成员唯一性和结构上限，不记录键名、配置或路径。" },

@@ -1,7 +1,7 @@
 //! Capability handlers. Sensitive commands carry the consent context shown
 //! when the editor opened, so an old window cannot approve a new destination.
 use super::{
-    actor::{Actor, Confirmation, Linked, Operation},
+    actor::{Actor, Confirmation, Linked, Operation, Payload},
     *,
 };
 use crate::{
@@ -314,7 +314,7 @@ impl Actor<'_> {
         cmd: Command,
         answer: &mut Option<Answer>,
         interrupted: bool,
-    ) -> Result<Option<Selection>, Issue> {
+    ) -> Result<Option<Payload>, Issue> {
         let state = &self.session.state;
         let floor = match cmd {
             Command::Withdraw { .. } => self
@@ -401,7 +401,7 @@ impl Actor<'_> {
                 self.session.state.context += 1;
             }
             Command::Preview { scope, example } => {
-                return Ok(Some(privacy::example(&scope, example)));
+                return Ok(Some(Payload::Preview(privacy::example(&scope, example))));
             }
             Command::Start { scope, minutes, .. } => self.start(scope, minutes)?,
             Command::Withdraw { item, .. } => self.withdraw(item)?,
@@ -424,12 +424,27 @@ impl Actor<'_> {
                 }
                 self.session.state.context += 1;
             }
-            Command::Migrate { apply } => {
+            Command::ReviewMigration { context } => {
                 ready(!state.stage.active() && !state.connecting)?;
                 if state.locked_credential {
                     return Err(Issue::Secret);
                 }
-                let migrated = self.store.migration(apply)?;
+                let review = self.store.review_migration(context)?;
+                self.signals.borrow().permits(self.power)?;
+                return Ok(Some(Payload::Migration(review)));
+            }
+            Command::Migrate {
+                apply,
+                review_id,
+                context,
+            } => {
+                ready(!state.stage.active() && !state.connecting)?;
+                if state.locked_credential {
+                    return Err(Issue::Secret);
+                }
+                let migrated = self.store.migration(apply, &review_id, context, || {
+                    self.signals.borrow().permits(self.power)
+                })?;
                 self.session.state.legacy = migrated.migration.unwrap_or(Legacy::None);
                 self.session.state.prior_features.clear();
                 self.session.set_profile(migrated);
@@ -465,7 +480,10 @@ impl Actor<'_> {
             answer,
             admission,
         } = request;
-        let reading = matches!(command, Command::Read {} | Command::Preview { .. });
+        let reading = matches!(
+            command,
+            Command::Read {} | Command::Preview { .. } | Command::ReviewMigration { .. }
+        );
         let login_edit = matches!(command, Command::Startup { .. });
         let exit = matches!(command, Command::Exit {});
         let mut answer = Some(answer);
@@ -478,7 +496,7 @@ impl Actor<'_> {
             self.session.state.storage_warning = true;
             self.session.state.storage_blocked = self.store.storage_blocked();
         }
-        if !reading && !exit {
+        if (!reading || matches!(result, Err(Issue::Storage | Issue::Secret))) && !exit {
             self.publish();
         }
         if let Some(answer) = answer {

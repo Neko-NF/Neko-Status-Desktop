@@ -98,6 +98,8 @@ try {
     ['pass3/long-name', 'long-name-light-360'],
     ['before-fix/check-running-agent', 'check-running-agent-light-344'],
     ['before-fix/expand-address', 'expand-address-light-344'],
+    ['before-fix/migration-light', 'migration-light'],
+    ['before-fix/migration-other-dark-344', 'migration-other-dark-344'],
     ['before-fix/pause-by-key', 'pause-by-key-light-344'],
     ['before-fix/pause-at-breakpoint', 'pause-by-key-light-421'],
     ['before-fix/overnight-light-581', 'overnight-light-581'],
@@ -109,6 +111,10 @@ try {
   }
   for (const id of ['read-current', 'consent-default', 'consent-selected', 'trial-example',
     'authorization-rejected', 'time-ended', 'stopped', 'prior-ack', 'slow-consent']) await review(id, 'light');
+  await review('migration', 'light');
+  await review('migration-preview', 'light');
+  await review('migration-other', 'dark');
+  await review('migration-other', 'dark', small);
   for (const id of ['read-current', 'service-unreachable', 'withdraw-choice', 'no-delivery']) await review(id, 'dark');
   await review('read-current', 'light', { width: 1280, height: 840 });
   await review('image-error', 'dark', { width: 1040, height: 750 });

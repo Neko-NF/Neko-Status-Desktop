@@ -12,9 +12,14 @@
     {"kind":"preview","example":"private","scope":{"title":true,"screen":true,"excluded":["Notes.exe"]}},
     {"kind":"withdraw","item":"title","context":1}, {"kind":"forget","context":4},
     {"kind":"settings","prefs":{"theme":"system","reduced":false,"interval":10,"channel":"stable"},"context":2},
-    {"kind":"startup","enabled":false}, {"kind":"migrate","apply":true}
+    {"kind":"startup","enabled":false}, {"kind":"reviewMigration","context":0},
+    {"kind":"migrate","apply":true,"context":3,"reviewId":"120ab000-0000-4444-8a00-000000000000"}
   ],
   "invalid": [
+    {"kind":"reviewMigration"}, {"kind":"reviewMigration","context":1,"source":"file"},
+    {"kind":"migrate","apply":true}, {"kind":"migrate","context":1,"apply":false},
+    {"kind":"migrate","apply":true,"context":0,"reviewId":"not-a-review"},
+    {"kind":"migrate","apply":false,"context":0,"reviewId":"120ab000-0000-4444-0a00-000000000000"},
     {"kind":"recheck","context":0},
     {"kind":"acceptPair"}, {"kind":"cancelPair","context":-1},
     {"kind":"cancelPair","context":42,"remember":true},

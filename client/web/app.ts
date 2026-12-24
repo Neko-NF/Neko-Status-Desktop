@@ -1,6 +1,6 @@
 import './style.css';
 import {
-  active, type Bridge, type Channel, type Command, type Example, type Interval, type Limit,
+  active, type Bridge, type Channel, type Command, type Example, type Interval, type Limit, type MigrationReview,
   type Preferences, type Reply, type Snapshot, type Theme,
 } from '../shared/model';
 import { endpoint, parse, validRule } from '../shared/validate';
@@ -16,9 +16,10 @@ import {
   confirmChange, handoff, historyIntro, paintPreferences, paintUpdate, pairingInfo,
   panel, preferences, shortcuts, updatePage,
 } from './panels';
+import { migrationPage, migrationPlan } from './migration';
 import { confirmationLimit, heading, issueText } from './status';
 
-type Page = Place['page'] | 'pair' | 'scope' | 'access' | 'simulate' | 'forget' | 'import'
+type Page = Place['page'] | 'pair' | 'scope' | 'access' | 'simulate' | 'forget' | 'import' | 'migration'
   | 'updates' | 'keys' | 'install' | 'rollback';
 interface Back { page: Page; offset: number; focus: string }
 
@@ -28,6 +29,8 @@ let grant: Draft, simulation: Draft;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
 let savingRules = false;
+let migration: (MigrationReview & { context: number }) | undefined;
+let readingLegacy = false;
 let accepting = false, handingOff = false;
 let starting: number | undefined;
 let checkedDeadline: number | undefined;
@@ -69,6 +72,8 @@ function acknowledge() {
 }
 
 function retire() {
+  if (page === 'import' || page === 'migration') readingLegacy = false;
+  if (page === 'migration') migration = undefined;
   if (page === 'pair') {
     pairingId++;
     el<HTMLInputElement>('secret').value = '';
@@ -164,12 +169,9 @@ function markup(): string {
       button('finish-trial', linkedTrial() ? '返回核对范围' : '完成','primary'));
     case 'preferences': return panel('设置',preferences(s),'','settings');
     case 'forget': return panel('管理配对',pairingInfo(s),cancel + button('forget-now','移除本机配对','primary critical'));
-    case 'import': {
-      const can = editing();
-      const foot = s.legacy === 'available' && can ? button('dismiss','不再提示','secondary') + button('apply','导入偏好','primary') :
-        s.legacy === 'damaged' && can ? button('dismiss','不再提示','secondary') : button('cancel','返回上一级','primary');
-      return panel('旧版交接',handoff(s),foot);
-    }
+    case 'import': return panel('旧版交接',handoff(s,editing() && !s.connecting),
+      button('cancel','返回上一级','secondary'));
+    case 'migration': return migrationPage(s,migration!);
     case 'updates': return panel('版本与更新',updatePage(s));
     case 'keys': return panel('快捷键与托盘',shortcuts(s));
     case 'install': case 'rollback': return panel('安装确认',confirmChange(s,page === 'rollback'),
@@ -242,6 +244,15 @@ function paint() {
     text('latest',heading(s,clock).ack);
     paintJournal('full',s);
   }
+  if (page === 'import' || page === 'migration') {
+    const blocked = readingLegacy || !editing() || s.connecting || (!!migration && migration.context !== s.context);
+    for (const id of ['dismiss','recheck','review-import','confirm-source']) {
+      if (document.getElementById(id)) disabled(id,blocked);
+    }
+    if (document.getElementById('apply')) {
+      disabled('apply',blocked || (!!document.getElementById('confirm-source') && !checked('confirm-source')));
+    }
+  }
   if (page === 'preferences') paintPreferences(s);
   if (page === 'updates') paintUpdate(s);
   if (page === 'pair') paintPair(s,login,pendingPair !== undefined,accepting);
@@ -303,12 +314,17 @@ function receive(state: Snapshot) {
     message('原设置未完整读取，请先检查文件。');
     return;
   }
+  if (page === 'migration' && !readingLegacy && (migration?.context !== s.context || !editing())) {
+    back();
+    message('设置已变化。请重新核对导入内容。');
+    return;
+  }
   if (page === 'forget' && s.paired && screenContext !== s.context) {
     move('home',false);
     message('配对或分享状态已变，请重新打开管理配对。');
     return;
   }
-  if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous ||
+  if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous || before?.legacy !== s.legacy ||
       JSON.stringify(before?.scope.excluded) !== JSON.stringify(s.scope.excluded))) {
     const prior = document.activeElement?.id ?? '';
     const focus = ['recheck-startup','startup'].includes(prior) ? (s.startupProblem ? 'recheck-startup' : 'startup') : prior;
@@ -356,6 +372,12 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
           move('home',false);
           message(reply.state.saved ? '已停止分享，密钥可能仍在本机。请检查写入权限，再重试移除。'
             : '已停止分享，未能保存变更。请检查磁盘空间和写入权限。');
+          return;
+        }
+        if ((command.kind === 'migrate' || command.kind === 'reviewMigration') &&
+            (reply.issue === 'stale' || reply.issue === 'legacy')) {
+          if (page === 'migration') back();
+          message(reply.issue === 'stale' ? '设置已变化。请重新核对导入内容。' : '无法完整导入，请检查旧设置和排除名单。');
           return;
         }
         if (reply.issue === 'stale') move('home', false);
@@ -477,6 +499,48 @@ async function commitAction(command: Command, note: string, destination: Page = 
   if (result && id === generation) { move(destination,false); message(note,true); }
 }
 
+async function importAction(action: 'review-import' | 'apply' | 'dismiss') {
+  if (readingLegacy || !editing() || s.connecting || (page !== 'import' && page !== 'migration')) return;
+  const prior = migration;
+  if (action !== 'review-import') {
+    if (page !== 'migration' || !prior || prior.context !== s.context) return;
+    const plan = migrationPlan(s,prior);
+    if (!plan.known || (action === 'apply' && (!plan.ready || (plan.confirm && !checked('confirm-source'))))) return;
+  }
+  const id = generation, context = s.context;
+  readingLegacy = true;
+  paint();
+  try {
+    if (action === 'review-import') {
+      const result = await dispatch({kind:'reviewMigration',context});
+      if (id !== generation || !result) return;
+      if (!result.migration || context !== s.context || !editing()) {
+        if (page === 'migration') back();
+        message('设置已变化。请重新核对导入内容。');
+        return;
+      }
+      migration = {...result.migration,context};
+      readingLegacy = false;
+      if (page === 'migration') mount();
+      else move('migration');
+      return;
+    }
+    const result = await dispatch({kind:'migrate',apply:action === 'apply',reviewId:prior!.reviewId,context});
+    if (id !== generation) return;
+    if (result) {
+      move('home',false);
+      message(action === 'apply' ? '已导入本机偏好，分享仍关闭。' : '已保留旧设置，可在设置中再次预览。',true);
+    } else {
+      // The host consumes a review on the first attempt, including failed writes.
+      const detail = el('message').textContent;
+      back();
+      message(detail || '导入未确认。请重新核对设置。');
+    }
+  } finally {
+    if (id === generation) { readingLegacy = false; paint(); }
+  }
+}
+
 async function choose(action: string, sender: HTMLButtonElement) {
   message();
   switch (action) {
@@ -518,8 +582,9 @@ async function choose(action: string, sender: HTMLButtonElement) {
       await dispatch({kind:'recheck'});
       if (page === 'import') mount();
       break;
-    case 'dismiss': case 'apply':
-      await commitAction({kind:'migrate',apply:action === 'apply'},action === 'apply' ? '已导入本机偏好，分享仍关闭。' : '原设置保持不变。');
+    case 'finish-review': back(); break;
+    case 'review-import': case 'dismiss': case 'apply':
+      await importAction(action);
       break;
     case 'theme': option({theme:sender.dataset.value as Theme}); break;
     case 'by-key': case 'by-login': {
@@ -603,6 +668,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
 function change(target: HTMLInputElement | HTMLSelectElement) {
   message();
   switch (target.id) {
+    case 'confirm-source': paint(); break;
     case 'basic':
       grant.basic = checked('basic');
       if (!grant.basic) grant.scope.title = grant.scope.screen = false;
@@ -627,7 +693,7 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
 function bindings() {
   sheet.addEventListener('click',e => {
     const sender = (e.target as Element).closest<HTMLButtonElement>('button[data-action]');
-    if (!sender || sender.disabled) return;
+    if (!sender || sender.disabled || (e.detail > 1 && ['apply','dismiss'].includes(sender.id))) return;
     void choose(sender.dataset.action!,sender).catch(disconnected);
   });
   sheet.addEventListener('submit',e => {

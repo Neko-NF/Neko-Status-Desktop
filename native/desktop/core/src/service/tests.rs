@@ -358,7 +358,43 @@ async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() 
         Service::start_at(Runtime::Tauri, paths(), |_| {}),
         Err(Issue::Busy)
     ));
-    let loaded = run(&c, Command::Migrate { apply: true }).await;
+    let context = c.latest().context;
+    let review = run(&c, Command::ReviewMigration { context })
+        .await
+        .migration
+        .unwrap();
+    assert!(matches!(review.source, MigrationSource::Primary));
+    assert_eq!(review.theme, Theme::Dark);
+    assert_eq!(review.added, ["Notes.exe"]);
+    assert_eq!(review.prior_features, [PriorFeature::Screen]);
+    assert!(!folder.join("profile.v1.json").exists());
+    let snapshot = serde_json::to_string(&*c.latest()).unwrap();
+    assert!(!snapshot.contains(&review.review_id) && !snapshot.contains("Notes.exe"));
+    fs::write(&original, br#"{"privacyRules":[],"themeMode":"dark"}"#).unwrap();
+    refused(
+        &c,
+        Command::Migrate {
+            apply: true,
+            review_id: review.review_id,
+            context,
+        },
+        Issue::Stale,
+    )
+    .await;
+    assert!(!folder.join("profile.v1.json").exists());
+    fs::write(&original, before).unwrap();
+    let review = run(&c, Command::ReviewMigration { context })
+        .await
+        .migration
+        .unwrap();
+    let approve_import = || Command::Migrate {
+        apply: true,
+        review_id: review.review_id.clone(),
+        context,
+    };
+    let loaded = run(&c, approve_import()).await;
+    refused(&c, approve_import(), Issue::Stale).await;
+    assert!(loaded.migration.is_none());
     assert_eq!(loaded.state.scope.excluded, ["Notes.exe"]);
     assert_eq!(loaded.state.prefs.theme, Theme::Dark);
     assert!(!loaded.state.scope.screen && !loaded.state.paired);
@@ -770,11 +806,26 @@ async fn readable_recovery_allows_pairing_but_incomplete_migration_denies_start(
     assert!(paired.paired && !paired.storage_warning);
     assert_eq!(paired.scope.excluded, profile.excluded);
 
+    let context = c.latest().context;
+    let review_id = run(c, Command::ReviewMigration { context })
+        .await
+        .migration
+        .unwrap()
+        .review_id;
     let saved = dir.path().join("preserved");
     let original = fs::read(&file).unwrap();
     fs::rename(&file, &saved).unwrap();
     fs::create_dir(&file).unwrap();
-    let migration = refused(c, Command::Migrate { apply: false }, Issue::Storage).await;
+    let migration = refused(
+        c,
+        Command::Migrate {
+            apply: false,
+            review_id,
+            context,
+        },
+        Issue::Storage,
+    )
+    .await;
     assert!(migration.state.storage_blocked && migration.state.storage_warning);
     fs::remove_dir(&file).unwrap();
     fs::rename(&saved, &file).unwrap();
@@ -854,7 +905,17 @@ async fn successful_verification_stays_private_until_one_visible_confirmation() 
         Issue::Busy,
     )
     .await;
-    refused(c, Command::Migrate { apply: false }, Issue::Busy).await;
+    refused(c, Command::ReviewMigration { context }, Issue::Busy).await;
+    refused(
+        c,
+        Command::Migrate {
+            apply: false,
+            context,
+            review_id: "120ab000-0000-4444-8a00-000000000000".into(),
+        },
+        Issue::Busy,
+    )
+    .await;
     assert!(c.latest().connecting && !folder.exists());
     let cancelled = run(c, Command::CancelPair { context }).await;
     assert_eq!(cancelled.state.context, context + 1);

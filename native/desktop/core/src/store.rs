@@ -1,7 +1,7 @@
 //! Single-writer profile repository for the Rust desktop hosts. A persisted
 //! key authenticates a destination; it never restores permission to share.
 use crate::{
-    model::{DEFAULT_ENDPOINT, Issue, Legacy, Preferences, PriorFeature},
+    model::{DEFAULT_ENDPOINT, Issue, Legacy, MigrationReview, Preferences, PriorFeature},
     validate::{endpoint, validate_preferences, validate_rules},
 };
 use serde::{Deserialize, Serialize};
@@ -198,6 +198,15 @@ fn load(path: &Path) -> Loaded {
 
 type Observed = (Option<files::Revision>, Option<files::Revision>);
 
+// Session-local capability. No profile, names or credentials are retained
+// for an abandoned review. The window sees the random identifier only.
+struct PendingMigration {
+    review_id: String,
+    context: u64,
+    target: Observed,
+    inspected: legacy::Inspected,
+}
+
 struct Sources {
     stored: Option<Stored>,
     primary: Option<files::Revision>,
@@ -262,6 +271,7 @@ pub struct Store {
     // settings came from that file. Retry only with a fresh store/session.
     incomplete: AtomicBool,
     observed: Mutex<Option<Observed>>,
+    pending: Mutex<Option<PendingMigration>>,
 }
 
 impl Store {
@@ -275,6 +285,7 @@ impl Store {
             vault: vault::system(),
             incomplete: AtomicBool::new(false),
             observed: Mutex::new(None),
+            pending: Mutex::new(None),
         }
     }
 
@@ -295,7 +306,7 @@ impl Store {
         self.incomplete.load(Ordering::Acquire)
     }
 
-    fn current(&self, refresh: bool) -> Readout {
+    fn current(&self, refresh: bool) -> (Readout, Observed) {
         let covered = self
             .lease
             .as_ref()
@@ -309,6 +320,7 @@ impl Store {
             },
         };
         let copies = Sources::resolve(inspect(&self.file), inspect(&files::backup(&self.file)));
+        let target = (copies.primary, copies.backup);
         if copies.write_blocked {
             self.incomplete.store(true, Ordering::Release);
         }
@@ -331,10 +343,10 @@ impl Store {
             locked: copies.locked,
         };
         if !refresh && storage_blocked {
-            return result;
+            return (result, target);
         }
         let Some(data) = copies.stored else {
-            return result;
+            return (result, target);
         };
         if !copies.fallback
             && let Some(encoded) = &data.protected_key
@@ -352,10 +364,10 @@ impl Store {
         result.profile.excluded = data.excluded;
         result.profile.migration = data.migration;
         result.legacy = data.migration.unwrap_or(Legacy::None);
-        result
+        (result, target)
     }
 
-    fn write_sources(&self, present: bool) -> Result<Sources, Issue> {
+    fn write_sources(&self, present: bool, expected: Option<Observed>) -> Result<Sources, Issue> {
         let copies = if present {
             Sources::resolve(load(&self.file), load(&files::backup(&self.file)))
         } else {
@@ -363,7 +375,13 @@ impl Store {
         };
         let observed = *self.observed.lock().map_err(|_| Issue::Storage)?;
         if copies.write_blocked || observed.is_some_and(|previous| previous != copies.observed()) {
+            if expected.is_some() {
+                self.incomplete.store(true, Ordering::Release);
+            }
             return Err(Issue::Storage);
+        }
+        if expected.is_some_and(|prior| prior != (copies.primary, copies.backup)) {
+            return Err(Issue::Stale);
         }
         Ok(copies)
     }
@@ -385,7 +403,7 @@ impl Store {
             // lease before inspecting any files; never adopt another owner.
             guard.before_write(&self.file).map_err(|_| Issue::Storage)?;
         }
-        let copies = self.write_sources(present)?;
+        let copies = self.write_sources(present, None)?;
         #[cfg(windows)]
         {
             if copies.primary.is_some() {
@@ -420,10 +438,9 @@ impl Store {
     }
 
     pub fn read(&self) -> Readout {
-        let mut result = self.current(true);
+        let (mut result, _) = self.current(true);
         if result.profile.migration.is_none() {
             let old = legacy::scan(&self.legacy_files);
-            result.warning |= old.warning;
             result.legacy = old.legacy;
             result.prior_features = old.prior_features;
         }
@@ -442,6 +459,15 @@ impl Store {
     pub(crate) fn write_if(
         &self,
         profile: &Profile,
+        authorized: impl Fn() -> Result<(), Issue>,
+    ) -> Result<(), Issue> {
+        self.write_checked(profile, None, authorized)
+    }
+
+    fn write_checked(
+        &self,
+        profile: &Profile,
+        expected: Option<Observed>,
         authorized: impl Fn() -> Result<(), Issue>,
     ) -> Result<(), Issue> {
         if self.storage_blocked() {
@@ -465,7 +491,7 @@ impl Store {
             guard.before_write(&self.file)?;
         }
         let backup = files::backup(&self.file);
-        let copies = self.write_sources(true)?;
+        let copies = self.write_sources(true, expected)?;
         if copies.preserve_rules
             && copies
                 .stored
@@ -518,30 +544,86 @@ impl Store {
         Ok(())
     }
 
-    pub fn migration(&self, apply: bool) -> Result<Profile, Issue> {
-        let Readout {
-            mut profile,
-            locked,
-            ..
-        } = self.current(false);
-        if self.storage_blocked() {
+    fn migration_input(
+        &self,
+        expected: Option<Observed>,
+    ) -> Result<(Profile, Observed, legacy::Scan), Issue> {
+        let (current, target) = self.current(false);
+        if current.storage_blocked {
             return Err(Issue::Storage);
         }
-        if locked {
+        if expected.is_some_and(|prior| prior != target) {
+            return Err(Issue::Stale);
+        }
+        if current.locked {
             return Err(Issue::Secret);
         }
-        if profile.migration.is_some() {
+        let old = if current.profile.migration == Some(Legacy::Imported) {
+            legacy::scan(&[])
+        } else {
+            legacy::scan(&self.legacy_files)
+        };
+        Ok((current.profile, target, old))
+    }
+
+    pub fn review_migration(&self, context: u64) -> Result<MigrationReview, Issue> {
+        let mut pending = self.pending.lock().map_err(|_| Issue::Storage)?;
+        *pending = None;
+        let (profile, target, old) = self.migration_input(None)?;
+        let review = old.review(&profile, uuid::Uuid::new_v4().to_string());
+        *pending = Some(PendingMigration {
+            review_id: review.review_id.clone(),
+            context,
+            target,
+            inspected: old.inspected,
+        });
+        Ok(review)
+    }
+
+    pub fn migration(
+        &self,
+        apply: bool,
+        review_id: &str,
+        context: u64,
+        authorized: impl Fn() -> Result<(), Issue>,
+    ) -> Result<Profile, Issue> {
+        let pending = self
+            .pending
+            .lock()
+            .map_err(|_| Issue::Storage)?
+            .take_if(|p| p.review_id == review_id)
+            .ok_or(Issue::Stale)?;
+        if pending.context != context {
+            return Err(Issue::Stale);
+        }
+        let (mut profile, _, old) = self.migration_input(Some(pending.target))?;
+        if old.inspected != pending.inspected {
+            return Err(Issue::Stale);
+        }
+        if profile.migration == Some(Legacy::Imported)
+            || (!apply && profile.migration == Some(Legacy::Dismissed))
+        {
             return Ok(profile);
         }
         if apply {
-            legacy::scan(&self.legacy_files).apply(&mut profile)?;
+            let proposal = old.review(&profile, pending.review_id);
+            if old.legacy != Legacy::Available || profile.excluded.len() + proposal.added.len() > 64
+            {
+                return Err(Issue::Legacy);
+            }
+            profile.excluded.extend(proposal.added);
+            profile.prefs.theme = proposal.theme;
+            profile.prefs.interval = proposal.interval;
         }
         profile.migration = Some(if apply {
             Legacy::Imported
         } else {
             Legacy::Dismissed
         });
-        self.write(&profile)?;
+        self.write_checked(&profile, Some(pending.target), || {
+            pending.inspected.check()?;
+            authorized()
+        })?;
         Ok(profile)
     }
 }

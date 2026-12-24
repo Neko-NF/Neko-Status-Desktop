@@ -107,6 +107,13 @@ pub fn validate(cmd: &Command) -> Result<(), Issue> {
         Command::Preview { scope, .. } => validate_rules(&scope.excluded),
         Command::Rules { excluded, .. } => validate_rules(excluded),
         Command::Settings { prefs, .. } => validate_preferences(prefs),
+        Command::Migrate { review_id, .. } => {
+            require(uuid::Uuid::parse_str(review_id).is_ok_and(|id| {
+                id.get_version_num() == 4
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.to_string() == *review_id
+            }))
+        }
         _ => Ok(()),
     }
 }

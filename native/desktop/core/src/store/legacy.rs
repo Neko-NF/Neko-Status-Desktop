@@ -2,18 +2,53 @@
 //! case-insensitive exclusions may cross into the new one.
 use super::{Profile, files, structure};
 use crate::{
-    model::{INTERVALS, Issue, Legacy, PriorFeature, Theme},
+    model::{INTERVALS, Issue, Legacy, MigrationReview, MigrationSource, PriorFeature, Theme},
     validate::valid_rule,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
-use std::{fmt, path::PathBuf};
-use zeroize::Zeroize;
+use std::{
+    collections::HashSet,
+    fmt,
+    path::{Path, PathBuf},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stamp {
+    Missing,
+    Unreadable,
+    Data(files::Revision),
+}
+
+// Only a comparison record of the inspected prefix of the search order.
+// A newly repaired primary must invalidate a review of its old backup.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Inspected(Vec<(PathBuf, Stamp)>);
+
+fn inspect(path: &Path) -> (Stamp, Option<Zeroizing<Vec<u8>>>) {
+    match files::read(path, files::MAX_LEGACY) {
+        Ok(None) => (Stamp::Missing, None),
+        Ok(Some(bytes)) => (Stamp::Data(files::revision(&bytes)), Some(bytes)),
+        Err(_) => (Stamp::Unreadable, None),
+    }
+}
+
+impl Inspected {
+    pub(super) fn check(&self) -> Result<(), Issue> {
+        if self.0.iter().all(|(path, stamp)| inspect(path).0 == *stamp) {
+            Ok(())
+        } else {
+            Err(Issue::Stale)
+        }
+    }
+}
 
 pub(super) struct Scan {
     pub legacy: Legacy,
     pub prior_features: Vec<PriorFeature>,
-    pub warning: bool,
+    pub inspected: Inspected,
+    source: MigrationSource,
     theme: Option<Theme>,
     interval: Option<u16>,
     excluded: Vec<String>,
@@ -21,25 +56,30 @@ pub(super) struct Scan {
 
 impl Scan {
     fn damaged(mut self) -> Self {
-        self.warning = true;
+        self.source = MigrationSource::Damaged;
         self.legacy = Legacy::Damaged;
         self
     }
 
-    pub(super) fn apply(self, profile: &mut Profile) -> Result<(), Issue> {
-        if self.legacy != Legacy::Available {
-            return Err(Issue::Legacy);
+    pub(super) fn review(&self, profile: &Profile, review_id: String) -> MigrationReview {
+        let present: HashSet<_> = profile.excluded.iter().map(|v| v.to_lowercase()).collect();
+        MigrationReview {
+            review_id,
+            source: if profile.migration == Some(Legacy::Imported) {
+                MigrationSource::Imported
+            } else {
+                self.source
+            },
+            theme: self.theme.unwrap_or(profile.prefs.theme),
+            interval: self.interval.unwrap_or(profile.prefs.interval),
+            added: self
+                .excluded
+                .iter()
+                .filter(|v| !present.contains(&v.to_lowercase()))
+                .cloned()
+                .collect(),
+            prior_features: self.prior_features.clone(),
         }
-        for rule in self.excluded {
-            add_rule(&mut profile.excluded, &rule)?;
-        }
-        if let Some(theme) = self.theme {
-            profile.prefs.theme = theme;
-        }
-        if let Some(interval) = self.interval {
-            profile.prefs.interval = interval;
-        }
-        Ok(())
     }
 }
 
@@ -180,19 +220,23 @@ pub(super) fn scan(files: &[PathBuf]) -> Scan {
     let mut found = Scan {
         legacy: Legacy::None,
         prior_features: Vec::new(),
-        warning: false,
+        source: MigrationSource::Missing,
+        inspected: Inspected::default(),
         theme: None,
         interval: None,
         excluded: Vec::new(),
     };
-    for primary in files {
+    for (index, primary) in files.iter().enumerate() {
         for path in [primary, &files::backup(primary)] {
             // A read failure, oversize file or unknown encoding may conceal
             // newer exclusions. Only readable damage permits backup recovery.
-            let bytes = match files::read(path, files::MAX_LEGACY) {
-                Ok(None) => continue,
-                Ok(Some(bytes)) => bytes,
-                Err(_) => return found.damaged(),
+            let (stamp, bytes) = inspect(path);
+            found.inspected.0.push((path.clone(), stamp));
+            let Some(bytes) = bytes else {
+                if stamp == Stamp::Missing {
+                    continue;
+                }
+                return found.damaged();
             };
             let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
             if std::str::from_utf8(data).is_err() {
@@ -221,7 +265,12 @@ pub(super) fn scan(files: &[PathBuf]) -> Scan {
             found.theme = old.theme;
             found.interval = old.interval;
             found.legacy = Legacy::Available;
-            found.warning |= path != primary;
+            found.source = match (index == 0, path == primary) {
+                (true, true) => MigrationSource::Primary,
+                (true, false) => MigrationSource::Backup,
+                (false, true) => MigrationSource::Other,
+                (false, false) => MigrationSource::OtherBackup,
+            };
             return found;
         }
     }

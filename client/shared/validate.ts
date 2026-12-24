@@ -92,7 +92,7 @@ export function parse(input: unknown): Command {
     case 'withdraw':
       check('item', 'context');
       requireValid(input.item === 'screen' || input.item === 'title' || input.item === 'all'); break;
-    case 'acceptPair': case 'cancelPair': case 'forget':
+    case 'acceptPair': case 'cancelPair': case 'forget': case 'reviewMigration':
       check('context'); break;
     case 'settings':
       check('prefs', 'context');
@@ -101,8 +101,9 @@ export function parse(input: unknown): Command {
       check('enabled');
       requireValid(typeof input.enabled === 'boolean'); break;
     case 'migrate':
-      check('apply');
-      requireValid(typeof input.apply === 'boolean'); break;
+      check('apply','context','reviewId');
+      requireValid(typeof input.apply === 'boolean' && typeof input.reviewId === 'string' &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(input.reviewId)); break;
     default: throw new Fault('invalid');
   }
   return input as Command;

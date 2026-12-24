@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 旧版偏好先预览再导入。显示来源、应用增量和前后值，切换备份或内容变化后旧预览失效。可再次查看曾跳过的设置。
+
 - Windows 原生窗口按任务栏、实际外框与缩放安排首次打开和重建位置，短时返回保留手调尺寸。
 
 - 在一次性 Windows 运行器增加真实窗口分享验收，覆盖明确授权、丢回执、重试、撤回后静默和退出通知。

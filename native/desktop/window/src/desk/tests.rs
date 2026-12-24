@@ -447,6 +447,7 @@ fn answer(s: &Snapshot) -> Reply {
         state: s.clone(),
         issue: None,
         preview: None,
+        migration: None,
     }
 }
 
@@ -1537,4 +1538,135 @@ fn delayed_rules_save_does_not_navigate_away_from_a_new_page() {
     v.idle();
     assert_eq!(v.desk.place.page, Preferences);
     assert_eq!(v.state.scope.excluded, ["Draft.exe"]);
+}
+
+fn reviewing(source: MigrationSource, raster: bool) -> Viewport {
+    let mut v = Viewport::new();
+    v.raster = raster;
+    v.state.stage = Stage::Local;
+    v.state.scope.title = false;
+    v.state.paired = false;
+    v.state.legacy = Legacy::Available;
+    v.state.prior_features = vec![PriorFeature::Activity, PriorFeature::Screen];
+    v.desk.enter(Handoff, &v.state);
+    assert!(
+        matches!(v.click("预览导入偏好"),Some(Effect::Send(Command::ReviewMigration{context},Finish::Reviewed)) if context==v.state.context)
+    );
+    let mut reply = answer(&v.state);
+    reply.migration = Some(MigrationReview {
+        review_id: "120ab000-0000-4444-8a00-000000000000".to_owned(),
+        source,
+        theme: Theme::Dark,
+        interval: 10,
+        added: vec!["Daily.exe".into(), "私人笔记.exe".into()],
+        prior_features: v.state.prior_features.clone(),
+    });
+    v.desk.complete(v.desk.generation, Finish::Reviewed, reply);
+    assert_eq!(v.desk.place.page, ImportReview);
+    v
+}
+
+#[test]
+fn migration_reviews_are_bound_to_one_visible_draft_and_source() {
+    let mut v = reviewing(MigrationSource::Backup, false);
+    v.idle();
+    assert!(!v.at("确认导入").1);
+    assert!(v.click("已核对来源和排除名单").is_none());
+    let (command, finish) = match v.click("确认导入").unwrap() {
+        Effect::Send(cmd, finish) => (cmd, finish),
+        _ => panic!("expected migration"),
+    };
+    assert!(
+        matches!(command,Command::Migrate {apply:true,context,review_id} if context==v.state.context && review_id=="120ab000-0000-4444-8a00-000000000000")
+    );
+    let mut response = answer(&v.state);
+    response.issue = Some(Issue::Stale);
+    v.desk.complete(v.desk.generation, finish, response);
+    assert!(v.desk.migration.is_none() && !v.desk.confirmed_source);
+    assert_eq!(v.desk.place.page, Handoff);
+    assert!(v.desk.info.unwrap().0.contains("重新核对"));
+    let mut v = reviewing(MigrationSource::Primary, false);
+    assert!(v.click("新增 2 个应用，保留本机 1 个").is_none());
+    assert!(v.desk.place.expanded);
+    let ticket = v.desk.generation;
+    let mut delayed = answer(&v.state);
+    delayed.migration = v.desk.migration.clone();
+    v.desk.hidden();
+    assert!(v.desk.migration.is_none());
+    v.desk.complete(ticket, Finish::Reviewed, delayed);
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.desk.migration.is_none());
+}
+
+#[test]
+fn damaged_missing_unchanged_or_overfull_profiles_never_offer_import() {
+    for source in [
+        MigrationSource::Missing,
+        MigrationSource::Damaged,
+        MigrationSource::Imported,
+    ] {
+        let mut v = reviewing(source, false);
+        v.idle();
+        assert!(
+            !v.desk
+                .hits
+                .iter()
+                .any(|(label, _, _)| matches!(label.as_str(), "确认导入" | "不再提示"))
+        );
+    }
+    for count in [0usize, 63, 64] {
+        let mut v = reviewing(MigrationSource::Primary, false);
+        let m = v.desk.migration.as_mut().unwrap();
+        m.added = (0..count).map(|i| format!("New{i}.exe")).collect();
+        m.theme = v.state.prefs.theme;
+        m.interval = v.state.prefs.interval;
+        v.idle();
+        assert_eq!(
+            v.desk
+                .hits
+                .iter()
+                .any(|(label, _, enabled)| label == "确认导入" && *enabled),
+            count == 63
+        );
+    }
+}
+
+#[test]
+fn migration_preview_paints_the_real_difference_and_backup_warning() {
+    let mut v = reviewing(MigrationSource::Primary, true);
+    v.capture("import-preview");
+    assert!(v.click("新增 2 个应用，保留本机 1 个").is_none());
+    v.capture("import-expanded");
+    v.size = [344, 401];
+    v.capture("import-short");
+    let mut v = reviewing(MigrationSource::OtherBackup, true);
+    v.state.prefs.theme = Theme::Dark;
+    v.desk.migration.as_mut().unwrap().theme = Theme::Light;
+    v.capture("import-backup");
+}
+
+#[test]
+fn reopening_a_dismissed_import_separates_back_from_cancel_and_fits_the_rule_summary() {
+    for source in [
+        MigrationSource::Primary,
+        MigrationSource::Backup,
+        MigrationSource::OtherBackup,
+    ] {
+        let mut v = reviewing(source, true);
+        v.size = [344, 401];
+        v.state.legacy = Legacy::Dismissed;
+        v.state.prefs.theme = Theme::Dark;
+        let frame = match source {
+            MigrationSource::Primary => "review-dismissed",
+            MigrationSource::Backup => "review-backup",
+            _ => "review-other-backup",
+        };
+        v.capture(frame);
+        let (more, _) = v.at("新增 2 个应用，保留本机 1 个");
+        let (footer, _) = v.at("确认导入");
+        assert!(more.bottom() <= footer.top() - 10., "{more:?}");
+        assert!(!v.at("返回").0.intersects(v.at("取消导入").0));
+        assert!(v.click("取消导入").is_none());
+        assert_eq!(v.desk.place.page, Handoff);
+    }
 }

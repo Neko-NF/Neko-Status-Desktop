@@ -12,6 +12,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(super) enum Payload {
+    Preview(Selection),
+    Migration(MigrationReview),
+}
+
 pub(super) type Task<T> = Pin<Box<dyn Future<Output = T>>>;
 pub(super) struct Operation<T> {
     pub work: Task<T>,
@@ -193,11 +198,18 @@ impl Actor<'_> {
         (self.notify)(Event::Changed(snapshot));
     }
 
-    pub fn respond(&self, answer: Answer, result: Result<Option<Selection>, Issue>) {
+    pub(super) fn respond(&self, answer: Answer, result: Result<Option<Payload>, Issue>) {
+        let (issue, preview, migration) = match result {
+            Err(error) => (Some(error), None, None),
+            Ok(Some(Payload::Preview(selection))) => (None, Some(selection), None),
+            Ok(Some(Payload::Migration(review))) => (None, None, Some(review)),
+            Ok(None) => (None, None, None),
+        };
         let reply = Reply {
             state: self.session.snapshot(self.now()),
-            issue: result.as_ref().err().copied(),
-            preview: result.ok().flatten(),
+            issue,
+            preview,
+            migration,
         };
         let _ = answer.send(reply);
     }

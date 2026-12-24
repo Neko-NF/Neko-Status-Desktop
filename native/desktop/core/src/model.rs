@@ -25,6 +25,7 @@ vocabulary! {
     Runtime { Electron, Tauri, Native }
     Stage { Local, Ready, Queued, Sending, Confirmed, Waiting, Limited, Denied, Paused, Expired }
     Legacy { None, Available, Damaged, Imported, Dismissed }
+    MigrationSource { Primary, Backup, Other, OtherBackup, Damaged, Missing, Imported }
     Previous { Clear, Running, Configured, Unknown }
     StartupProblem { Other, Unavailable }
     PriorFeature { Activity, Screen, Stream, Diagnostics, Lab, Automatic }
@@ -198,12 +199,26 @@ pub struct Snapshot {
     pub update: Update,
 }
 
+// Local, one-shot reply. Never included in snapshots or saved on disk.
+#[derive(Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MigrationReview {
+    pub review_id: String,
+    pub source: MigrationSource,
+    pub theme: Theme,
+    pub interval: u16,
+    pub added: Vec<String>,
+    pub prior_features: Vec<PriorFeature>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub state: Snapshot,
     pub issue: Option<Issue>,
     pub preview: Option<Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<MigrationReview>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -275,8 +290,14 @@ pub enum Command {
     Startup {
         enabled: bool,
     },
+    ReviewMigration {
+        context: u64,
+    },
     Migrate {
         apply: bool,
+        #[serde(rename = "reviewId")]
+        review_id: String,
+        context: u64,
     },
 }
 
@@ -290,7 +311,9 @@ impl Command {
             | Self::Rules { context, .. }
             | Self::Withdraw { context, .. }
             | Self::Forget { context }
-            | Self::Settings { context, .. } => Some(*context),
+            | Self::Settings { context, .. }
+            | Self::ReviewMigration { context }
+            | Self::Migrate { context, .. } => Some(*context),
             _ => None,
         }
     }

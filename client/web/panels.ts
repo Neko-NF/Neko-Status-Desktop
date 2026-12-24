@@ -17,7 +17,7 @@ function row(id: string, glyph: Icon, title: string, detail = '') {
     ${icon(glyph,19)}<span class="grow"><b>${title}</b>${detail ? `<small>${detail}</small>` : ''}</span>${icon('right',15)}</button>`;
 }
 
-const themes = { system:'跟随系统', light:'浅色', dark:'深色' };
+export const themes = { system:'跟随系统', light:'浅色', dark:'深色' };
 const symbols = { system:'system', light:'sun', dark:'moon' } as const;
 const channels = { stable:'稳定版', beta:'测试版', nightly:'每日构建' };
 const engines = { electron: 'Electron', tauri: 'Rust · Tauri', native: 'Rust' };
@@ -53,7 +53,7 @@ export function preferences(s: Snapshot) {
     <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
     ${s.paired || s.lockedCredential ? row('forget','link','管理配对',escape(s.endpoint)) : ''}
   </section>`;
-  const migration = s.legacy === 'available' || s.legacy === 'damaged';
+  const migration = ['available','damaged','dismissed'].includes(s.legacy);
   return `<section>
     ${s.storageWarning ? '<h2 class="section-name">本机设置未能读取或保存</h2><p>请检查磁盘空间和配置目录的读写权限。保留原文件，修复后重试。</p>' : ''}
     <h2 class="section-name">连接与隐私</h2>
@@ -100,8 +100,11 @@ export function pairingInfo(s: Snapshot) {
     <p class="fine">不影响排除名单，不会注销远端设备、吊销服务器密钥或删除已上传的内容。</p>`;
 }
 
-export function handoff(s: Snapshot) {
+export function priorFeatures(features: Snapshot['priorFeatures']) {
   const old = { activity: '关注与通知', screen: '图像', stream:'直播', diagnostics:'诊断', lab:'界面实验', automatic:'自动任务' };
+  return features.length ? `<p class="fine">旧版曾开启${features.map(x => old[x]).join('、')}。这些功能不会在这里启动。</p>` : '';
+}
+export function handoff(s: Snapshot, canPreview: boolean) {
   const reason = { clear:'未发现已知旧版冲突', running:'旧版或活动代理仍在运行', configured:'检测到旧版启动项', unknown:'无法确定旧版运行状态' };
   const help = {
     clear: '可以继续使用本版本。重新打开旧版可能自动分享，切换前请先暂停并退出本版本。',
@@ -109,15 +112,16 @@ export function handoff(s: Snapshot) {
     configured: '请先在 Windows 启动应用中核对旧版和活动代理。即使已禁用，系统仍可能保留启动项。重新打开旧版可能自动分享。',
     unknown: '未能完整检查进程或启动项。请在任务管理器中核对旧版和活动代理，再重新检查。',
   };
-  const migrating = s.legacy === 'available' || s.legacy === 'damaged';
+  const migrating = ['available','damaged','dismissed'].includes(s.legacy);
   return `<h2 class="question">${reason[s.previous]}</h2>
     <p>${help[s.previous]}</p>
     ${s.previous !== 'clear' ? '<p class="fine">只要仍有冲突或无法确认，本版本就不会开始分享。旧版的任务需要单独停止。</p>' : ''}
     ${button('recheck','重新检查','inline','retry',16)}
     ${migrating ? `<h2 class="section-name">旧设置</h2>
-      <p>${s.legacy === 'damaged' ? '设置损坏或排除规则无法识别，已保留原文件。请先备份，恢复后重开 Neko。打开旧版可能自动分享。'
+      <p>${s.legacy === 'damaged' ? '旧设置损坏或排除规则无法识别，已保留原文件。请先备份，修复后重新读取。打开旧版可能自动分享。'
        : '只导入支持的外观、发送间隔和排除名单。名单合并，其余支持的偏好会覆盖本机对应设置。'}</p>
-      ${s.priorFeatures.length ? `<p>曾使用的旧功能包括${s.priorFeatures.map(x => old[x]).join('、')}。</p>` : ''}
+      ${canPreview ? row('review-import','archive',s.legacy === 'damaged' ? '重新读取旧设置' : '预览导入偏好','先比较改动，确认后才会写入') : ''}
+      ${priorFeatures(s.priorFeatures)}
       <p class="fine">不导入服务器、密钥或分享授权。不会启动旧版的代理、推流或诊断任务，原配置保持不变。</p>
       ${active(s.stage) ? '<p>请先暂停分享，再处理导入。</p>' : ''}
       ${s.lockedCredential ? '<p>请先处理受锁凭据。</p>' : ''}` : ''}`;
@@ -162,6 +166,7 @@ export function confirmChange(s: Snapshot, undo: boolean) {
   return `<h2 class="question">${undo ? '回退至上一版本？' : `安装 ${escape(s.update.version ?? '')}？`}</h2>
     <p>将再次核验安装包，验证成功后 Neko 会退出并交给安装程序。升级失败时，保留当前安装目录和设置才能手动恢复。</p>
     ${active(s.stage) ? '<p class="warning">请先暂停分享。</p>' : ''}
+    ${undo ? '<p>回退只更换程序版本，不会撤销导入的偏好，也不会启动旧版客户端。</p>' : ''}
     <p class="fine">安装过程不会开启分享。如需使用旧版，请先关闭当前版本的自启并退出。</p>`;
 }
 export function shortcuts(s: Snapshot) {

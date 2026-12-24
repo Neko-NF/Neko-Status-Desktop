@@ -7,7 +7,7 @@ fn store_can_stay_on_one_actor() {
 }
 
 use super::vault::Vault;
-use crate::model::{Channel, Theme};
+use crate::model::{Channel, MigrationSource, Theme};
 use serde_json::json;
 use std::{fs, sync::Mutex};
 use tempfile::TempDir;
@@ -43,6 +43,11 @@ struct Fixture {
     store: Store,
 }
 
+fn migrate(store: &Store, apply: bool) -> Result<Profile, Issue> {
+    let review = store.review_migration(4)?;
+    store.migration(apply, &review.review_id, 4, || Ok(()))
+}
+
 fn setup() -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("独立目录");
@@ -56,6 +61,7 @@ fn setup() -> Fixture {
         vault: Some(Box::<Memory>::default()),
         incomplete: AtomicBool::new(false),
         observed: Mutex::new(None),
+        pending: Mutex::new(None),
     };
     Fixture {
         _root: root,
@@ -109,7 +115,7 @@ fn first_read_and_failed_migration_have_no_writes() {
     assert!(state.profile.key.is_none() && state.profile.excluded.is_empty());
     assert!(state.prior_features.is_empty() && !state.warning && !state.locked);
     assert_eq!(state.legacy, Legacy::None);
-    assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+    assert!(matches!(migrate(&f.store, true), Err(Issue::Legacy)));
     assert!(!f.folder.exists());
 }
 
@@ -133,7 +139,7 @@ fn all_shared_profiles_migrate_once_and_only_copy_the_allowlist() {
         assert!(state.profile.key.is_none() && state.profile.excluded.is_empty());
         assert!(!state.warning && !state.locked && !f.folder.exists());
 
-        let p = f.store.migration(true).unwrap();
+        let p = migrate(&f.store, true).unwrap();
         assert!(p.key.is_none());
         assert_eq!(p.migration, Some(Legacy::Imported));
         assert_eq!(p.endpoint, DEFAULT_ENDPOINT);
@@ -153,11 +159,11 @@ fn all_shared_profiles_migrate_once_and_only_copy_the_allowlist() {
         let before = fs::read(&f.primary).unwrap();
         fs::write(&f.old, "broken").unwrap();
         assert_eq!(
-            f.store.migration(false).unwrap().migration,
+            migrate(&f.store, false).unwrap().migration,
             Some(Legacy::Imported)
         );
         assert_eq!(
-            f.store.migration(true).unwrap().migration,
+            migrate(&f.store, true).unwrap().migration,
             Some(Legacy::Imported)
         );
         assert_eq!(fs::read(&f.primary).unwrap(), before);
@@ -170,13 +176,181 @@ fn explicit_dismissal_persists_across_restarts() {
     let f = setup();
     let old = br#"{"themeMode":"dark","privacyRules":["Skip.exe"]}"#;
     fs::write(&f.old, old).unwrap();
-    f.store.migration(false).unwrap();
+    migrate(&f.store, false).unwrap();
     let restarted = Store::new(f.folder, vec![f.old.clone()]);
     assert_eq!(restarted.read().legacy, Legacy::Dismissed);
-    let p = restarted.migration(true).unwrap();
-    assert_eq!(p.prefs, Preferences::default());
-    assert!(p.excluded.is_empty());
+    let review = restarted.review_migration(4).unwrap();
+    assert_eq!(review.added, ["Skip.exe"]);
+    assert_eq!(restarted.read().legacy, Legacy::Dismissed);
+    let p = restarted
+        .migration(true, &review.review_id, 4, || Ok(()))
+        .unwrap();
+    assert_eq!(p.prefs.theme, Theme::Dark);
+    assert_eq!(p.excluded, ["Skip.exe"]);
     assert_eq!(fs::read(f.old).unwrap(), old);
+}
+
+#[test]
+fn migration_review_contains_only_effective_settings_and_new_names() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let original = fs::read(&f.primary).unwrap();
+    fs::write(
+        &f.old,
+        json!({
+            "deviceKey":"synthetic-key","serverUrlProd":"https://synthetic.example",
+            "privacyRules":["PRIVATE.EXE","第二.exe","第二.EXE"],"enableScreenshot":true,
+            "themeMode":"auto","reportInterval":17,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut view = f.store.review_migration(12).unwrap();
+    assert_eq!(
+        uuid::Uuid::parse_str(&view.review_id)
+            .unwrap()
+            .get_version_num(),
+        4
+    );
+    assert_eq!(
+        serde_json::to_value(&view).unwrap(),
+        json!({
+            "reviewId":view.review_id,"source":"primary","theme":"system",
+            "interval":paired().prefs.interval,"added":["第二.exe"],"priorFeatures":["screen"],
+        })
+    );
+    assert_eq!(fs::read(&f.primary).unwrap(), original);
+    assert!(!f.backup.exists());
+    view.added.clear();
+    view.theme = Theme::Light;
+    let done = f
+        .store
+        .migration(true, &view.review_id, 12, || Ok(()))
+        .unwrap();
+    assert_eq!(done.excluded, ["Private.exe", "第二.exe"]);
+    assert_eq!(done.prefs.theme, Theme::System);
+    assert!(done.key == paired().key);
+    assert_eq!(
+        f.store.review_migration(12).unwrap().source,
+        MigrationSource::Imported
+    );
+    assert!(
+        !fs::read_to_string(f.primary)
+            .unwrap()
+            .contains(&view.review_id)
+    );
+}
+
+#[test]
+fn migration_review_requires_the_latest_id_context_and_both_target_copies() {
+    let f = setup();
+    f.store.write(&Profile::default()).unwrap();
+    f.store.write(&Profile::default()).unwrap();
+    fs::write(&f.old, r#"{"privacyRules":["Private.exe"]}"#).unwrap();
+    let original = fs::read(&f.primary).unwrap();
+    let confirm = |id: &str, context| f.store.migration(true, id, context, || Ok(()));
+    let prior = f.store.review_migration(7).unwrap();
+    let current = f.store.review_migration(7).unwrap();
+    assert_ne!(prior.review_id, current.review_id);
+    assert!(matches!(confirm(&prior.review_id, 7), Err(Issue::Stale)));
+    assert!(matches!(confirm(&current.review_id, 8), Err(Issue::Stale)));
+    assert!(matches!(confirm(&current.review_id, 7), Err(Issue::Stale)));
+    let edited = f.store.review_migration(7).unwrap();
+    f.store
+        .write(&Profile {
+            excluded: vec!["Recent.exe".into()],
+            ..Profile::default()
+        })
+        .unwrap();
+    assert!(matches!(confirm(&edited.review_id, 7), Err(Issue::Stale)));
+    assert!(!f.store.storage_blocked());
+    f.store.write(&Profile::default()).unwrap();
+    for path in [&f.backup, &f.primary] {
+        let view = f.store.review_migration(7).unwrap();
+        let mut changed = fs::read(path).unwrap();
+        changed.push(b' ');
+        fs::write(path, &changed).unwrap();
+        let expected = if path == &f.backup {
+            Issue::Stale
+        } else {
+            Issue::Storage
+        };
+        assert_eq!(confirm(&view.review_id, 7).err(), Some(expected));
+        assert_eq!(f.store.storage_blocked(), path == &f.primary);
+        assert_eq!(fs::read(path).unwrap(), changed);
+        if path == &f.backup {
+            assert_eq!(fs::read(&f.primary).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn migration_review_rejects_new_higher_priority_files_or_changed_source_bytes() {
+    let mut f = setup();
+    let other = f.old.with_extension("other");
+    f.store.legacy_files.push(other.clone());
+    let old = r#"{"privacyRules":["Private.exe"]}"#;
+    let confirm = |id: &str, apply| f.store.migration(apply, id, 8, || Ok(()));
+    assert_eq!(
+        f.store.review_migration(8).unwrap().source,
+        MigrationSource::Missing
+    );
+    for (path, source) in [
+        (files::backup(&other), MigrationSource::OtherBackup),
+        (other, MigrationSource::Other),
+        (files::backup(&f.old), MigrationSource::Backup),
+        (f.old.clone(), MigrationSource::Primary),
+    ] {
+        let prior = f.store.review_migration(8).unwrap();
+        fs::write(&path, old).unwrap();
+        assert!(matches!(
+            confirm(&prior.review_id, false),
+            Err(Issue::Stale)
+        ));
+        let view = f.store.review_migration(8).unwrap();
+        assert_eq!(view.source, source);
+        fs::write(&path, old.replace("Private", "Revised")).unwrap();
+        assert!(matches!(confirm(&view.review_id, true), Err(Issue::Stale)));
+        fs::write(path, old).unwrap();
+    }
+    let view = f.store.review_migration(8).unwrap();
+    fs::write(&f.old, "{").unwrap();
+    assert!(matches!(confirm(&view.review_id, true), Err(Issue::Stale)));
+    assert!(!f.folder.exists());
+}
+
+#[test]
+fn migration_rechecks_source_and_authorization_before_each_rename() {
+    for change_source in [true, false] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        f.store.write(&paired()).unwrap();
+        fs::write(&f.old, r#"{"privacyRules":["Other.exe"]}"#).unwrap();
+        let before = fs::read(&f.primary).unwrap();
+        let review = f.store.review_migration(3).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let commit = || {
+            f.store.migration(true, &review.review_id, 3, || {
+                calls.set(calls.get() + 1);
+                if change_source {
+                    fs::write(&f.old, r#"{"privacyRules":[]}"#).unwrap();
+                } else if calls.get() == 2 {
+                    return Err(Issue::Cancelled);
+                }
+                Ok(())
+            })
+        };
+        let issue = if change_source {
+            Issue::Stale
+        } else {
+            Issue::Cancelled
+        };
+        assert_eq!(commit().err(), Some(issue));
+        assert_eq!(calls.get(), if change_source { 1 } else { 2 });
+        assert!(matches!(commit(), Err(Issue::Stale)));
+        assert_eq!(fs::read(&f.primary).unwrap(), before);
+        assert_eq!(json_from(&f.backup)["excluded"], json!(paired().excluded));
+    }
 }
 
 #[test]
@@ -197,8 +371,12 @@ fn legacy_backup_not_another_account_and_no_repair_on_read() {
     f.store.legacy_files.push(second);
     let found = f.store.read();
     assert_eq!(found.legacy, Legacy::Available);
-    assert!(found.warning);
-    let p = f.store.migration(true).unwrap();
+    assert!(!found.warning);
+    assert_eq!(
+        f.store.review_migration(4).unwrap().source,
+        MigrationSource::Backup
+    );
+    let p = migrate(&f.store, true).unwrap();
     assert_eq!(p.prefs.theme, Theme::Light);
     assert_eq!(p.excluded, ["第一.exe"]);
     assert!(p.key.is_none());
@@ -228,8 +406,12 @@ fn reject_unreadable_legacy(data: Option<&[u8]>) {
         }
         let state = f.store.read();
         assert_eq!(state.legacy, Legacy::Damaged);
-        assert!(state.warning && !state.storage_blocked && state.prior_features.is_empty());
-        assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+        assert!(!state.warning && !state.storage_blocked && state.prior_features.is_empty());
+        assert_eq!(
+            f.store.review_migration(4).unwrap().source,
+            MigrationSource::Damaged
+        );
+        assert!(matches!(migrate(&f.store, true), Err(Issue::Legacy)));
         assert!(!f.folder.exists());
         if let Some(bytes) = data {
             assert!(fs::read(target).unwrap() == bytes);
@@ -238,7 +420,7 @@ fn reject_unreadable_legacy(data: Option<&[u8]>) {
         }
         assert_eq!(fs::read_to_string(second).unwrap(), weak);
         fs::write(target, strict).unwrap();
-        assert_eq!(f.store.migration(true).unwrap().excluded, ["Private.exe"]);
+        assert_eq!(migrate(&f.store, true).unwrap().excluded, ["Private.exe"]);
     }
 }
 
@@ -274,10 +456,11 @@ fn malformed_unknown_oversized_or_non_utf8_legacy_is_never_imported() {
         fs::write(&f.old,&data).unwrap();
         let state=f.store.read();
         assert_eq!(state.legacy,Legacy::Damaged);
-        assert!(state.warning);
-        assert!(matches!(f.store.migration(true),Err(Issue::Legacy)));
+        assert!(!state.warning);
+        assert_eq!(f.store.review_migration(4).unwrap().source, MigrationSource::Damaged);
+        assert!(matches!(migrate(&f.store, true),Err(Issue::Legacy)));
         assert!(!f.primary.exists());
-        assert_eq!(f.store.migration(false).unwrap().migration,Some(Legacy::Dismissed));
+        assert_eq!(migrate(&f.store, false).unwrap().migration,Some(Legacy::Dismissed));
         assert_eq!(fs::read(f.old).unwrap(),data);
     }
 }
@@ -298,7 +481,7 @@ fn invalid_or_ambiguous_rules_block_fallback_to_weaker_backup() {
         fs::write(&f.old, &doc).unwrap();
         fs::write(files::backup(&f.old), r#"{"privacyRules":[]}"#).unwrap();
         assert_eq!(f.store.read().legacy, Legacy::Damaged);
-        assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+        assert!(matches!(migrate(&f.store, true), Err(Issue::Legacy)));
         assert!(!f.folder.exists());
     }
 }
@@ -331,8 +514,12 @@ fn duplicate_legacy_members_or_excessive_structure_stop_the_entire_search() {
             fs::write(files::backup(&f.old), backup).unwrap();
             let state = f.store.read();
             assert_eq!(state.legacy, Legacy::Damaged);
-            assert!(state.warning && state.prior_features.is_empty());
-            assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+            assert!(!state.warning && state.prior_features.is_empty());
+            assert_eq!(
+                f.store.review_migration(4).unwrap().source,
+                MigrationSource::Damaged
+            );
+            assert!(matches!(migrate(&f.store, true), Err(Issue::Legacy)));
             assert!(!f.folder.exists());
             assert_eq!(fs::read_to_string(&f.old).unwrap(), main);
             assert_eq!(fs::read_to_string(files::backup(&f.old)).unwrap(), backup);
@@ -355,7 +542,7 @@ fn legacy_names_are_local_to_each_object_and_string_contents_are_not_keys() {
     assert!(!state.warning);
     assert_eq!(state.legacy, Legacy::Available);
     assert_eq!(state.prior_features, [PriorFeature::Stream]);
-    assert_eq!(f.store.migration(true).unwrap().excluded, ["Private.exe"]);
+    assert_eq!(migrate(&f.store, true).unwrap().excluded, ["Private.exe"]);
 }
 
 #[test]
@@ -375,7 +562,7 @@ fn import_combines_restrictions_and_preserves_destination_key_channel_and_motion
         .to_string(),
     )
     .unwrap();
-    f.store.migration(true).unwrap();
+    migrate(&f.store, true).unwrap();
     let after = f.store.read().profile;
     assert_eq!(
         after.prefs,
@@ -396,7 +583,8 @@ fn union_overflow_fails_without_discarding_a_rule_or_overwriting_the_profile() {
     f.store.write(&paired()).unwrap();
     let before = fs::read(&f.primary).unwrap();
     fs::write(&f.old, json!({"privacyRules":names()}).to_string()).unwrap();
-    assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+    assert_eq!(f.store.review_migration(4).unwrap().added.len(), 64);
+    assert!(matches!(migrate(&f.store, true), Err(Issue::Legacy)));
     assert_eq!(fs::read(&f.primary).unwrap(), before);
     assert!(!f.backup.exists());
 }
@@ -435,7 +623,7 @@ fn missing_vault_is_not_an_instruction_to_forget() {
     let state = f.store.read();
     assert!(state.profile.key.is_none() && state.locked && state.warning);
     for apply in [true, false] {
-        assert!(matches!(f.store.migration(apply), Err(Issue::Secret)));
+        assert!(matches!(migrate(&f.store, apply), Err(Issue::Secret)));
     }
     assert_eq!(f.store.write(&paired()), Err(Issue::Secret));
     assert_eq!(fs::read(f.primary).unwrap(), before);
@@ -510,7 +698,7 @@ fn non_utf8_profiles_block_replacement_but_truncated_utf8_allows_explicit_recove
         let state = f.store.read();
         assert!(state.warning && state.storage_blocked && state.profile.key.is_none());
         assert_eq!(state.profile.excluded, expected.excluded);
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(fs::read(&f.primary).unwrap(), primary);
         assert_eq!(fs::read(&f.backup).unwrap(), backup);
 
@@ -519,7 +707,7 @@ fn non_utf8_profiles_block_replacement_but_truncated_utf8_allows_explicit_recove
         assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
         let reopened = Store::new(f.folder, vec![]);
         assert!(!reopened.read().storage_blocked);
-        let recovered = reopened.migration(false).unwrap();
+        let recovered = migrate(&reopened, false).unwrap();
         assert!(recovered.key.is_none());
         assert_eq!(recovered.excluded, ["Private.exe"]);
         assert_eq!(recovered.migration, Some(Legacy::Dismissed));
@@ -549,7 +737,7 @@ fn ambiguous_primaries_cannot_authorize_a_key_or_replace_either_copy() {
         assert_eq!(state.profile.excluded, ["Private.exe"]);
         assert_eq!(f.store.check_pairing(&state.profile), Err(Issue::Storage));
         assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), ambiguous);
         assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup);
     }
@@ -587,7 +775,7 @@ fn duplicate_fields_discovered_after_a_clean_read_block_preflight_and_writes() {
             }
             let state = f.store.read();
             assert!(state.warning && state.storage_blocked && state.profile.key.is_none());
-            assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+            assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
             assert_eq!(fs::read_to_string(path).unwrap(), ambiguous);
         }
     }
@@ -603,7 +791,7 @@ fn malformed_primary_with_protected_field_stays_locked_after_recovery() {
     fs::write(&f.primary, damaged.to_string()).unwrap();
     let state = f.store.read();
     assert!(state.profile.key.is_none() && state.warning && state.locked);
-    assert!(matches!(f.store.migration(false), Err(Issue::Secret)));
+    assert!(matches!(migrate(&f.store, false), Err(Issue::Secret)));
     f.store.write(&Profile::default()).unwrap();
     assert!(!f.store.read().locked);
 }
@@ -627,7 +815,7 @@ fn forgetting_a_key_recovers_v1_rules_without_using_damaged_settings() {
         assert_eq!(state.profile.excluded, ["Private.exe"]);
         assert_eq!(state.profile.prefs, Preferences::default());
         assert_eq!(state.profile.endpoint, DEFAULT_ENDPOINT);
-        assert!(matches!(f.store.migration(false), Err(Issue::Secret)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Secret)));
         assert_eq!(f.store.check_pairing(&state.profile), Err(Issue::Storage));
         assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), data.to_string());
@@ -705,7 +893,7 @@ fn unknown_settings_or_unrecoverable_rules_preserve_both_files() {
         assert!(state.warning && state.storage_blocked && state.locked);
         assert!(state.profile.key.is_none());
         assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), main.to_string());
         assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup.to_string());
     }
@@ -744,7 +932,7 @@ fn stale_recovery_cannot_replace_a_new_primary_or_changed_backup() {
         let file = if fallback { &f.backup } else { &f.primary };
         fs::write(file, changed.to_string()).unwrap();
         assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(f.store.write(&state.profile), Err(Issue::Storage));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), main.to_string());
         assert_eq!(fs::read_to_string(&f.backup).unwrap(), backup.to_string());
@@ -1004,9 +1192,9 @@ fn temporarily_unreadable_source_never_turns_defaults_into_a_replacement() {
         view.profile.prefs.theme = Theme::Light;
         assert_eq!(f.store.check_pairing(&view.profile), Err(Issue::Storage));
         assert_eq!(f.store.write(&view.profile), Err(Issue::Storage));
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(live.write(&view.profile), Err(Issue::Storage));
-        assert!(matches!(live.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&live, false), Err(Issue::Storage)));
         drop(live);
         assert!(f.store.read().warning);
         assert_eq!(fs::read(&f.primary).unwrap(), before);
@@ -1061,7 +1249,7 @@ fn refuse_collisions_with_old_files_or_aliases_even_on_dismissal() {
             f.store.check_pairing(&Profile::default()),
             Err(Issue::Storage)
         );
-        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(matches!(migrate(&f.store, false), Err(Issue::Storage)));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), old);
         assert!(!f.backup.exists());
     }

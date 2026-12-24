@@ -370,6 +370,16 @@ section:first-child > .section-name:first-child { margin-top: 0; }
 .settings .option.startup-locked { opacity: 1; align-items: center; padding-bottom: 3px; color: var(--soft); }
 .question { font-size: 20px; margin: 8px 0 12px; }
 #recheck { margin-top: 8px; }
+.migration-diff { width: 100%; border-collapse: collapse; margin: 8px 0 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.migration-diff th, .migration-diff td { width: 33.33%; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.migration-diff thead, .migration-diff tbody td { font-size: 13px; color: var(--soft); }
+.migration-diff tbody th { text-align: left; font-weight: 550; }
+.migration-diff tbody td.changed { color: var(--accent); font-weight: 620; }
+.added-rules { margin: 2px 0 10px; }
+.added-rules summary { color: var(--accent); list-style: none; cursor: pointer; display: flex; align-items: center; gap: 5px; min-height: 38px; font-size: 13px; }
+.added-rules summary::-webkit-details-marker { display: none; }
+.added-rules[open] summary svg { transform: rotate(90deg); }
+.added-rules summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 5px; }
 .version { display: flex; align-items: center; gap: 14px; padding: 8px 0 22px; }
 .seal { display: grid; place-items: center; width: 49px; height: 49px; border-radius: 16px; color: var(--accent); background: var(--tint); }
 .version h2 { font-size: 19px; }
@@ -505,6 +515,10 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   #destination { margin-bottom: 3px; }
 }
 @media (max-height: 488px) {
+  [data-page="migration"] .question { margin: 0 0 5px; font-size: 18px; }
+  [data-page="migration"] #panel .warning { line-height: 1.5; }
+  .migration-diff { margin: 3px 0; }
+  .migration-diff th, .migration-diff td { padding-block: 4px; }
   .scene { height: 94px; }
   .metrics .metric-name { font-size: 12px; }
   .metrics .overline h2 { font-size: 13px; }

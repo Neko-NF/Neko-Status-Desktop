@@ -154,3 +154,25 @@ node scripts/visual-review/check-permission-rows.mjs
 - 账号配对先交代发送的字段，验证后仍需单独确认范围。超过边界的地址、用户名、密钥和程序名不能取前缀提交。特地在一个完整、可解析的 255 字符地址后再粘贴域名后缀，断言不会派发配对。多行粘贴拒绝后必须重新输入，防止意外使用旧地址。
 - [没有送达证据](evidence/window/authorization-rejected-light.png)和可能已经收到内容的停发提示分开。[旧版本仍可能运行](evidence/window/old-light-344.png)时，文案限定在本版本。移除保存密钥遇到存储错误时，停发并说明磁盘记录可能还在，引导检查目录和重试，不能以成功状态或普通授权过期覆盖。
 - 复拍 111 个场景，自动无障碍扫描 62 次。另以合成桥模拟持久化失败与过长输入，并从独立新配置启动真实 Electron 进行回环冒烟。原生窗口复测在[同一套用户任务](rust-window.md)下另行执行。
+
+## 旧偏好交接中的两次点击
+
+|首次测量|修订后|确认内容|
+|---|---|---|
+|![第一轮预览入口在页脚](evidence/window/before-fix/migration-light.png)|![第二轮入口跟随旧设置说明](evidence/window/migration-light.png)|![当前值和导入结果分栏显示](evidence/window/migration-preview-light.png)|
+
+第一轮把“预览导入偏好”放在底部。进入核对页后，同一位置会出现“确认导入”或“不再提示”。重复单击有可能提交原本只想查看的改动。第二轮将预览入口放在旧设置说明内。小窗实测检查了原点击点与新按钮的位置，重放第二次点击并断言没有 `migrate` 命令。确认页上方列出本机和导入后的三个结果，未改变的值直接标为“不变”。对非主文件来源额外要求核对，超出 64 项时不提供导入。
+
+|Rust 原生，展开名单|Rust 原生，历史备份|Web，历史备份|
+|---|---|---|
+|![展开两个新增应用](evidence/native/import-expanded.png)|![备份的额外核对](evidence/native/import-backup.png)|![辅助技术可读的勾选](evidence/window/migration-other-dark.png)|
+
+[最小窗](evidence/native/import-short.png)使用同一滚动区。程序名只有手动展开才可见。返回、重新读取和收起窗口均不会继承上一轮勾选。页面使用合成名称，主备切换、同长度修改与重放拒绝见[迁移验证](rust-store.md)。
+
+### 备份来源与小窗
+
+|调整前|调整后|原生重新核对|
+|---|---|---|
+|![原表格遮住名单入口](evidence/window/before-fix/migration-other-dark-344.png)|![紧凑行距下整行入口可见](evidence/window/migration-other-dark-344.png)|![原生窗口的备份提醒和独立取消按钮](evidence/native/review-other-backup.png)|
+
+344 × 401 下，首版 Web 名单入口下沿为 392.8，超过正文下沿 336。缩短警示、调小表头与数值行间距后下沿为 306.1。原生窗口同步减小短窗表格的行高。此前跳过后重新打开，两个“返回”共用标识，真实光栅测试报告控件冲突。修订后取消按钮单独命名，新增回归对主设置、备份及历史备份检查完整命中区。

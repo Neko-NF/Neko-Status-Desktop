@@ -1,6 +1,7 @@
 //! Transient interaction state. None of this type is serialized. The service
 //! alone owns grants, credentials, persistence, retries and upload clocks.
 mod home;
+mod migration;
 mod panels;
 mod privacy;
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub enum Route {
     Access,
     Forget,
     Handoff,
+    ImportReview,
     Updates,
     Install,
     Rollback,
@@ -49,6 +51,7 @@ impl Route {
             Access => "查看与撤回",
             Forget => "管理配对",
             Handoff => "旧版交接",
+            ImportReview => "核对导入内容",
             Updates => "版本与更新",
             Install => "准备安装",
             Rollback => "回退上一版本",
@@ -98,6 +101,7 @@ impl Default for TrialData {
 pub enum Finish {
     Stay,
     LoginItem,
+    Reviewed,
     Verified,
     Linked,
     Installer,
@@ -132,6 +136,8 @@ pub struct Desk {
     grant: Grant,
     reveal_address: bool,
     trial: TrialData,
+    migration: Option<MigrationReview>,
+    confirmed_source: bool,
     opened_at: u64,
     info: Option<(&'static str, bool)>,
     tray_unavailable: bool,
@@ -167,7 +173,10 @@ impl Desk {
         self.accepting || (self.busy && matches!(self.place.page, Install | Rollback))
     }
     pub fn sensitive(&self) -> bool {
-        matches!(self.place.page, Pair | Consent | Trial | Forget)
+        matches!(
+            self.place.page,
+            Pair | Consent | Trial | Forget | ImportReview
+        )
     }
     fn send(&mut self, cmd: Command, finish: Finish) {
         if !self.busy
@@ -192,6 +201,8 @@ impl Desk {
     }
     fn retire(&mut self) {
         self.pairing = Pairing::default();
+        self.migration = None;
+        self.confirmed_source = false;
         self.info = None;
         self.busy = false;
         self.accepting = false;
@@ -343,6 +354,17 @@ impl Desk {
         self.recover_choice =
             matches!(after, Finish::Stay | Finish::LoginItem) && self.place.page == Preferences;
         if let Some(err) = reply.issue {
+            if self.place.page == ImportReview || matches!(after, Finish::Reviewed) {
+                if self.place.page == ImportReview {
+                    self.back(&reply.state);
+                }
+                match err {
+                    Issue::Stale => self.warn("设置已变化。请重新核对导入内容。"),
+                    Issue::Legacy => self.warn("无法完整导入，请检查旧设置和排除名单。"),
+                    other => self.fail(other),
+                }
+                return None;
+            }
             if matches!(after, Finish::LoginItem)
                 && matches!(err, Issue::Storage | Issue::Unavailable)
             {
@@ -370,6 +392,7 @@ impl Desk {
         }
         match after {
             Finish::Stay | Finish::LoginItem => {}
+            Finish::Reviewed => self.show_review(reply),
             Finish::Verified => {
                 if self.place.page == Pair
                     && reply.state.connecting
@@ -486,7 +509,7 @@ impl Desk {
         if (s.session_monitor_unavailable || s.storage_blocked)
             && (matches!(
                 self.place.page,
-                Pair | Consent | Updates | Install | Rollback
+                Pair | Consent | Updates | Install | Rollback | ImportReview
             ) || (self.place.page == Trial && self.trial.can_edit))
         {
             self.reset();
@@ -501,6 +524,13 @@ impl Desk {
         if self.place.page == Forget && !self.busy && self.opened_at != s.context {
             self.back(s);
             self.warn("配对或分享状态已变，请重新打开管理配对。");
+        }
+        if self.place.page == ImportReview
+            && !self.busy
+            && (self.opened_at != s.context || s.stage.active())
+        {
+            self.back(s);
+            self.warn("设置已变化。请重新核对导入内容。");
         }
         self.shortcuts(&ctx, s);
         // Keep the complete frame on screen while a keyboard command is

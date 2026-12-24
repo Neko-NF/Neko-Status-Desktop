@@ -58,9 +58,9 @@ function scenario(kind: string) {
       scenario('paused');
       state.trayUnavailable = true;
       break;
-    case 'first': case 'legacy': case 'empty': case 'old': case 'locked':
+    case 'first': case 'legacy-other': case 'legacy': case 'empty': case 'old': case 'locked':
       Object.assign(state,{paired:false,saved:false,beforeReport:false,stage:'local',priorAck:false,scope:emptyScope(),receipts:[],lastAck:null,nextAt:null});
-      if (kind === 'legacy') Object.assign(state,{legacy:'available',priorFeatures:['diagnostics','activity','stream','screen']});
+      if (kind === 'legacy' || kind === 'legacy-other') Object.assign(state,{legacy:'available',priorFeatures:['diagnostics','activity','stream','screen']});
       if (kind === 'old') state.previous = 'configured';
       if (kind === 'locked') Object.assign(state,{lockedCredential:true,storageWarning:true,saved:true});
       if (kind === 'empty') state.samples = [];
@@ -200,7 +200,13 @@ const fixture: Bridge = {
         publish({update:{...emptyUpdate(),phase:'checking'}});
         timer = window.setTimeout(() => publish({update:{...emptyUpdate(),phase:'current'}}),850); break;
       case 'startup': publish({startup:c.enabled}); break;
-      case 'migrate': publish({legacy:c.apply ? 'imported' : 'dismissed',context:state.context+1}); break;
+      case 'reviewMigration': return {state:clone(),migration:{
+        source:name === 'legacy-other' ? 'otherBackup' : 'primary',theme:'dark',interval:30,
+        priorFeatures:state.priorFeatures,added:['Notes.exe','私人日记.exe'],reviewId:'120ab000-0000-4444-8a00-000000000000',
+      }};
+      case 'migrate': publish({legacy:c.apply ? 'imported' : 'dismissed',context:state.context+1,priorFeatures:[],
+        ...(c.apply ? {prefs:{...state.prefs,theme:'dark' as const,interval:30 as const},
+          scope:{...state.scope,excluded:[...state.scope.excluded,'Notes.exe','私人日记.exe']}} : {})}); break;
       case 'recheck': publish({previous:'clear'}); break;
       case 'hide': case 'exit': window.dispatchEvent(new CustomEvent('demo-action',{detail:c.kind})); break;
     }

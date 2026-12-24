@@ -31,7 +31,7 @@ function local() {
       checkPairing: () => {},
       read: () => ({ legacy: 'none', priorFeatures: [], warning: false, storageBlocked: false, locked: false,
         profile: { prefs: { ...DEFAULTS }, migration: null, key: 'synthetic', endpoint: 'https://a.example', excluded: [] } }),
-      write: () => {}, migration: () => assert.fail('unexpected migration'),
+      write: () => {}, reviewMigration: () => assert.fail('unexpected preview'), migration: () => assert.fail('unexpected migration'),
     },
     api: {
       pair: async command => command.secret, authorize: async () => {},

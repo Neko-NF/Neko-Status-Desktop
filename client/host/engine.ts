@@ -27,7 +27,7 @@ export interface Environment {
   notify(state: Snapshot): void;
   hide(): void;
   quit(): void;
-  store: Pick<Store, 'read' | 'write' | 'migration' | 'storageBlocked' | 'checkPairing'>;
+  store: Pick<Store, 'read' | 'write' | 'reviewMigration' | 'migration' | 'storageBlocked' | 'checkPairing'>;
   api: Pick<Protocol, 'pair' | 'authorize' | 'send' | 'exit'>;
   updater: Pick<Updater, 'run' | 'clear' | 'stop'>;
 }
@@ -523,7 +523,7 @@ export class Engine {
           : c.kind === 'forget' ? this.reductionFloor() : this.s.context;
         if (c.context < first || c.context > this.s.context) throw new Fault('stale');
       }
-      if (['rules','settings','startup','migrate','retry','checkUpdate','download','install','rollback'].includes(c.kind)
+      if (['rules','settings','startup','migrate','reviewMigration','retry','checkUpdate','download','install','rollback'].includes(c.kind)
           && !this.canPair()) throw new Fault('cancelled');
       switch (c.kind) {
         case 'read':
@@ -585,10 +585,19 @@ export class Engine {
           this.notify();
           break;
         }
-        case 'migrate': {
-          requireIdle(!active(this.s.stage) && !this.pairing);
+        case 'reviewMigration': {
+          requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
           if (this.s.lockedCredential) throw new Fault('secret');
-          this.profile = this.host.store.migration(c.apply);
+          const migration = this.host.store.reviewMigration(c.context);
+          if (!this.canPair()) throw new Fault('cancelled');
+          return { state: this.snapshot(), migration };
+        }
+        case 'migrate': {
+          requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
+          if (this.s.lockedCredential) throw new Fault('secret');
+          this.profile = this.host.store.migration(c.apply, c.reviewId, c.context, () => {
+            if (this.s.context !== c.context || !this.canPair()) throw new Fault('cancelled');
+          });
           this.s.prefs = this.profile.prefs;
           this.s.scope.excluded = this.profile.excluded;
           this.s.legacy = this.profile.migration ?? 'none';

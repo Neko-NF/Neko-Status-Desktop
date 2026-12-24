@@ -54,6 +54,7 @@ impl View<'_> {
                 Pair => this.pair(ui, body),
                 Consent => this.consent(ui, body),
                 Trial => this.trial(ui, body),
+                ImportReview => this.migration_page(ui, body),
                 Access => this.access(ui, body),
                 Updates => this.updates(ui, body),
                 Forget | Handoff | Help | Install | Rollback => this.explain(ui, body),
@@ -74,9 +75,10 @@ impl View<'_> {
     fn footer(&mut self, ui: &mut Ui, row: Rect, page: Route) {
         let s = self.s;
         let active = s.stage.active();
-        let idle =
-            !active && !s.locked_credential && !s.session_monitor_unavailable && !s.storage_blocked;
-        let migrating = idle && matches!(s.legacy, Legacy::Available | Legacy::Damaged);
+        if page == ImportReview {
+            self.migration_footer(ui, row);
+            return;
+        }
         let pair_busy = s.connecting || self.d.busy;
         let link = self.d.stack.last().is_some_and(|v| v.page == Consent);
         let primary = match page {
@@ -124,15 +126,7 @@ impl View<'_> {
                 Main,
             )
             .enabled(!self.d.busy),
-            Handoff => {
-                if migrating && s.legacy == Legacy::Available {
-                    Target::new("导入偏好", "archive", Main)
-                } else if migrating {
-                    Target::new("不再提示", "", Quiet)
-                } else {
-                    Target::new("返回上一级", "", Main)
-                }
-            }
+            Handoff => Target::new("返回上一级", "", Quiet),
             Forget => Target::new("移除本机配对", "", Destructive)
                 .enabled(s.paired || s.locked_credential),
             Install | Rollback => Target::new(
@@ -158,9 +152,7 @@ impl View<'_> {
             _ => return,
         };
         let mut right = row;
-        if matches!(page, Pair | Consent | Forget | Install | Rollback)
-            || (page == Handoff && migrating && s.legacy == Legacy::Available)
-        {
+        if matches!(page, Pair | Consent | Forget | Install | Rollback) {
             let left = rect(
                 row.left(),
                 row.top(),
@@ -168,7 +160,6 @@ impl View<'_> {
                 row.height(),
             );
             let secondary = match page {
-                Handoff => "不再提示",
                 Pair if pair_busy && !self.d.accepting => "取消验证",
                 Consent if self.d.busy => "立即停发",
                 _ => "取消",
@@ -178,14 +169,7 @@ impl View<'_> {
                 left,
                 Target::new(secondary, "", Quiet).enabled(!self.d.committed()),
             ) {
-                if page == Handoff {
-                    self.d.send(
-                        Command::Migrate { apply: false },
-                        Finish::Home("已保留旧文件，不再提示导入。"),
-                    );
-                } else {
-                    self.d.back(s);
-                }
+                self.d.back(s);
                 return;
             }
             right.set_left(left.right() + 12.);
@@ -216,16 +200,6 @@ impl View<'_> {
                     context: self.d.opened_at,
                 },
                 Finish::Home("已移除本机配对。"),
-            ),
-            Handoff if migrating => self.d.send(
-                Command::Migrate {
-                    apply: s.legacy == Legacy::Available,
-                },
-                Finish::Home(if s.legacy == Legacy::Available {
-                    "已导入偏好，分享仍关闭。"
-                } else {
-                    "已保留旧文件，不再提示导入。"
-                }),
             ),
             Handoff => self.d.back(s),
             Rollback => self.d.send(Command::Rollback {}, Finish::Installer),
@@ -422,14 +396,22 @@ impl View<'_> {
             Trial,
         );
         y += 57.;
-        if s.previous != Previous::Clear || matches!(s.legacy, Legacy::Available | Legacy::Damaged)
+        if s.previous != Previous::Clear
+            || matches!(
+                s.legacy,
+                Legacy::Available | Legacy::Damaged | Legacy::Dismissed
+            )
         {
             line(ui, lane(area, y, 0.), p.rule);
             self.link(
                 ui,
                 lane(area, y, 57.),
                 "旧版交接",
-                legacy(s.previous),
+                if s.previous == Previous::Clear {
+                    "可选择导入旧偏好"
+                } else {
+                    legacy(s.previous)
+                },
                 "archive",
                 Handoff,
             );
@@ -856,31 +838,44 @@ impl View<'_> {
                     self.d.request(Command::Recheck {});
                 }
                 y += 58.;
-                if matches!(s.legacy, Legacy::Available | Legacy::Damaged) {
+                if matches!(
+                    s.legacy,
+                    Legacy::Available | Legacy::Damaged | Legacy::Dismissed
+                ) {
                     y = title(ui, y, "旧设置");
                     y = body(
                         ui,
                         y,
                         if s.legacy == Legacy::Damaged {
-                            "设置损坏或排除规则无法识别，已保留原文件。请先备份，恢复后重开 Neko。打开旧版可能自动分享。"
+                            "旧设置损坏或排除规则无法识别，已保留原文件。请先备份，修复后重新读取。打开旧版可能自动分享。"
                         } else {
                             "仅导入支持的外观、发送间隔和排除名单。名单合并，其他支持的偏好会覆盖对应的本机设置。"
                         },
                     );
+                    // Keep the entry inside the scroll pane. A double-click on the
+                    // preview must not hit the next page's fixed commit button.
+                    if !s.stage.active()
+                        && !s.locked_credential
+                        && !s.connecting
+                        && !s.session_monitor_unavailable
+                        && !s.storage_blocked
+                    {
+                        let label = if s.legacy == Legacy::Damaged {
+                            "重新读取旧设置"
+                        } else {
+                            "预览导入偏好"
+                        };
+                        if self.button(
+                            ui,
+                            lane(area, y, 42.),
+                            Target::new(label, "archive", Quiet).enabled(!self.d.busy),
+                        ) {
+                            self.d.review_import(s);
+                        }
+                        y += 54.;
+                    }
                     if !s.prior_features.is_empty() {
-                        let names = s
-                            .prior_features
-                            .iter()
-                            .map(|item| match item {
-                                PriorFeature::Activity => "关注与通知",
-                                PriorFeature::Screen => "图像",
-                                PriorFeature::Stream => "直播",
-                                PriorFeature::Diagnostics => "诊断",
-                                PriorFeature::Lab => "界面实验",
-                                PriorFeature::Automatic => "自动任务",
-                            })
-                            .collect::<Vec<_>>()
-                            .join("、");
+                        let names = migration::former(&s.prior_features);
                         y = body(ui, y, &format!("曾使用的旧功能包括{names}。"));
                     }
                     y = body(
@@ -909,6 +904,13 @@ impl View<'_> {
                     y,
                     "会重新检查安装包和签名，验证通过后启动安装程序并退出本次会话。验证失败时保留当前版本。",
                 );
+                if self.d.place.page == Rollback {
+                    y = body(
+                        ui,
+                        y,
+                        "回退只更换程序版本，不会撤销导入的偏好，也不会启动旧版客户端。",
+                    );
+                }
                 y = body(ui, y, "继续前请保存工作。回退不保证保留新版专有偏好。");
                 if s.stage.active() {
                     y = body(ui, y, "请先暂停分享，再继续。");

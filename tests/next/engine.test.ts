@@ -35,6 +35,7 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean; stor
       read: () => ({ profile: structuredClone(profile), legacy: 'none', priorFeatures: [], warning: false,
         storageBlocked: false, locked: !!o.locked }),
       write: data => { logs.push('write'); Object.assign(profile, structuredClone(data)); },
+      reviewMigration: () => { throw new Fault('legacy'); },
       migration: () => { throw new Fault('legacy'); },
     },
     api: {
@@ -258,10 +259,12 @@ test('a newly incomplete migration blocks start with a saved key without interfe
   open().write({ ...profile, key: 'synthetic-saved' });
   const f = launch();
   assert.ok(f.state().paired && f.state().saved && !f.state().storageBlocked);
+  const preview = await f.edit('reviewMigration');
+  assert.ok(preview.migration);
   const preserved = join(folder, 'preserved');
   renameSync(primary, preserved);
   mkdirSync(primary);
-  const failed = await f.send('migrate', { apply: false });
+  const failed = await f.edit('migrate', { apply: false, reviewId:preview.migration.reviewId });
   assert.equal(failed.issue, 'storage');
   assert.ok(failed.state.storageBlocked && failed.state.storageWarning);
   rmdirSync(primary);
@@ -1002,7 +1005,8 @@ test('a hidden window cannot start new work, edit preferences or launch an insta
   for (const command of ['checkUpdate','install','rollback','download','retry']) {
     assert.equal((await f.send(command)).issue, 'cancelled');
   }
-  assert.equal((await f.send('migrate', { apply:true })).issue, 'cancelled');
+  assert.equal((await f.edit('reviewMigration')).issue, 'cancelled');
+  assert.equal((await f.edit('migrate', { apply:true, reviewId:'120ab000-0000-4444-8a00-000000000000' })).issue, 'cancelled');
   assert.equal((await f.send('startup', { enabled:true })).issue, 'cancelled');
   assert.equal((await f.edit('settings', { prefs:DEFAULTS })).issue, 'cancelled');
   assert.equal((await f.edit('rules', { excluded:['Private.exe'] })).issue, 'cancelled');
@@ -1038,4 +1042,48 @@ test('a new grant never inherits a successful delivery or its protected image du
   assert.deepEqual(ok.receipts.slice(1),first.receipts);
   await f.edit('forget');
   assert.equal(f.state().beforeReport,false);
+});
+
+test('migration is reviewed by one visible editor, never via a snapshot, and never resumes sharing', async t => {
+  const { folder, primary, profile } = localProfile(t);
+  const legacy = join(folder, 'synthetic-legacy');
+  const input = JSON.stringify({ themeMode:'dark', reportInterval:30, privacyRules:['PRIVATE.exe','Ideas.exe'],
+    deviceKey:'not-a-real-key', serverUrlProd:'https://legacy.invalid', enableScreenshot:true });
+  writeFileSync(legacy,input);
+  const store = new Store(folder,[legacy],null);
+  store.write(profile);
+  const before = readFileSync(primary);
+  const f = fixture({store});
+  const review = async () => {
+    const result = await f.edit('reviewMigration');
+    assert.ok(result.migration);
+    return result.migration;
+  };
+  const old = await review();
+  assert.deepEqual(old,{ reviewId:old.reviewId,source:'primary',theme:'dark',interval:30,
+    added:['Ideas.exe'],priorFeatures:['screen'] });
+  assert.doesNotMatch(JSON.stringify([old,f.state()]), /synthetic-legacy|legacy\.invalid|not-a-real-key/);
+  assert.doesNotMatch(JSON.stringify([f.shots,f.state()]), /Ideas\.exe|reviewId/);
+  assert.deepEqual(readFileSync(primary),before);
+  const apply = (reviewId: string) => f.edit('migrate',{apply:true,reviewId});
+  writeFileSync(legacy, input.replace('Ideas.exe','Other.exe'));
+  assert.equal((await apply(old.reviewId)).issue,'stale');
+  assert.deepEqual(readFileSync(primary),before);
+  const next = await review();
+  await f.send('hide');
+  f.clock.open = true;
+  assert.equal((await apply(next.reviewId)).issue,'stale');
+  assert.deepEqual(readFileSync(primary),before);
+  const current = await review();
+  assert.deepEqual(current.added,['Other.exe']);
+  const saved = await apply(current.reviewId);
+  assert.equal(saved.issue,undefined);
+  assert.equal(saved.state.legacy,'imported');
+  assert.equal(saved.state.paired,false);
+  assert.equal(saved.state.stage,'local');
+  assert.equal(saved.state.endpoint,profile.endpoint);
+  assert.deepEqual(saved.state.scope,{ title:false,screen:false,excluded:['Private.exe','Other.exe'] });
+  assert.deepEqual(saved.state.prefs,{ ...DEFAULTS, theme:'dark',interval:30 });
+  assert.deepEqual(f.logs,['hide']);
+  assert.equal(readFileSync(legacy,'utf8'),input.replace('Ideas.exe','Other.exe'));
 });

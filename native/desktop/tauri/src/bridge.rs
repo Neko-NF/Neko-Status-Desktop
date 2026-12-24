@@ -117,6 +117,7 @@ pub(crate) async fn request(
                 state: host.for_window((*client.latest()).clone()),
                 issue: Some(issue),
                 preview: None,
+                migration: None,
             })
         }
     }
@@ -279,6 +280,12 @@ mod tests {
         assert!(!when_hidden(&pair));
         assert!(!when_hidden(&Command::Download {}));
         assert!(!when_hidden(&Command::Startup { enabled: true }));
+        assert!(!when_hidden(&Command::ReviewMigration { context: 2 }));
+        assert!(!when_hidden(&Command::Migrate {
+            apply: true,
+            review_id: "120ab000-0000-4444-8a00-000000000000".to_string(),
+            context: 2,
+        }));
         assert!(!when_hidden(&Command::Start {
             scope: Default::default(),
             minutes: 30,

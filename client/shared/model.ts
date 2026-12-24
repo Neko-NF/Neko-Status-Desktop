@@ -3,6 +3,16 @@ export type Theme = 'system' | 'light' | 'dark';
 export type Channel = 'stable' | 'beta' | 'nightly';
 export type Stage = 'local' | 'ready' | 'queued' | 'sending' | 'confirmed' | 'waiting' | 'limited' | 'denied' | 'paused' | 'expired';
 export type Legacy = 'none' | 'available' | 'damaged' | 'imported' | 'dismissed';
+export type MigrationSource = 'primary' | 'backup' | 'other' | 'otherBackup' | 'damaged' | 'missing' | 'imported';
+// Only a direct, on-demand reply may contain the newly discovered program names.
+export interface MigrationReview {
+  reviewId: string;
+  source: MigrationSource;
+  theme: Theme;
+  interval: Interval;
+  added: string[];
+  priorFeatures: Snapshot['priorFeatures'];
+}
 export type StartupProblem = 'other' | 'unavailable';
 export type Issue = 'offline' | 'timeout' | 'unconfirmed' | 'denied' | 'limited' | 'invalid'
   | 'storage' | 'secret' | 'legacy' | 'unavailable' | 'busy' | 'stale' | 'integrity' | 'cancelled' | 'sessionMonitor' | 'internal';
@@ -103,12 +113,14 @@ export type Command =
   | { kind: 'cancelPair'; context: number }
   | { kind: 'settings'; prefs: Preferences; context: number }
   | { kind: 'startup'; enabled: boolean }
-  | { kind: 'migrate'; apply: boolean };
+  | { kind: 'reviewMigration'; context: number }
+  | { kind: 'migrate'; apply: boolean; reviewId: string; context: number };
 export type PairCommand = Extract<Command, { kind: 'pair' }>;
 export interface Reply {
   state: Snapshot;
   issue?: Issue | null;
   preview?: Selection | null;
+  migration?: MigrationReview;
 }
 export interface Bridge {
   request(command: Command): Promise<Reply>;

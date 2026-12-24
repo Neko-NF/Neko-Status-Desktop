@@ -39,6 +39,105 @@ export async function latencyChecks(render) {
       assert.deepEqual(errors,[]);
     } finally { await context.close(); }
   }
+  await scenario('legacy', async p => {
+    await p.click('#resolve');
+    await p.locator('#review-import').scrollIntoViewIfNeeded();
+    const from = await p.locator('#review-import').boundingBox();
+    assert.ok(from);
+    await p.click('#review-import');
+    await p.waitForSelector('#apply');
+    for (const id of ['apply','dismiss']) {
+      const hit = await p.locator('#'+id).boundingBox();
+      assert.ok(hit && hit.y > from.y + from.height / 2);
+    }
+    await p.mouse.click(from.x + from.width / 2,from.y + from.height / 2);
+    assert.ok(!(await commands(p)).includes('migrate'));
+  });
+  await scenario('legacy', async p => {
+    await p.click('#resolve');
+    await hold(p,'reviewMigration');
+    await p.click('#review-import');
+    await p.waitForFunction(()=>!!window.late.finish);
+    await frozen(p,['review-import','recheck']);
+    await p.keyboard.press('Escape');
+    await p.click('#preferences');
+    await finish(p);
+    await tick(p);
+    assert.equal(await p.locator('#surface').getAttribute('data-page'),'preferences');
+    assert.doesNotMatch(await p.innerText('body'),/私人日记|Notes\.exe/);
+    assert.ok(!(await commands(p)).includes('migrate'));
+  });
+  await scenario('legacy-other', async p => {
+    await p.setViewportSize({width:344,height:401});
+    await p.click('#resolve');
+    await p.click('#review-import');
+    await p.waitForSelector('#apply');
+    assert.match(await p.innerText('#content'),/历史目录中的备份/);
+    await frozen(p,['apply']);
+    assert.ok(await p.evaluate(() => document.querySelector('summary').getBoundingClientRect().bottom <=
+      document.getElementById('content').getBoundingClientRect().bottom));
+    await p.locator('summary').focus();
+    await p.keyboard.press('Enter');
+    assert.match(await p.innerText('.added-rules'),/私人日记\.exe/);
+    await p.locator('#confirm-source').focus();
+    await p.keyboard.press('Space');
+    assert.ok(await p.isEnabled('#apply'));
+    await p.click('#review-import');
+    await frozen(p,['apply']);
+    await p.click('label[for="confirm-source"]');
+    await hold(p,'migrate');
+    await p.click('#apply');
+    await p.waitForFunction(()=>!!window.late.finish);
+    await frozen(p,['apply','dismiss','review-import','confirm-source']);
+    await finish(p,'stale');
+    await p.waitForSelector('#review-import:enabled');
+    assert.match(await p.innerText('#message'),/重新核对/);
+    assert.doesNotMatch(await p.innerText('body'),/私人日记|Notes\.exe/);
+    assert.equal(await stage(p),'local');
+  });
+  await scenario('legacy',async p=>{
+    await p.click('#resolve');
+    await p.click('#review-import');
+    await p.click('#dismiss');
+    assert.equal(await p.evaluate(()=>window.scene.current().legacy),'dismissed');
+    await p.click('#preferences');
+    await p.click('#import');
+    await p.click('#review-import');
+    await p.click('#apply');
+    const current = await p.evaluate(()=>window.scene.current());
+    assert.equal(current.legacy,'imported');
+    assert.equal(current.stage,'local');
+    assert.equal(current.paired,false);
+    assert.deepEqual(current.scope.excluded,['Notes.exe','私人日记.exe']);
+    assert.equal(current.prefs.interval,30);
+    assert.ok(!(await commands(p)).includes('start'));
+  });
+  for (const fault of ['damaged','missing','capacity','unchanged']) {
+    await scenario('legacy',async p => {
+      await p.evaluate(fault=>{
+        const real = window.neko.request;
+        window.neko.request = async cmd=>{
+          const reply = await real(cmd);
+          if (reply.migration) {
+            if (fault === 'capacity') reply.migration.added = Array.from({length:64},(_,i)=>`Extra${i}.exe`);
+            else if (fault === 'unchanged') Object.assign(reply.migration,{...reply.state.prefs,added:[]});
+            else reply.migration.source = fault;
+          }
+          return reply;
+        };
+        window.scene.replace({scope:{title:false,screen:false,excluded:['Current.exe']}});
+      },fault);
+      await p.click('#resolve');
+      await p.click('#review-import');
+      await p.waitForSelector('[data-page="migration"]');
+      assert.equal(await p.locator('#apply').count(),0);
+      if (fault === 'capacity') assert.match(await p.innerText('#content'),/超过 64/);
+      else if (fault === 'unchanged') assert.match(await p.innerText('#content'),/没有需要导入/);
+      else assert.equal(await p.locator('#dismiss').count(),0);
+      await p.keyboard.press('Escape');
+      assert.ok(!(await commands(p)).includes('migrate'));
+    });
+  }
   for (const outcome of ['navigate','fail','save']) {
     await scenario('first',async p => {
       await hold(p,'rules');

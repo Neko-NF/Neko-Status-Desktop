@@ -1,11 +1,14 @@
 import {
-  accessSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync,
+  accessSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync,
   statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { DEFAULT_ENDPOINT, DEFAULTS, INTERVALS, type Legacy, type Preferences, type Snapshot } from '../shared/model';
+import {
+  DEFAULT_ENDPOINT, DEFAULTS, INTERVALS, type Legacy, type MigrationReview, type MigrationSource,
+  type Preferences, type Snapshot,
+} from '../shared/model';
 import { endpoint, Fault, record, validRule, validatePreferences, validateScope } from '../shared/validate';
 
 export interface Profile {
@@ -30,7 +33,9 @@ export interface Vault {
 
 type Settings = Omit<Profile, 'key'>;
 type Stored = Settings & { version: 1; protectedKey: string | null };
-type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures' | 'warning'> & {
+type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures'> & {
+  source: MigrationSource;
+  inspected: [string, string][];
   prefs?: Partial<Preferences>;
   excluded?: string[];
 };
@@ -94,7 +99,7 @@ function unambiguous(text: string): boolean {
 
 // Reads never restore, rewrite or quarantine a file. In particular, opening the
 // new client does not mutate a legacy profile needed by a rollback installation.
-function readFile(file: string, limit: number): FileData {
+function readFile(file: string, limit: number, stampOnly = false): FileData {
   try {
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return { state: 'missing' };
@@ -111,10 +116,13 @@ function readFile(file: string, limit: number): FileData {
       }
       if (used !== stat.size) return { state: 'unreadable' };
       const body = bytes.subarray(0, used);
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
-      const stamp = limit === MAX_PROFILE ? revision(body) : undefined;
+      const stamp = revision(body);
+      if (stampOnly) return { state:'ok', value:null, revision:stamp };
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(body); }
+      catch { return { state:'unreadable', revision:stamp }; }
       try {
-        if (!unambiguous(text)) return { state: 'ambiguous' };
+        if (!unambiguous(text)) return { state: 'ambiguous', revision: stamp };
         return { state: 'ok', value: JSON.parse(text), revision: stamp };
       } catch { return { state: 'damaged', revision: stamp }; }
     } finally {
@@ -368,19 +376,23 @@ function combineRules(existing: string[], incoming: unknown): string[] {
 }
 
 function legacySource(files: string[]): LegacySource {
-  let warning = false;
-  for (const primary of files) {
+  const inspected: LegacySource['inspected'] = [];
+  let damaged = false;
+  for (const [index, primary] of files.entries()) {
     for (const file of [primary, primary + '.bak']) {
       const data = readFile(file, MAX_LEGACY);
+      // Include missing and damaged *higher priority* files. A repaired
+      // primary would supersede a backup even if the backup did not change.
+      inspected.push([file, data.revision ?? data.state]);
       if (data.state === 'missing') continue;
       // Unlike a readable truncation, an unreadable or ambiguous file may
       // contain current exclusions absent from backups and other accounts.
       if (data.state === 'unreadable' || data.state === 'ambiguous') {
-        return { legacy: 'damaged', priorFeatures: [], warning: true };
+        return { legacy: 'damaged', source:'damaged', inspected, priorFeatures: [] };
       }
       const value = data.state === 'ok' ? data.value : null;
       if (!record(value) || !oldFields.some(key => Object.hasOwn(value, key))) {
-        warning = true;
+        damaged = true;
         continue;
       }
       const prefs: Partial<Preferences> = {};
@@ -392,48 +404,58 @@ function legacySource(files: string[]): LegacySource {
       const priorFeatures = formerFeatures(value);
       try {
         const excluded = combineRules([], Object.hasOwn(value, 'privacyRules') ? value.privacyRules : []);
-        return { legacy: 'available', priorFeatures, warning: warning || file !== primary, prefs, excluded };
+        const source = index === 0 ? (file === primary ? 'primary' : 'backup')
+          : (file === primary ? 'other' : 'otherBackup');
+        return { legacy: 'available', source, inspected, priorFeatures, prefs, excluded };
       } catch {
         // An older backup may omit a newly added exclusion. Never silently
         // import a partial list or move on to another account in this case.
-        return { legacy: 'damaged', priorFeatures, warning: true };
+        return { legacy: 'damaged', source:'damaged', inspected, priorFeatures };
       }
     }
   }
-  return { legacy: warning ? 'damaged' : 'none', priorFeatures: [], warning };
+  return { legacy: damaged ? 'damaged' : 'none', source:damaged ? 'damaged' : 'missing', inspected, priorFeatures: [] };
+}
+
+function targetStamp(main: Copy, backup: Copy) {
+  return (main.revision ?? '') + '/' + (backup.revision ?? '');
 }
 
 export class Store {
   private readonly file: string;
   private incomplete = false;
   private observed?: string;
+  private pending?: { reviewId: string; context: number; target: string; inspected: LegacySource['inspected'] };
   constructor(folder: string, private readonly legacyFiles: string[], private readonly vault: Vault | null) {
     this.file = join(folder, 'profile.v1.json');
   }
 
-  private current(refresh: boolean): Pick<Readout, 'profile' | 'warning' | 'locked'> {
+  private current(refresh: boolean, expected?: string): Pick<Readout, 'profile' | 'warning' | 'locked'> & {target:string} {
     const main = load(this.file);
     const backup = load(this.file + '.bak');
     const { source, blocked, revision } = resolveCopies(main, backup);
+    const target = targetStamp(main, backup);
     // A failed migration must not adopt a newer file on behalf of an
     // earlier session snapshot that may still issue a forget command.
     if (!refresh && this.observed !== undefined && this.observed !== revision) {
       this.incomplete = true;
       throw new Fault('storage');
     }
-    this.observed = revision;
     this.incomplete ||= blocked;
+    if (expected !== undefined && this.incomplete) throw new Fault('storage');
+    if (expected !== undefined && expected !== target) throw new Fault('stale');
+    this.observed = revision;
     const locked = main.locked;
     if (!source) return {
-      profile: DEFAULT_PROFILE(), warning: this.incomplete || main.present || backup.present, locked,
+      profile: DEFAULT_PROFILE(), warning: this.incomplete || main.present || backup.present, locked, target,
     };
     const { prefs, endpoint: origin, excluded, migration, protectedKey } = source;
     const profile: Profile = { prefs, endpoint: origin, excluded, migration, key: null };
     if (main.stored && protectedKey !== null) {
       try { profile.key = reveal(this.vault, origin, protectedKey); }
-      catch { return { profile, warning: true, locked: true }; }
+      catch { return { profile, warning: true, locked: true, target }; }
     }
-    return { profile, warning: !main.stored || this.incomplete, locked };
+    return { profile, warning: !main.stored || this.incomplete, locked, target };
   }
 
   read(): Readout {
@@ -441,23 +463,35 @@ export class Store {
     const storageBlocked = this.storageBlocked;
     if (profile.migration) return { profile, warning, storageBlocked, locked, legacy: profile.migration, priorFeatures: [] };
     const old = legacySource(this.legacyFiles);
-    return { profile, locked, storageBlocked, warning: warning || old.warning, legacy: old.legacy, priorFeatures: old.priorFeatures };
+    return { profile, locked, storageBlocked, warning, legacy: old.legacy, priorFeatures: old.priorFeatures };
   }
 
   get storageBlocked() { return this.incomplete; }
 
   private checkTargets() {
-    const files = [this.file, this.file + '.bak'].map(file => resolve(file).toLowerCase());
-    if (this.legacyFiles.some(file => [file, file + '.bak'].some(f => files.includes(resolve(f).toLowerCase())))) {
+    // Resolve parent aliases too, even before the target file exists.
+    const identity = (file: string) => {
+      try { return realpathSync.native(file).toLowerCase(); }
+      catch {
+        try { return join(realpathSync.native(dirname(file)), basename(file)).toLowerCase(); }
+        catch { return resolve(file).toLowerCase(); }
+      }
+    };
+    const files = [this.file, this.file + '.bak'].map(identity);
+    if (this.legacyFiles.some(file => [file, file + '.bak'].some(f => files.includes(identity(f))))) {
       throw new Fault('storage');
     }
   }
 
-  private writeSources() {
+  private writeSources(expected?: string) {
     const primary = load(this.file);
     const backup = load(this.file + '.bak');
     const { source, blocked, revision } = resolveCopies(primary, backup);
-    if (blocked || (this.observed !== undefined && this.observed !== revision)) throw new Fault('storage');
+    if (blocked || (this.observed !== undefined && this.observed !== revision)) {
+      if (expected !== undefined) this.incomplete = true;
+      throw new Fault('storage');
+    }
+    if (expected !== undefined && expected !== targetStamp(primary,backup)) throw new Fault('stale');
     return { primary, backup, source };
   }
 
@@ -495,6 +529,10 @@ export class Store {
   }
 
   write(profile: Profile, beforeCommit?: () => void): void {
+    this.writeChecked(profile, beforeCommit);
+  }
+
+  private writeChecked(profile: Profile, beforeCommit?: () => void, expected?: string): void {
     try {
       if (this.incomplete) throw new Fault('storage');
       exact(profile, [...fields, 'key']);
@@ -503,7 +541,7 @@ export class Store {
       const next: Stored = { version: 1, ...clean, protectedKey };
       this.checkTargets();
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      const { primary, backup, source } = this.writeSources();
+      const { primary, backup, source } = this.writeSources(expected);
       if (primary.locked && primary.rules && !isDeepStrictEqual(next.excluded, source?.excluded)) {
         throw new Fault('storage');
       }
@@ -516,20 +554,50 @@ export class Store {
     }
   }
 
-  migration(apply: boolean): Profile {
-    if (typeof apply !== 'boolean') throw new Fault('legacy');
-    const { profile, locked } = this.current(false);
+  private migrationInput(expected?: string) {
+    const { profile, locked, target } = this.current(false, expected);
     if (this.incomplete) throw new Fault('storage');
     if (locked) throw new Fault('secret');
-    if (profile.migration) return profile;
+    const old = legacySource(profile.migration === 'imported' ? [] : this.legacyFiles);
+    return { profile, target, old };
+  }
+
+  reviewMigration(context: number): MigrationReview {
+    this.pending = undefined;
+    const { profile, target, old } = this.migrationInput();
+    const reviewId = randomUUID();
+    const present = new Set(profile.excluded.map(name => name.toLowerCase()));
+    this.pending = { reviewId, context, target, inspected:old.inspected };
+    return {
+      reviewId, source:profile.migration === 'imported' ? 'imported' : old.source,
+      theme:old.prefs?.theme ?? profile.prefs.theme, interval:old.prefs?.interval ?? profile.prefs.interval,
+      added:(old.excluded ?? []).filter(name => !present.has(name.toLowerCase())),
+      priorFeatures:old.priorFeatures,
+    };
+  }
+
+  migration(apply: boolean, reviewId: string, context: number, beforeCommit: () => void): Profile {
+    const pending = this.pending;
+    if (!pending || reviewId !== pending.reviewId) throw new Fault('stale');
+    this.pending = undefined;
+    if (context !== pending.context) throw new Fault('stale');
+    if (typeof apply !== 'boolean') throw new Fault('legacy');
+    const { profile, old } = this.migrationInput(pending.target);
+    if (!isDeepStrictEqual(old.inspected,pending.inspected)) throw new Fault('stale');
+    if (profile.migration === 'imported' || (profile.migration === 'dismissed' && !apply)) return profile;
     if (apply) {
-      const old = legacySource(this.legacyFiles);
       if (old.legacy !== 'available') throw new Fault('legacy');
       profile.excluded = combineRules(profile.excluded, old.excluded);
       profile.prefs = { ...profile.prefs, ...old.prefs };
     }
     profile.migration = apply ? 'imported' : 'dismissed';
-    this.write(profile);
+    this.writeChecked(profile, () => {
+      for (const [file, stamp] of pending.inspected) {
+        const current = readFile(file, MAX_LEGACY, true);
+        if ((current.revision ?? current.state) !== stamp) throw new Fault('stale');
+      }
+      beforeCommit();
+    }, pending.target);
     return profile;
   }
 }
