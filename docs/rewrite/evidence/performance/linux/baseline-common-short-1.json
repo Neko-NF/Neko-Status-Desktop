@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "variant": "baseline",
+  "group": "common",
+  "reporting": true,
+  "revision": "8334925",
+  "runtime": "40.8.0",
+  "period": 5,
+  "scenario": "short",
+  "startedUtc": "2026-12-24T17:01:32Z",
+  "os": "Debian GNU/Linux 13 (trixie)",
+  "arch": "x86_64",
+  "kernel": "6.18.64",
+  "hz": 100,
+  "cpuMax": "400000 100000",
+  "memoryMax": "17179869184",
+  "threadsAvailable": 5,
+  "display": "1600x1000x24",
+  "dpi": 96,
+  "executableDigest": "84be5d125380d744d76efb166e82ccc56cc5392512ff8d8530c117d72e89d76e",
+  "asarDigest": "725578aa419eb48c5b3ba25546da598e4a18d403d2b5c97750bf4e3f6a9552e4",
+  "serverDigest": "12d02ff1ed2b27e55738e7634c4d847f6a1ca0679effc65313cc14a1802af83f",
+  "actionsDigest": null,
+  "executableBytes": 202845400,
+  "round": 1,
+  "packageBytes": 359063416,
+  "driverDigest": "d95e022d43086d23a105589436a387176fd5456f922cfe6e61bf5256f6f5f097",
+  "status": "complete",
+  "coldMappedMs": 1868.68,
+  "initialWidth": 1280,
+  "initialHeight": 840,
+  "width": 1280,
+  "height": 840,
+  "firstAckObservedMs": 2785.09,
+  "restores": [
+    {
+      "mappedMs": 266.42,
+      "interactiveMs": null
+    },
+    {
+      "mappedMs": 313.08,
+      "interactiveMs": null
+    },
+    {
+      "mappedMs": 244.99,
+      "interactiveMs": null
+    }
+  ],
+  "endCounts": {
+    "reports": 3,
+    "confirmed": 3,
+    "images": 0,
+    "exits": 0,
+    "metricProbes": 6,
+    "authorizations": 0,
+    "metadata": 5
+  },
+  "elapsedMs": 24854.85
+}
