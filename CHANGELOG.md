@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 两种 Rust 宿主增加 Windows x64 免安装包和当前用户安装包。升级中断后可以恢复程序、开始菜单和卸载登记，卸载保留旧版和当前配置。
+
 - 新增无需浏览器运行时的 Rust 窗台。短窗保留接收方、授权范围和暂停键，打开记录时可跟住正在看的回执。夜间、高对比和跨日状态单独处理。
 
 - 新增 Tauri 2 与 WebView2 独立候选，共享 Rust 核心。登录或验证通过后，只有发起请求的可见界面才能继续完成配对。启动时无法读取配置会保护原密钥和排除名单。

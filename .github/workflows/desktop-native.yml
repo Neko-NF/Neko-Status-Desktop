@@ -85,3 +85,29 @@ jobs:
           path: native/desktop/target/release/NekoNextNative${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - name: Prepare verified NSIS tools for the disposable runner
+        if: runner.os == 'Windows'
+        run: ./scripts/desktop-package/fetch-nsis.ps1
+      - name: Prepare the locked dependency inventory
+        if: runner.os == 'Windows'
+        run: |
+          rustup component add rust-docs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path native/desktop/Cargo.toml
+      - name: Build unsigned Windows review packages
+        if: runner.os == 'Windows'
+        run: python -B scripts/desktop-package/build.py --runtime native --exe native/desktop/target/release/NekoNextNative.exe --out dist/desktop-package
+      - name: Check portable and installed windows, upgrade, rollback and uninstall
+        if: runner.os == 'Windows'
+        run: ./scripts/desktop-package/verify.ps1 -Runtime Native -Directory dist/desktop-package
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: neko-native-unsigned-review-windows-x64
+          path: dist/desktop-package/*
+          if-no-files-found: error
+          retention-days: 7

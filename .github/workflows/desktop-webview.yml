@@ -6,6 +6,7 @@ on:
       - 'native/desktop/**'
       - 'client/**'
       - 'scripts/native/**'
+      - 'scripts/desktop-package/**'
       - 'scripts/next.mjs'
       - 'scripts/tauri-lab/**'
       - 'package*.json'
@@ -70,5 +71,31 @@ jobs:
         with:
           name: neko-tauri-win-x64
           path: native/desktop/tauri/target/release/NekoNextTauri.exe
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - name: Prepare verified NSIS tools for the disposable runner
+        if: runner.os == 'Windows'
+        run: ./scripts/desktop-package/fetch-nsis.ps1
+      - name: Prepare the locked dependency inventory
+        if: runner.os == 'Windows'
+        run: |
+          rustup component add rust-docs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path native/desktop/tauri/Cargo.toml
+      - name: Build unsigned Windows review packages
+        if: runner.os == 'Windows'
+        run: python -B scripts/desktop-package/build.py --runtime tauri --exe native/desktop/tauri/target/release/NekoNextTauri.exe --out dist/desktop-package
+      - name: Check portable and installed windows, upgrade, rollback and uninstall
+        if: runner.os == 'Windows'
+        run: ./scripts/desktop-package/verify.ps1 -Runtime Tauri -Directory dist/desktop-package
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: neko-tauri-unsigned-review-windows-x64
+          path: dist/desktop-package/*
           if-no-files-found: error
           retention-days: 7
