@@ -1,0 +1,729 @@
+use super::*;
+use crate::canvas::Canvas;
+use egui::{Event, PointerButton, RawInput};
+use std::{env, path::PathBuf, time::Duration};
+
+fn fixture() -> Snapshot {
+    let mut s: Snapshot =
+        serde_json::from_str(include_str!("../../../../../tests/next/daily.json")).unwrap();
+    s.runtime = Runtime::Native;
+    s
+}
+
+struct Viewport {
+    ctx: Context,
+    desk: Desk,
+    state: Snapshot,
+    canvas: Canvas,
+    art: Art,
+    clock: f64,
+    size: [usize; 2],
+    scale: f32,
+    pixels: Vec<u32>,
+    delay: Duration,
+    contrast: Option<Palette>,
+    raster: bool,
+    tree: Option<egui::accesskit::TreeUpdate>,
+    shapes: usize,
+}
+
+impl Viewport {
+    fn new() -> Self {
+        let ctx = Context::default();
+        let art = Art::new(&ctx);
+        Self {
+            ctx,
+            desk: Desk::default(),
+            state: fixture(),
+            canvas: Canvas::new(),
+            art,
+            clock: 0.,
+            size: [520, 716],
+            scale: 1.,
+            pixels: Vec::new(),
+            delay: Duration::MAX,
+            contrast: None,
+            raster: true,
+            tree: None,
+            shapes: 0,
+        }
+    }
+    fn run(&mut self, events: Vec<Event>) -> Option<Effect> {
+        self.clock += 1. / 30.;
+        Art::theme(&self.ctx, self.state.prefs.theme, self.contrast);
+        let [w, h] = self.size;
+        let mut input = RawInput {
+            time: Some(self.clock),
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))),
+            ..RawInput::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(self.scale);
+        let mut action = None;
+        let mut frame = self.ctx.run_ui(input, |ui| {
+            let out = self.desk.render(
+                ui,
+                &mut self.art,
+                &self.state,
+                self.state.now,
+                self.contrast,
+            );
+            if out.is_some() {
+                assert!(action.is_none());
+                action = out;
+            }
+        });
+        self.tree = frame.platform_output.accesskit_update.take();
+        self.shapes = frame.shapes.len();
+        if !self.raster {
+            return action;
+        }
+        let size = self.size.map(|x| (x as f32 * self.scale).round() as usize);
+        self.pixels.resize(size[0] * size[1], 0);
+        self.delay = self
+            .canvas
+            .paint(&self.ctx, frame, &mut self.pixels, size)
+            .1;
+        action
+    }
+    fn layout() -> Self {
+        let mut v = Self::new();
+        v.raster = false;
+        v
+    }
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> Option<Effect> {
+        let event = |pressed| Event::Key {
+            key,
+            pressed,
+            physical_key: None,
+            repeat: false,
+            modifiers,
+        };
+        self.run(vec![event(true), event(false)])
+    }
+    fn idle(&mut self) {
+        for _ in 0..3 {
+            assert!(self.run(vec![]).is_none());
+        }
+    }
+    fn at(&self, label: &str) -> (Rect, bool) {
+        self.desk
+            .hits
+            .iter()
+            .find(|(s, _, _)| s == label)
+            .map(|(_, r, b)| (*r, *b))
+            .unwrap_or_else(|| panic!("missing {label} on {:?}", self.desk.place.page))
+    }
+    fn click(&mut self, label: &str) -> Option<Effect> {
+        self.idle();
+        let (rect, enabled) = self.at(label);
+        assert!(enabled, "{label} disabled");
+        let pos = rect.center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.run(vec![Event::PointerMoved(pos), press(true)]);
+        self.run(vec![press(false)])
+    }
+    fn capture(&mut self, name: &str) {
+        self.idle();
+        let [w, h] = self.size.map(|x| (x as f32 * self.scale).round() as u32);
+        assert!(self.pixels.iter().any(|&c| c != self.pixels[0]));
+        for (name, r, _) in &self.desk.hits {
+            assert!(
+                r.is_finite()
+                    && r.width() > 0.
+                    && r.height() > 0.
+                    && r.left() >= -1.
+                    && r.right() <= self.size[0] as f32 + 1.,
+                "invalid {name} {r:?} in {:?}",
+                self.desk.place.page
+            );
+        }
+        let Some(out) = env::var_os("NEKO_NATIVE_EVIDENCE") else {
+            return;
+        };
+        let root = PathBuf::from(out);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut encoder = png::Encoder::new(
+            std::fs::File::create(root.join(format!("{name}.png"))).unwrap(),
+            w,
+            h,
+        );
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let bytes: Vec<u8> = self
+            .pixels
+            .iter()
+            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&bytes)
+            .unwrap();
+    }
+}
+
+#[test]
+fn visual_states_use_the_real_rasterizer() {
+    let mut v = Viewport::new();
+    v.capture("daily");
+    v.state.prefs.theme = Theme::Dark;
+    v.capture("dark");
+    v.state.prefs.theme = Theme::Light;
+    v.size = [960, 716];
+    v.capture("wide");
+    v.size = [360, 440];
+    v.capture("compact");
+    v.state.endpoint = format!(
+        "https://{}example",
+        ("studio-reference-".to_owned() + &"test-".repeat(8) + ".").repeat(3)
+    );
+    v.state.device = "设计实验室 · 书桌上的电脑".repeat(4);
+    v.size = [344, 401];
+    v.capture("long");
+    let origin = v
+        .desk
+        .hits
+        .iter()
+        .find(|(name, _, _)| name.starts_with("查看完整服务地址"))
+        .unwrap()
+        .0
+        .clone();
+    v.state.prefs.reduced = true;
+    v.click(&origin);
+    v.capture("long-open");
+    v.desk.reset();
+    v.state = fixture();
+    v.state.previous = Previous::Configured;
+    v.state.stage = Stage::Paused;
+    v.capture("old-small");
+    v.state.previous = Previous::Clear;
+    v.state.stage = Stage::Waiting;
+    v.state.storage_warning = true;
+    v.state.last_ack = Some(v.state.now - 192000);
+    v.state.receipts[0].outcome = Outcome::Unknown;
+    v.capture("offline-small");
+    v.desk.enter(Preferences, &v.state);
+    v.capture("settings-small");
+    v.desk.reset();
+    v.state = fixture();
+    v.size = [520, 716];
+    v.state.stage = Stage::Waiting;
+    v.state.last_ack = Some(v.state.now - 192000);
+    v.state.scope.screen = true;
+    v.state.receipts[0].outcome = Outcome::Unknown;
+    v.capture("offline");
+    v.state.stage = Stage::Paused;
+    v.capture("paused");
+    v.state.stage = Stage::Denied;
+    v.capture("binding-change");
+    v.state = fixture();
+    v.state.stage = Stage::Waiting;
+    v.state.last_ack = Some(v.state.now - 86400000);
+    v.state.receipts[0].outcome = Outcome::Unknown;
+    v.state.receipts[0].acknowledged_at = None;
+    v.state.receipts[0].image_result = ImageResult::Unknown;
+    v.state.receipts[0].screen = Frame::Mosaic;
+    v.size = [344, 401];
+    v.capture("overnight");
+    v.state.stage = Stage::Confirmed;
+    v.state.last_ack = Some(v.state.now);
+    v.state.receipts[0].outcome = Outcome::Confirmed;
+    v.state.receipts[0].image_result = ImageResult::Stored;
+    v.state.receipts[0].acknowledged_at = Some(v.state.now);
+    v.state.scope.screen = true;
+    v.capture("resumed");
+    v.size = [520, 716];
+    v.state = fixture();
+    v.contrast = Some(Palette::contrast(
+        Color32::BLACK,
+        Color32::WHITE,
+        Color32::YELLOW,
+        Color32::BLACK,
+    ));
+    v.capture("contrast");
+    v.desk.enter(Forget, &v.state);
+    v.contrast = Some(Palette::contrast(
+        Color32::BLACK,
+        Color32::from_rgb(0, 255, 255),
+        Color32::YELLOW,
+        Color32::BLACK,
+    ));
+    v.capture("contrast-remove");
+    v.desk.reset();
+    v.state.stage = Stage::Ready;
+    v.desk.enter(Consent, &v.state);
+    v.contrast = Some(Palette::contrast(
+        Color32::WHITE,
+        Color32::BLACK,
+        Color32::BLACK,
+        Color32::WHITE,
+    ));
+    v.capture("contrast-consent");
+    v.desk.reset();
+    v.state = fixture();
+    v.contrast = None;
+    v.state.scope.screen = true;
+    v.desk.enter(Access, &v.state);
+    v.capture("withdraw");
+    v.desk.enter(Trial, &v.state);
+    v.capture("trial");
+    v.desk.trial.example = Example::Private;
+    v.capture("excluded");
+    v.desk.reset();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.saved = false;
+    v.state.scope = Scope::default();
+    v.state.receipts.clear();
+    v.state.last_ack = None;
+    v.capture("first");
+    v.desk.enter(Pair, &v.state);
+    v.capture("pair");
+    v.desk.pairing.login = true;
+    v.capture("login");
+    v.desk.reset();
+    v.state = fixture();
+    v.state.stage = Stage::Ready;
+    for (route, name) in [
+        (Consent, "scope"),
+        (Preferences, "settings"),
+        (Help, "keys"),
+        (Handoff, "handoff"),
+        (Forget, "forget"),
+        (Updates, "update"),
+        (History, "history"),
+    ] {
+        v.desk.reset();
+        v.desk.enter(route, &v.state);
+        v.capture(name);
+    }
+    for (previous, name) in [
+        (Previous::Running, "old-running"),
+        (Previous::Configured, "old-configured"),
+        (Previous::Unknown, "old-unknown"),
+    ] {
+        v.state.previous = previous;
+        v.desk.reset();
+        v.desk.enter(Handoff, &v.state);
+        v.capture(name);
+    }
+    v.desk.reset();
+    v.state = fixture();
+    v.size = [360, 440];
+    for (scale, name) in [(1.25, "125"), (1.5, "150"), (2., "200")] {
+        v.scale = scale;
+        v.capture(name);
+    }
+}
+
+#[test]
+fn click_stop_is_a_direct_safe_command() {
+    let mut v = Viewport::new();
+    assert!(matches!(
+        v.click("暂停分享"),
+        Some(Effect::Send(Command::Pause {}, Finish::Paused))
+    ));
+}
+
+fn answer(s: &Snapshot) -> Reply {
+    Reply {
+        state: s.clone(),
+        issue: None,
+        preview: None,
+    }
+}
+
+#[test]
+fn hidden_verification_or_grant_discards_the_intent_and_ignores_late_replies() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    assert!(v.click("连接服务").is_none());
+    assert_eq!(v.desk.place.page, Pair);
+    v.desk.pairing.secret = Zeroizing::new("fixture-temporary".into());
+    let verification = v.click("验证并配对");
+    assert!(matches!(
+        verification,
+        Some(Effect::Send(Command::Pair(_), Finish::Verified))
+    ));
+    assert!(v.desk.pairing.secret.is_empty());
+    v.desk.busy = true;
+    let old = v.desk.generation;
+    assert!(
+        matches!(v.desk.hidden(),Some(Command::CancelPair{context}) if context==v.state.context)
+    );
+    v.state.connecting = true;
+    assert!(
+        v.desk
+            .complete(old, Finish::Verified, answer(&v.state))
+            .is_none()
+    );
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.desk.pairing.user.is_empty() && v.desk.pairing.secret.is_empty());
+
+    v.state = fixture();
+    v.state.stage = Stage::Ready;
+    v.click("核对分享范围");
+    v.idle();
+    assert!(!v.at("确认并开始").1);
+    assert!(!v.at("屏幕截图").1);
+    v.click("设备状态");
+    v.click("屏幕截图");
+    v.click("15 分钟");
+    let start = v.click("确认并开始");
+    assert!(
+        matches!(start,Some(Effect::Send(Command::Start{scope,minutes:15,context},Finish::Home(_))) if context==v.state.context&&scope.screen&&!scope.title)
+    );
+    v.desk.busy = true;
+    let old = v.desk.generation;
+    assert!(matches!(v.desk.hidden(), Some(Command::Pause {})));
+    assert!(
+        v.desk
+            .complete(old, Finish::Home("late"), answer(&v.state))
+            .is_none()
+    );
+    assert!(v.desk.info.is_none() && !v.desk.grant.basic && !v.desk.grant.scope.screen);
+}
+
+#[test]
+fn only_a_current_verification_advances_to_an_empty_consent_form() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.desk.enter(Pair, &v.state);
+    v.state.connecting = true;
+    let ticket = v.desk.generation;
+    let next = v.desk.complete(ticket, Finish::Verified, answer(&v.state));
+    assert!(
+        matches!(next,Some(Effect::Send(Command::AcceptPair{context},Finish::Linked)) if context==v.state.context)
+    );
+    v.desk.busy = true;
+    v.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(v.desk.place.page, Pair);
+    v.state.connecting = false;
+    v.state.paired = true;
+    v.state.stage = Stage::Ready;
+    v.state.context += 1;
+    assert!(
+        v.desk
+            .complete(ticket, Finish::Linked, answer(&v.state))
+            .is_none()
+    );
+    v.idle();
+    assert_eq!(v.desk.place.page, Consent);
+    assert!(!v.desk.grant.basic && !v.desk.grant.scope.title && !v.desk.grant.scope.screen);
+    v.click("设备状态");
+    v.click("应用与窗口标题");
+    v.click("屏幕截图");
+    v.click("设备状态");
+    assert!(!v.desk.grant.basic && !v.desk.grant.scope.title && !v.desk.grant.scope.screen);
+}
+
+#[test]
+fn pause_has_no_empty_frame_and_invalidates_an_open_forget_confirmation() {
+    let mut v = Viewport::layout();
+    v.desk.enter(Forget, &v.state);
+    v.idle();
+    assert!(v.at("移除本机配对").1);
+    assert!(matches!(
+        v.key(Key::Period, Modifiers::CTRL),
+        Some(Effect::Send(Command::Pause {}, Finish::Paused))
+    ));
+    assert!(v.shapes > 8);
+    v.state.stage = Stage::Paused;
+    v.state.context += 1;
+    v.desk
+        .complete(v.desk.generation, Finish::Paused, answer(&v.state));
+    v.idle();
+    assert_eq!(v.desk.place.page, Home);
+    assert!(matches!(v.desk.info, Some((_, true))));
+    assert!(
+        v.desk
+            .hits
+            .iter()
+            .all(|(name, _, _)| name != "移除本机配对")
+    );
+}
+
+#[test]
+fn protected_input_is_absent_from_accessibility_output_and_clears_on_account_change() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.ctx.enable_accesskit();
+    v.desk.enter(Pair, &v.state);
+    let private = "fixture-x-not-for-readers";
+    v.desk.pairing.secret = Zeroizing::new(private.into());
+    v.idle();
+    let tree = v.tree.as_ref().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == egui::accesskit::Role::PasswordInput)
+    );
+    assert!(!format!("{tree:?}").contains(private));
+    v.click("账号登录");
+    assert!(v.desk.pairing.login && v.desk.pairing.secret.is_empty());
+    v.desk.pairing.user = Zeroizing::new("synthetic".into());
+    v.desk.pairing.secret = Zeroizing::new(private.into());
+    v.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.desk.pairing.user.is_empty() && v.desk.pairing.secret.is_empty());
+}
+
+#[test]
+fn one_or_all_revocations_target_the_intended_scope() {
+    for (name, item) in [
+        ("撤回标题", Item::Title),
+        ("撤回截图", Item::Screen),
+        ("撤回全部并停发", Item::All),
+    ] {
+        let mut v = Viewport::layout();
+        v.state.scope.screen = true;
+        v.click("查看与撤回");
+        let action = v.click(name);
+        let Some(Effect::Send(
+            Command::Withdraw {
+                item: sent,
+                context,
+            },
+            finish,
+        )) = action
+        else {
+            panic!("missing reduction")
+        };
+        assert_eq!(sent, item);
+        assert_eq!(context, v.state.context);
+        v.state.context += 1;
+        v.state.scope.title = item == Item::Screen;
+        v.state.scope.screen = item == Item::Title;
+        if item == Item::All {
+            v.state.stage = Stage::Paused;
+        }
+        assert!(
+            v.desk
+                .complete(v.desk.generation, finish, answer(&v.state))
+                .is_none()
+        );
+        v.idle();
+        if item == Item::All {
+            assert_eq!(v.desk.place.page, Home);
+        } else {
+            assert_eq!(v.desk.place.page, Access);
+            assert!(!v.desk.hits.iter().any(|(n, _, _)| n == name));
+            assert!(v.key(Key::Enter, Modifiers::NONE).is_none());
+            assert_eq!(v.desk.place.page, Home);
+        }
+    }
+}
+
+#[test]
+fn no_permission_is_under_the_fixed_footer_at_any_supported_short_height() {
+    let mut v = Viewport::layout();
+    for warning in [false, true] {
+        v.state.storage_warning = warning;
+        if warning {
+            v.state.stage = Stage::Waiting;
+            v.state.last_ack = Some(v.state.now - 192000);
+            v.state.receipts[0].outcome = Outcome::Unknown;
+        }
+        for width in [344, 360, 520] {
+            for h in 401..=700 {
+                v.size = [width, h];
+                assert!(v.run(vec![]).is_none());
+                let dock = v
+                    .desk
+                    .hits
+                    .iter()
+                    .find(|(n, _, _)| n.starts_with("分享记录，"))
+                    .unwrap()
+                    .1;
+                for name in ["权限 屏幕截图", "权限 设备状态", "权限 应用与窗口标题"]
+                {
+                    let (row, _) = v.at(name);
+                    assert!(
+                        row.top() >= 47. && row.bottom() <= dock.top() + 0.25,
+                        "{name} at {width}x{h} warning={warning} {row:?} dock={dock:?}"
+                    );
+                }
+                assert!(v.at("暂停分享").0.bottom() <= h as f32);
+            }
+        }
+    }
+}
+
+#[test]
+fn receipt_focus_survives_live_acknowledgements_and_returns_after_escape() {
+    let mut v = Viewport::layout();
+    v.idle();
+    let link = v
+        .desk
+        .hits
+        .iter()
+        .find(|(s, _, _)| s.starts_with("分享记录，"))
+        .unwrap()
+        .1;
+    let focus = |v: &Viewport| v.ctx.memory(|m| m.focused());
+    let mut found = false;
+    for _ in 0..10 {
+        v.key(Key::Tab, Modifiers::NONE);
+        v.idle();
+        if focus(&v)
+            .and_then(|id| v.ctx.read_response(id))
+            .is_some_and(|r| r.rect == link)
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found);
+    let before = focus(&v).unwrap();
+    for _ in 0..3 {
+        v.state.last_ack = Some(v.state.last_ack.unwrap() + 1000);
+        v.state.now += 1000;
+        v.idle();
+        assert_eq!(focus(&v), Some(before));
+    }
+    v.key(Key::Enter, Modifiers::NONE);
+    v.idle();
+    assert_eq!(v.desk.place.page, History);
+    v.key(Key::Escape, Modifiers::NONE);
+    v.idle();
+    assert_eq!(v.desk.place.page, Home);
+    assert_eq!(focus(&v), Some(before));
+}
+
+#[test]
+fn reading_position_tracks_the_same_receipt_when_a_new_one_arrives() {
+    let mut v = Viewport::layout();
+    v.state.prefs.reduced = true;
+    v.desk.enter(History, &v.state);
+    v.idle();
+    v.key(Key::PageDown, Modifiers::NONE);
+    v.idle();
+    let original = v.desk.place.offset;
+    assert!(original > 0.);
+    let mut first = v.state.receipts[0];
+    first.id += 1;
+    v.state.receipts.insert(0, first);
+    v.state.receipts.truncate(RECEIPTS);
+    v.idle();
+    assert!(
+        (v.desk.place.offset - original - home::ROW_HEIGHT).abs() <= 1.,
+        "offset {original} -> {}",
+        v.desk.place.offset
+    );
+    v.click("返回最新记录");
+    v.idle();
+    assert!(v.desk.place.offset <= 1.);
+}
+
+#[test]
+fn hidden_windows_drop_sensitive_routes_and_keep_only_safe_positions() {
+    let mut v = Viewport::layout();
+    for page in [
+        Home,
+        History,
+        Preferences,
+        Trial,
+        Pair,
+        Consent,
+        Forget,
+        Updates,
+        Help,
+        Access,
+    ] {
+        v.desk.reset();
+        v.desk.enter(page, &v.state);
+        v.desk.place.offset = 41.;
+        v.desk.pairing.secret = Zeroizing::new("fixture".into());
+        v.desk.grant.basic = true;
+        v.desk.trial.rule = "fixture.exe".into();
+        assert!(v.desk.hidden().is_none());
+        assert!(
+            !v.desk.grant.basic && v.desk.pairing.secret.is_empty() && v.desk.trial.rule.is_empty()
+        );
+        if matches!(page, Home | History | Preferences) {
+            assert_eq!(v.desk.place.page, page);
+            assert_eq!(v.desk.place.offset, 41.);
+        } else {
+            assert_eq!(v.desk.place.page, Home);
+            assert_eq!(v.desk.place.offset, 0.);
+        }
+    }
+    v.desk.enter(Install, &v.state);
+    v.desk.busy = true;
+    v.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(v.desk.place.page, Install);
+    assert!(v.desk.hidden().is_none());
+    assert!(v.desk.busy && v.desk.place.page == Install);
+}
+
+#[test]
+fn privacy_preview_never_changes_an_existing_grant() {
+    let mut v = Viewport::layout();
+    v.state.scope.screen = true;
+    let original = v.state.scope.clone();
+    v.desk.enter(Trial, &v.state);
+    for label in [
+        "排除示例",
+        "无法识别",
+        "编辑器",
+        "模拟允许截图",
+        "模拟允许标题",
+    ] {
+        assert!(v.click(label).is_none());
+        assert!(v.state.scope == original);
+    }
+    assert!(v.click("完成").is_none());
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.state.scope == original);
+}
+
+#[test]
+fn state_copy_separates_operational_status_from_historical_results() {
+    let mut s = fixture();
+    s.receipts[0].outcome = Outcome::Unknown;
+    s.receipts[0].acknowledged_at = None;
+    s.stage = Stage::Denied;
+    let status = heading(&s, s.now);
+    assert_eq!(status.headline, "设备验证异常");
+    assert_eq!(status.note, "内容可能已送达");
+    assert!(status.attention && status.warning);
+    s.stage = Stage::Paused;
+    assert_eq!(heading(&s, s.now).note, "上次发送结果未知");
+    s.stage = Stage::Sending;
+    s.until = Some(s.now + 50);
+    assert_eq!(crate::stale_delay(&s, s.now), Duration::from_millis(50));
+    assert_eq!(heading(&s, s.now + 50).headline, "已到停止时间");
+    assert!(heading(&s, s.now + 50).line.contains("尚未确认"));
+    assert!(expired(s.now, s.now + 1, 15_000));
+}
+
+#[test]
+fn contrast_uses_system_foreground_background_pairs_and_not_one_channel() {
+    for (bg, text) in [
+        (Color32::BLACK, Color32::WHITE),
+        (Color32::WHITE, Color32::BLACK),
+        (Color32::BLACK, Color32::from_rgb(0, 255, 255)),
+    ] {
+        let p = Palette::contrast(bg, text, text, bg);
+        assert_eq!(p.dark, bg == Color32::BLACK);
+        assert_eq!(p.ink, text);
+        assert_eq!(p.paper, bg);
+        assert_eq!(p.action, text);
+        assert_eq!(p.on, bg);
+        assert_eq!(p.danger, text);
+        assert_eq!(p.focus, text);
+    }
+}

@@ -184,3 +184,8 @@
 - Linux 110 项、Windows GNU 目标 Wine 116 项、两平台 Clippy、TypeScript 129 项、隔离 Electron 冒烟、111 张画面与 62 次无障碍检查通过。部署端未结问题检查未完成。
 
 - [Windows 计数器实测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51651837131)新采样器通过，Tauri 首轮三个稳态均取得 14/14，转场存在归属空隙。Electron 无调试器启动超时，无法给出多轮比较。分开临时目录、应用目录与本地缓存，为相同打包文件加入原生无调试器启动及退出预检，只报告固定阶段。PowerShell 32 + 45、Node 7 项通过。部署端未结问题检查未完成。
+
+## 纯 Rust 窗台与交互检查
+
+- [运行、截图、第一轮对照与工程边界](rewrite/rust-window.md) · [独立审图](rewrite/native-review.md) · [Windows UI Automation](rewrite/native-windows.md)。原生视图共享现有后台。日间雾蓝与杏色、夜间墨蓝与月色，无持续动画。收起后释放视图，授权任务仍由后台维护。
+- 四轮打磨。修正短窗隐藏接收方、敏感确认默认焦点、密钥的无障碍语义、跨日未知结果和新回执挤走正在阅读的行等问题。实际软件渲染 36 个场景，1,800 种高度、状态和宽度组合另作断言。Linux 与 Windows GNU 目标 Wine 各 14 项通过，Linux 和 MSVC 目标严格 Clippy 通过。Linux release 合成回环上报、收起与唤醒探针通过。尚待 Windows 桌面、长期资源与实机安装验证。部署端未结问题检查未完成。

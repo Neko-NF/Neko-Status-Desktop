@@ -1,0 +1,87 @@
+name: Rust desktop window
+
+on:
+  pull_request:
+    paths:
+      - 'native/desktop/**'
+      - 'client/assets/**'
+      - 'client/web/style.css'
+      - 'client/version.json'
+      - 'scripts/native/**'
+      - 'scripts/desktop-package/**'
+      - 'tests/next/**'
+      - '.github/workflows/desktop-native.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-native-${{ github.event.pull_request.number }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  native:
+    name: Native · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare stable toolchain
+        working-directory: native/desktop
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup override set stable
+          rustc --version --verbose
+      - uses: actions/cache/restore@v5
+        id: native-cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/target
+          key: native-ui-v1-${{ runner.os }}-${{ hashFiles('native/desktop/Cargo.lock') }}
+          restore-keys: native-ui-v1-${{ runner.os }}-
+      - name: Format and lint all application paths
+        shell: bash
+        working-directory: native/desktop
+        run: |
+          set -euo pipefail
+          cargo fmt -p neko-native -- --check
+          cargo clippy --locked -p neko-native --all-targets --all-features -- -D warnings
+      - name: Exercise the production rasterizer, permissions and keyboard navigation
+        working-directory: native/desktop
+        run: cargo test --locked -p neko-native --all-targets
+      - name: Build a release client without lab features
+        working-directory: native/desktop
+        run: cargo build --locked --release -p neko-native
+      - uses: actions/cache/save@v5
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/target
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Test the dedicated Windows session observer
+        if: runner.os == 'Windows'
+        run: ./scripts/native/window-smoke.ps1 -Runtime Native -Binary native/desktop/target/release/NekoNextNative.exe -Isolated
+      - name: Test Windows accessibility, theme and keyboard return
+        if: runner.os == 'Windows'
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/native/ui-check.ps1 -Binary native/desktop/target/release/NekoNextNative.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neko-native-${{ runner.os }}-x64
+          path: native/desktop/target/release/NekoNextNative${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 7

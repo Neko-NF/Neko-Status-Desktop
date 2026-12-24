@@ -58,6 +58,8 @@ function sources(directory, include) {
 const featureSources = [
   ...sources('client', file => file.endsWith('.ts') && !file.endsWith('.d.ts')),
   ...sources('native/desktop/core/src', file => file.endsWith('.rs')),
+  'native/desktop/window/build.rs',
+  ...sources('native/desktop/window/src', file => file.endsWith('.rs')),
   'native/desktop/tauri/build.rs',
   ...sources('native/desktop/tauri/src', file => /\.(rs|js)$/.test(file)),
   ...fs.readdirSync(path.join(root, 'src/main'))
