@@ -82,7 +82,7 @@ if (!process.versions.electron) {
     fs.writeFileSync(path.join(artifact, 'controls-' + context + '.png'), (await web.capturePage()).toPNG());
     // Exercise the real stylesheet at common text scales without mutating
     // production state or relying on whichever CJK font the host offers.
-    const samples = await web.executeJavaScript(`(() => {
+    const { samples, compound } = await web.executeJavaScript(`(() => {
       const probe = document.querySelector('section').cloneNode(true);
       probe.style.position = 'fixed';
       probe.style.left = '-2000px';
@@ -93,9 +93,18 @@ if (!process.versions.electron) {
         const css = getComputedStyle(el);
         return [parseFloat(css.fontSize), parseFloat(css.lineHeight), el.getBoundingClientRect().height];
       }));
+      const quick = buttons[0];
+      quick.classList.add('quick-action-row');
+      quick.style.removeProperty('font-size');
+      quick.innerHTML = '<div class="quick-action-copy"><div class="quick-action-title">服务器配置</div>' +
+        '<div class="quick-action-meta">修改 API Key</div></div>';
+      const natural = quick.getBoundingClientRect().height;
+      quick.style.lineHeight = 'normal';
+      const compound = [natural, quick.getBoundingClientRect().height];
       probe.remove();
-      return result;
+      return { samples: result, compound };
     })()`);
+    assert.ok(compound[0] > 0 && compound[0] === compound[1], 'mixed-size quick action retains its two natural lines');
     assert.equal(rows[0][2].height, 50, '14px action button at 100%');
     assert.equal(rows[0][3].height, 27, '12px filter button at 100%');
     for (const pair of samples) {
@@ -104,7 +113,7 @@ if (!process.versions.electron) {
         assert.ok(height >= line, 'button retains the full line box');
       }
     }
-    console.log('[visual fonts] 12 control sizing and scaling cases passed');
+    console.log('[visual fonts] 13 control sizing and scaling cases passed');
     debug.detach();
     win.destroy();
   }
