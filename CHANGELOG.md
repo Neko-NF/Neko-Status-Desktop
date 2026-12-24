@@ -4,6 +4,12 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ## Unreleased
 
+### rewrite-v2 · 独立开发分支
+
+- 新增独立的 Neko Next 候选内核与托盘宿主。只在本机开始，主动配对后按次授权，支持定时停止、撤回、短历史和仅保护图模式。退出后不恢复分享。
+- 修复回退版的受锁凭据、刷新并发、隐私规则、异常截图、断线确认和停止时晚到回调。在本地真实 server-import 路由上验证设备指纹预检、报告和退出。
+- 为开发分支增加 Windows 系统绑定测试、进程树统计和视觉场景隔离。默认安装与正式发布入口保持原版。
+
 ## 1.5.0-beta.3 - 2026-08-01
 
 - Added resilient desktop refresh sessions, cached-account offline state, encrypted credential migration, atomic configuration recovery, and indefinite weak-network status-report recovery without consuming internal watchdog restart limits.

@@ -30,4 +30,4 @@ jobs:
         run: npm run check:next && npm run test:next
 
       - name: Check loopback and process accounting fixtures
-        run: node --test scripts/integration/observe.test.mjs scripts/performance/report.test.mjs
+        run: node --test scripts/integration/observe.test.mjs scripts/performance/report.test.mjs scripts/visual-proof/*.test.cjs

@@ -12,7 +12,10 @@ const childEnv = {
 };
 delete childEnv.ELECTRON_RUN_AS_NODE;
 
-const child = spawn(electron, [appPath, ...passthroughArgs], {
+// Pin the Windows test locale to the language of the fixture. Do not change the host
+// language, production renderer, screenshot dimensions or pixel tolerances.
+const language = process.platform === 'win32' ? ['--lang=zh-CN'] : [];
+const child = spawn(electron, [appPath, ...language, ...passthroughArgs], {
   cwd: ROOT,
   env: childEnv,
   stdio: ['ignore', 'pipe', 'pipe'],

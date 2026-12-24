@@ -33,7 +33,13 @@ jobs:
         run: npm run test:smoke
 
       - name: Electron visual matrix
+        id: legacy-visual
         run: npm run test:visual
+
+      - name: Inspect Windows control fonts in isolated profiles
+        if: >-
+          !cancelled() && (steps.legacy-visual.outcome == 'success' || steps.legacy-visual.outcome == 'failure')
+        run: node scripts/visual-win/probe.cjs
 
       - name: Upload visual artifacts
         if: always()

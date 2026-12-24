@@ -1,0 +1,79 @@
+// Read-only companion to the legacy visual suite. It never writes a baseline,
+// chooses a font from a comparison result or changes a screenshot threshold.
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const electron = require('electron');
+
+if (!process.versions.electron) {
+  for (const locale of ['system', 'zh-CN']) {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-visual-'));
+    try {
+      const args = [__filename, '--user-data-dir=' + profile, '--probe=' + locale];
+      if (locale !== 'system') args.push('--lang=' + locale);
+      const child = spawnSync(electron, args, { stdio: 'inherit', timeout: 30000 });
+      if (child.error) throw child.error;
+      if (child.status !== 0) throw new Error('Could not read ' + locale + ' rendering context');
+    } finally {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+} else {
+  const { app, BrowserWindow } = electron;
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('force-device-scale-factor', '1');
+  app.whenReady().then(inspect).then(() => app.exit(0), (error) => {
+    console.error(error);
+    app.exit(1);
+  });
+
+  async function inspect() {
+    const win = new BrowserWindow({ width: 840, height: 560, show: false, useContentSize: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+    const web = win.webContents;
+    await win.loadFile(path.join(__dirname, 'controls.html'));
+    const rows = await web.executeJavaScript(`(async () => {
+      const original = document.querySelector('section');
+      const families = ['', 'Arial', 'Segoe UI', 'Microsoft YaHei', 'Microsoft YaHei UI',
+        'Arial, Microsoft YaHei', 'Arial, Microsoft YaHei UI', 'DengXian', 'SimSun'];
+      const rows = families.map((font, index) => {
+        const row = index ? original.cloneNode(true) : original;
+        row.querySelector('code').textContent = font || 'Unmodified';
+        if (index) {
+          row.querySelectorAll('button').forEach(control => control.style.fontFamily = font);
+          original.parentElement.appendChild(row);
+        }
+        return row;
+      });
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return rows.map((row, i) => Array.from(row.children).slice(1).map((el, j) => {
+        el.id = 'probe-' + i + '-' + j;
+        const css = getComputedStyle(el);
+        return { id: el.id, declared: css.fontFamily, size: css.fontSize, height: el.getBoundingClientRect().height };
+      }));
+    })()`);
+    const debug = web.debugger;
+    debug.attach('1.3');
+    await debug.sendCommand('DOM.enable');
+    await debug.sendCommand('CSS.enable');
+    const { root } = await debug.sendCommand('DOM.getDocument');
+    console.log('[visual fonts]', process.versions.electron, app.getLocale(), 'title, label, action, filter');
+    for (const [i, row] of rows.entries()) {
+      const metrics = [];
+      for (const el of i ? row.slice(2) : row) {
+        const { nodeId } = await debug.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '#' + el.id });
+        const { fonts } = await debug.sendCommand('CSS.getPlatformFontsForNode', { nodeId });
+        metrics.push(el.declared + ' → ' + fonts.map(f => f.familyName).join('+') + ' @ ' + el.size + ' / ' + el.height);
+      }
+      console.log('[visual fonts]', i, metrics.join(' | '));
+    }
+    const artifact = path.resolve(__dirname, process.platform === 'win32' ? '../../tests/visual/artifacts/controls' : '../../dist/legacy-fonts');
+    fs.mkdirSync(artifact, { recursive: true });
+    const context = app.commandLine.getSwitchValue('probe') === 'zh-CN' ? 'zh-CN' : 'system';
+    fs.writeFileSync(path.join(artifact, 'controls-' + context + '.png'), (await web.capturePage()).toPNG());
+    debug.detach();
+    win.destroy();
+  }
+}

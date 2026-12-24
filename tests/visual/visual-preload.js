@@ -13,6 +13,7 @@ const FIXED_TIME = '2026-01-15T08:00:00.000Z';
 const listeners = new Map();
 let scenario = 'default';
 let activityRevision = 0;
+let agentMissing = false;
 
 const clone = (value) => {
   if (value === undefined) return undefined;
@@ -100,7 +101,7 @@ function user(id, index = id) {
 
 function getActivitySnapshot() {
   activityRevision += 1;
-  if (scenario === 'activity-error') {
+  if (agentMissing) {
     return {
       ok: false,
       success: false,
@@ -340,9 +341,11 @@ contextBridge.exposeInMainWorld('nekoRuntime', {
   versions: { electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome },
 });
 contextBridge.exposeInMainWorld('__nekoVisual', {
-  setScenario(value) {
+  setScenario(value, options = {}) {
     scenario = String(value || 'default');
-    activityRevision = 0;
+    // The page ignores stale revisions. Changing a fixture does not reset the
+    // page, so revisions must keep increasing for the lifetime of this window.
+    agentMissing = scenario === 'activity-error' || options.agentMissing === true;
     return scenario;
   },
   getScenario: () => scenario,

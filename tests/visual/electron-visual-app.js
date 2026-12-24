@@ -267,12 +267,12 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
   return { win, rendererErrors };
 }
 
-async function preparePage(win, pageId, scenario = 'default') {
+async function preparePage(win, pageId, scenario = 'default', { agentMissing = false } = {}) {
   const activityScenario = pageId === 'page-activity' && scenario === 'default' ? 'activity-healthy' : scenario;
   const announcementScenario = pageId === 'page-announcement' && scenario === 'default' ? 'announcement-default' : activityScenario;
   await win.webContents.executeJavaScript(`
     (async () => {
-      window.__nekoVisual.setScenario(${JSON.stringify(announcementScenario)});
+      window.__nekoVisual.setScenario(${JSON.stringify(announcementScenario)}, { agentMissing: ${JSON.stringify(agentMissing)} });
       window._nekoModules?.router?.navigateTo?.(${JSON.stringify(pageId)});
       if (${JSON.stringify(pageId)} === 'page-activity') {
         await window._nekoModules?.pages?.ActivityPage?.refresh?.(true);
@@ -832,21 +832,40 @@ async function checkExpandableMotion(win, reducedMotion) {
   });
 }
 
-async function captureCriticalStates(win, theme) {
-  await preparePage(win, 'page-activity', 'activity-healthy');
-  await captureBaseline(win, `activity-healthy-${theme}`);
+async function assertActivityScene(win, name, tone, section, counts) {
+  const actual = await win.webContents.executeJavaScript(`
+    (() => ({
+      tone: document.getElementById('activityHealthCard')?.dataset.tone,
+      tab: document.querySelector('#activitySectionTabs [aria-selected="true"]')?.dataset.activitySection,
+      panel: document.querySelector('#page-activity [data-activity-panel]:not([hidden])')?.dataset.activityPanel,
+      counts: ['activityFollowsList', 'activityAppsList', 'activityFollowersList', 'activityBlocksList']
+        .map(id => document.getElementById(id)?.querySelectorAll('[data-activity-key]').length),
+    }))()
+  `, true);
+  assertVisual(actual.tone === tone, `${name} shows ${tone} health`, actual);
+  assertVisual(actual.tab === section && actual.panel === section, `${name} shows the ${section} panel`, actual);
+  assertVisual(counts.every((count, i) => actual.counts[i] === count), `${name} renders expected lists`, { counts, actual });
+}
 
-  await preparePage(win, 'page-activity', 'activity-error');
-  await captureBaseline(win, `activity-error-${theme}`);
-
-  await preparePage(win, 'page-activity', 'activity-long');
-  await captureBaseline(win, `activity-long-${theme}`);
-
-  await preparePage(win, 'page-activity', 'activity-share-long');
-  await captureBaseline(win, `activity-share-long-${theme}`);
-
-  await preparePage(win, 'page-activity', 'activity-people-long');
-  await captureBaseline(win, `activity-people-long-${theme}`);
+async function captureCriticalStates(win, theme, initialSection) {
+  // Let the announcement queue finish naturally before recording another
+  // page. A stuck notification should fail the check instead of being removed.
+  await waitFor(win, "!document.querySelector('#nekoIsland .neko-island')", 'previous notices to finish');
+  // The existing Windows series covers long lists during a local agent outage.
+  // Make this explicit so a health poll cannot switch the card mid-capture.
+  const scenes = [
+    ['activity-healthy', 'healthy', initialSection, [4, 3, 2, 0]],
+    ['activity-error', 'needs_action', initialSection, [4, 3, 2, 0]],
+    ['activity-long', 'needs_action', initialSection, [12, 8, 9, 0]],
+    ['activity-share-long', 'needs_action', 'share', [4, 24, 2, 0]],
+    ['activity-people-long', 'needs_action', 'people', [4, 3, 18, 14]],
+  ];
+  for (const [scenario, tone, section, counts] of scenes) {
+    await preparePage(win, 'page-activity', scenario, { agentMissing: tone === 'needs_action' });
+    const name = `${scenario}-${theme}`;
+    await assertActivityScene(win, name, tone, section, counts);
+    await captureBaseline(win, name);
+  }
 
   await win.webContents.executeJavaScript(`
     (() => {
@@ -908,6 +927,9 @@ async function runQuietProfileChecks() {
       for (const [pageId, slug, scenario] of pages) {
         await preparePage(win, pageId, scenario);
         await assertQuietProfile(win, theme, pageId);
+        if (pageId === 'page-activity') {
+          await assertActivityScene(win, `quiet-${slug}-${theme}`, 'healthy', 'share', [4, 24, 2, 0]);
+        }
         await captureBaseline(win, `quiet-${slug}-${theme}`);
       }
       assertVisual(rendererErrors.length === 0, `quiet ${theme} renderer has no errors`, rendererErrors);
@@ -956,7 +978,9 @@ async function runInteractionAndStateChecks() {
     await checkActivityStatePreservation(win);
     await checkActivityListBoundaries(win);
     await checkExpandableMotion(win, false);
-    if (!CI_SMOKE) await captureCriticalStates(win, 'dark');
+    // The interaction series leaves the people tab selected. A fresh window
+    // below starts on receive. Both series must preserve the chosen tab.
+    if (!CI_SMOKE) await captureCriticalStates(win, 'dark', 'people');
     assertVisual(rendererErrors.length === 0, 'interaction renderer has no errors', rendererErrors);
   } finally {
     destroyHarnessWindow(win);
@@ -965,7 +989,7 @@ async function runInteractionAndStateChecks() {
   if (!CI_SMOKE) {
     const light = await createHarnessWindow({ width: 1280, height: 840, theme: 'light' });
     try {
-      await captureCriticalStates(light.win, 'light');
+      await captureCriticalStates(light.win, 'light', 'receive');
     } finally {
       destroyHarnessWindow(light.win);
     }
