@@ -150,9 +150,9 @@ function trendWindows(rows, durationMs, periodMs, cpu, warnings) {
   return { first: a ? first : [], last: b ? last : [], minutes: fit ? minutes : [] };
 }
 
-function distribution(rows, windows, key, scale = 1) {
+function distribution(rows, windows, key, scale = 1, sortedValues) {
   const value = row => row.point[key] / scale;
-  const sorted = rows.map(value).sort(byValue);
+  const sorted = sortedValues ?? rows.map(value).sort(byValue);
   const center = group => median(group.map(value));
   const first = windows ? center(windows.first) : null;
   const last = windows ? center(windows.last) : null;
@@ -236,10 +236,16 @@ export function metrics(ticks, options) {
   const cpuWindows = long ? trendWindows(cpu, durationMs, periodMs, true, warnings) : null;
   const cpuPct = distribution(cpu, cpuWindows, 'cpuPct');
   cpuPct.mean = cpuWeight ? round(cpu.reduce((sum, row) => sum + row.point.cpuPct * row.weight, 0) / cpuWeight) : null;
+  // Preserve the two central integer readings from the same accepted points.
+  // Their sum is twice the exact median even for odd counts or half bytes.
+  const ws = points.map(row => row.point.privateWs).sort(byValue);
+  const privateWsMedianPairBytes = ws.length
+    ? [ws[Math.floor((ws.length - 1) / 2)], ws[Math.floor(ws.length / 2)]] : null;
   return {
     qualified, used: points.length, planned, observed: ticks.length, elapsedMs, maxGapMs,
     cpuCoverage, cpuMs: round(cpuWeight / 10_000), cpuIntervals: cpu.length, warnings: [...warnings],
-    privateWsMiB: distribution(points, windows, 'privateWs', MIB),
+    privateWsMedianPairBytes,
+    privateWsMiB: distribution(points, windows, 'privateWs', MIB, ws.map(n => n / MIB)),
     privateBytesMiB: distribution(points, windows, 'privateBytes', MIB),
     threads: distribution(points, windows, 'threads'),
     handles: distribution(points, windows, 'handles'),

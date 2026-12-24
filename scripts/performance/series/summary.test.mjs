@@ -393,3 +393,115 @@ test('all v3 measurements require an independent job reading and a confirmed emp
   delete records.find(r => r.phase === 'drain').job;
   assert.throws(() => summarize(records));
 });
+
+test('working-set targets compare original bytes including exact 4 KiB page boundaries and excluded points', () => {
+  const data = fixture('Full');
+  data[0].schema = 3;
+  let run, index = 0;
+  for (const row of data) {
+    if (row.kind === 'start') { run = row; index = 0; }
+    if (row.kind !== 'tick') continue;
+    row.job = { at100ns: row.atMs * 10000, total100ns: row.atMs * 200,
+      active: row.point.processes, created: 20, matched: true };
+    if (run.group !== 'common' || row.phaseStartMs === null) continue;
+    if (run.variant === 'Baseline') row.point.privateWs = 10005 * 4096;
+    if (run.variant !== 'Native') continue;
+    if (row.phase === 'idle') {
+      // 300 accepted readings. The middle two are symmetric about 8,004 pages.
+      row.point.privateWs = 8004 * 4096 + (index < 150 ? -1 : 1);
+      if (index++ === 300) {
+        row.job.matched = false;
+        row.point.privateWs = 900 * 1048576;
+      }
+    } else row.point.privateWs = row.phase === 'tray' ? 6003 * 4096 : 8004 * 4096 + 1;
+  }
+  const out = summarize(data);
+  assert(out.qualified && out.comparable);
+  const checks = r => r.comparisons.find(c => c.reference === 'Baseline'
+    && c.variant === 'Native' && c.group === 'common').checks;
+  const current = checks(out), original = checks(out.legacy);
+  assert.equal(original.idle.verdict, 'missed');
+  assert.equal(original.tray.verdict, 'missed');
+  assert.equal(current.idle.changePct, -20);
+  assert.equal(current.idle.verdict, 'met');
+  assert.equal(current.tray.changePct, -40);
+  assert.equal(current.tray.verdict, 'met');
+  assert.equal(current.active.verdict, 'missed');
+  assert(current.active.changePct > -20);
+  const idle = out.runs.find(s => s.variant === 'Native' && s.group === 'common' && s.round === 1).phases.idle;
+  assert.deepEqual(idle.privateWsMedianPairBytes, [8004 * 4096 - 1, 8004 * 4096 + 1]);
+  assert.equal(idle.used, 300);
+  assert.match(markdown(JSON.parse(JSON.stringify(out))), /未达到 → 达标/);
+});
+
+test('one byte above the goal cannot pass through five-decimal MiB rounding', () => {
+  const out = summarize(fixture('Full', (rows, entry) => {
+    if (entry.variant === 'Native' && entry.group === 'default') {
+      for (const row of rows) if (row.kind === 'tick' && row.phase === 'tray') row.point.privateWs++;
+    }
+  }));
+  const tray = report => report.comparisons.find(c => c.reference === 'Baseline'
+    && c.variant === 'Native' && c.group === 'default').checks.tray;
+  assert.equal(tray(out.legacy).verdict, 'met');
+  assert.equal(tray(out).verdict, 'missed');
+  assert.match(markdown(out), /> -40% · 未达到/);
+  assert.match(markdown(out), /达标 → 未达到/);
+});
+
+test('the live workload is continuous across idle and active, including time spent between markers', () => {
+  for (const gap of [25_000, 25_001]) {
+    const out = summarize(fixture('Full', (rows, entry) => {
+      if (entry.variant !== 'Native' || entry.group !== 'common' || entry.round !== 1) return;
+      const idle = rows.find(r => r.name === 'idle'), active = rows.find(r => r.name === 'active');
+      const previous = idle.startMs + idle.confirmedMs.at(-1);
+      active.confirmedMs = active.confirmedMs.map((_, i) => previous + gap - active.startMs + i * 9700);
+    }));
+    const run = out.runs.find(r => r.variant === 'Native' && r.group === 'common' && r.round === 1);
+    assert(run.phases.idle.confirmationGapMs < 25_000 && run.phases.active.confirmationGapMs < 25_000);
+    assert.equal(run.idleActiveGapMs, gap);
+    assert(run.legacy.complete && run.legacy.qualified && out.legacy.comparable);
+    assert.equal(run.warnings.includes('idle-active-confirmation-gap'), gap > 25_000);
+    assert.equal(out.complete, gap <= 25_000);
+    assert.equal(out.qualified, gap <= 25_000);
+    assert.equal(out.comparable, gap <= 25_000);
+    if (gap > 25_000) {
+      assert(out.comparisons.every(c => Object.values(c.checks).every(t => t.verdict === 'unverified')));
+      assert.match(markdown(out), /达标 → 待核验/);
+    }
+  }
+  assert(summarize(fixture()).runs.every(r => r.idleActiveGapMs === null));
+});
+
+test('transition peaks exclude unverified job membership and retain the original reading separately', () => {
+  for (const schema of [2, 3]) {
+    const rows = recording('Probe', 'Native', 'default', 1);
+    const point = rows.find(t => t.phase === 'idle').point;
+    const extra = [700, 600, 32].map((mib, i) => ({
+      ...rows[1], atMs: 100 + i * 100, point: { ...point, privateWs: mib * 1048576 },
+    }));
+    rows.splice(2, 0, ...extra);
+    if (schema === 3) {
+      for (const t of rows.filter(t => t.kind === 'tick')) {
+        t.job = { at100ns: t.atMs * 10000, total100ns: t.atMs * 200,
+          active: t.point.processes, created: 20, matched: true };
+      }
+      extra[0].job.matched = false;
+      extra[1].job = null;
+    }
+    const read = () => summarize([{ ...host('Probe'), schema }, ...rows]);
+    const out = read(), run = out.runs[0], launch = run.transitions.launch;
+    assert(run.qualified);
+    assert.equal(launch.legacyPeakPrivateWsMiB, 700);
+    assert.equal(launch.observedPeakPrivateWsMiB, schema === 3 ? 32 : 700);
+    assert.equal(launch.uncertain, schema === 3 ? 2 : 0);
+    if (schema === 3) {
+      assert.equal(launch.jobMismatch, 1);
+      assert.equal(launch.jobUnavailable, 1);
+      assert(run.warnings.includes('transition-job-membership-mismatch'));
+      assert(run.warnings.includes('transition-job-unavailable'));
+      assert.match(markdown(out), /过渡期进程归属复核/);
+      extra[2].job.matched = false;
+      assert.equal(read().runs[0].transitions.launch.observedPeakPrivateWsMiB, null);
+    }
+  }
+});

@@ -9,6 +9,7 @@ const variants = ['Baseline', 'Web', 'Electron', 'Tauri', 'Native'];
 const actions = ['launch', 'pair', 'hide', 'reopen', 'recover', 'exit'];
 const phases = ['idle', 'active', 'tray', 'resident'];
 const transitions = [...actions, 'settle', 'grace', 'drain', 'outage', 'cycle'];
+const maxConfirmationGapMs = 25_000;
 const counters = ['reports', 'confirmed', 'images', 'exits', 'metricProbes', 'authorizations', 'metadata', 'unexpected'];
 const uint = value => Number.isSafeInteger(value) && value >= 0;
 const check = ok => { if (!ok) throw new Error('SERIES_INVALID'); };
@@ -88,17 +89,26 @@ function transition(dest, t) {
   const bin = dest[t.phase] ??= {
     observed: 0, missing: 0, uncertain: 0, unreadable: 0, ambiguous: 0,
     missingRows: 0, staleRows: 0, unknownWeb: 0, observedPeakPrivateWsMiB: null,
+    jobUnavailable: 0, jobMismatch: 0, legacyPeakPrivateWsMiB: null,
   };
   ++bin.observed;
+  // Schemas 1 and 2 predate job accounting. In schema 3, even a plausible
+  // projection can include a passing second instance outside the owner job.
+  const unverified = t.job !== undefined && !t.job?.matched;
+  if (t.job === null) ++bin.jobUnavailable;
   if (!p) { ++bin.missing; return; }
+  if (t.job && unverified) ++bin.jobMismatch;
   if (p.unreadableWeb) ++bin.unreadable;
   for (const name of ['ambiguous', 'missingRows', 'staleRows', 'unknownWeb']) {
     bin[name] += p[name];
     check(uint(bin[name]));
   }
-  if (p.ambiguous || p.missingRows || p.staleRows || p.unknownWeb) ++bin.uncertain;
-  else if (p.owner || (['exit', 'drain'].includes(t.phase) && p.processes)) {
-    bin.observedPeakPrivateWsMiB = Math.max(bin.observedPeakPrivateWsMiB ?? 0, p.privateWs / 1048576);
+  const uncertain = p.ambiguous || p.missingRows || p.staleRows || p.unknownWeb;
+  if (uncertain || unverified) ++bin.uncertain;
+  if (!uncertain && (p.owner || (['exit', 'drain'].includes(t.phase) && p.processes))) {
+    const value = p.privateWs / 1048576;
+    bin.legacyPeakPrivateWsMiB = Math.max(bin.legacyPeakPrivateWsMiB ?? 0, value);
+    if (!unverified) bin.observedPeakPrivateWsMiB = Math.max(bin.observedPeakPrivateWsMiB ?? 0, value);
   }
 }
 
@@ -118,6 +128,7 @@ function session(header, identity, rows, end) {
   const markers = {}, timeline = [], tail = [], transitionsByName = {};
   const errors = new Set(), warnings = new Set();
   let clock = 0, lastCompleted = 0, pending = null;
+  let lastIdleMs = null, idleActiveGapMs = null;
   for (const item of rows) {
     check(uint(item.atMs) && item.atMs >= clock);
     if (item.kind === 'tick') {
@@ -155,7 +166,16 @@ function session(header, identity, rows, end) {
           gap = Math.max(gap, at - last);
           last = at;
         }
-        if (common) confirmationGapMs = Math.max(gap, span - last);
+        if (common) {
+          confirmationGapMs = Math.max(gap, span - last);
+          // These two adjacent windows run the same live workload. The
+          // marker boundary itself is not a server confirmation.
+          if (item.name === 'idle' && offsets.length) lastIdleMs = item.startMs + last;
+          if (item.name === 'active' && offsets.length && lastIdleMs !== null) {
+            idleActiveGapMs = item.startMs + offsets[0] - lastIdleMs;
+            check(uint(idleActiveGapMs));
+          }
+        }
       }
       markers[item.name] = { counts, startMs:item.startMs, durationMs:item.durationMs, confirmationGapMs };
       timeline.push(item.name);
@@ -227,7 +247,7 @@ function session(header, identity, rows, end) {
       if (expectedConfirmations) {
         if (actual.confirmed < expectedConfirmations * 0.90) errors.add('insufficient-confirmations');
         if (actual.reports > expectedConfirmations + 1) errors.add('excess-reports');
-        if (confirmationGapMs == null || confirmationGapMs > 25000) errors.add('background-gap');
+        if (confirmationGapMs == null || confirmationGapMs > maxConfirmationGapMs) errors.add('background-gap');
       }
       if (expectedConfirmations && actual.confirmed < expectedConfirmations) {
         data.warnings.push('below-expected-confirmations');
@@ -243,10 +263,17 @@ function session(header, identity, rows, end) {
     if (t.missing) warnings.add('missing-transition-ticks');
     if (t.uncertain) warnings.add('transition-attribution-gaps');
     if (t.unreadable) warnings.add('unreadable-transition-metadata');
+    if (t.jobUnavailable) warnings.add('transition-job-unavailable');
+    if (t.jobMismatch) warnings.add('transition-job-membership-mismatch');
   }
+  // Keep the originally published gates reproducible without offering a
+  // way to bypass a newly observed gap in the current result or CLI status.
+  const covered = !warnings.has('insufficient-steady-coverage');
+  const legacy = { complete: !errors.size, qualified: !errors.size && covered };
+  if (idleActiveGapMs > maxConfirmationGapMs) errors.add('idle-active-confirmation-gap');
   const complete = !errors.size;
   return {
-    ...identity, complete, qualified: complete && !warnings.has('insufficient-steady-coverage'),
+    ...identity, complete, qualified: complete && covered, legacy, idleActiveGapMs,
     elapsedMs: end?.atMs ?? clock, failure: end?.failure ?? null, ownerExit: end?.ownerExit ?? null,
     forwards: end?.forwards ?? null, counts, confirmationRate: rate(counts), actions: times,
     phases: windows, transitions: transitionsByName, warnings: [...errors, ...warnings],
@@ -277,6 +304,7 @@ function candidate(mode, group, variant, sessions) {
   return {
     group, variant, observed: runs.length, planned, ended: ended.length,
     qualified: runs.length === planned && runs.every(s => s.qualified),
+    legacyQualified: runs.length === planned && runs.every(s => s.legacy.qualified),
     launch: firstActions('launch'), firstReopen: firstActions('reopen'),
     cycles: mode === 'Full' && group === 'common' ? timings(first?.actions.reopen ?? []) : null,
     recoverMs: stats(first?.actions.recover.map(a => a.ms) ?? []),
@@ -287,18 +315,34 @@ function candidate(mode, group, variant, sessions) {
   };
 }
 
-function comparison(source, dest, runs, full) {
+function comparison(source, dest, runs, full, legacy) {
   const group = source.group;
   const windows = c => runs.find(s => s.round === 1 && s.variant === c.variant && s.group === group)?.phases;
   const left = windows(source), right = windows(dest);
   const checks = {};
+  const eligible = legacy ? source.legacyQualified && dest.legacyQualified : source.qualified && dest.qualified;
+  function workingSet(phase) {
+    if (legacy) return phase?.privateWsMiB.median;
+    const pair = phase?.privateWsMedianPairBytes;
+    return pair ? BigInt(pair[0]) + BigInt(pair[1]) : null;
+  }
+  const display = n => typeof n === 'bigint' ? Number(n) / (2 * 1048576) : n ?? null;
   function compare(name, base, value, targetPct, warnings) {
-    const valid = source.qualified && dest.qualified && base > 0 && value != null;
-    const changePct = valid ? 100 * (value - base) / base : null;
+    const valid = eligible && base > 0 && value != null;
+    let changePct = null, met = false;
+    if (valid && typeof base === 'bigint') {
+      // Both operands are twice the median in bytes. Compute the decision
+      // before converting to floating point, including exact thresholds.
+      met = 100n * value <= BigInt(100 + targetPct) * base;
+      changePct = Number(100n * (value - base)) / Number(base);
+    } else if (valid) {
+      changePct = 100 * (value - base) / base;
+      met = changePct <= targetPct;
+    }
     if (!full) warnings.push('incomplete-series');
     if (!valid) warnings.push('missing-comparison');
-    const verdict = warnings.length ? 'unverified' : changePct <= targetPct ? 'met' : 'missed';
-    checks[name] = { base: base ?? null, value: value ?? null, changePct, targetPct, verdict, warnings };
+    const verdict = warnings.length ? 'unverified' : met ? 'met' : 'missed';
+    checks[name] = { base: display(base), value: display(value), changePct, targetPct, verdict, warnings };
   }
   for (const name of group === 'common' ? ['idle', 'active', 'tray'] : ['idle', 'tray']) {
     const a = left?.[name], b = right?.[name];
@@ -306,7 +350,7 @@ function comparison(source, dest, runs, full) {
     if ([a, b].some(w => w?.warnings.includes('unreadable-webview-metadata'))) warnings.push('uncertain-process-tree');
     if (group === 'common' && a?.counts && b?.counts
       && ['reports', 'confirmed'].some(k => b.counts[k] + 1 < a.counts[k])) warnings.push('lower-actual-cadence');
-    compare(name, a?.privateWsMiB.median, b?.privateWsMiB.median, name === 'tray' ? -40 : -20, warnings);
+    compare(name, workingSet(a), workingSet(b), name === 'tray' ? -40 : -20, warnings);
   }
   const grace = [source, dest].some(row => row.warnings.includes('release-grace-unverified'));
   compare('launch', source.launch.ms.median, dest.launch.ms.median, 10, []);
@@ -348,6 +392,11 @@ export function summarize(records) {
   const missing = [...remaining.values()];
   const complete = !missing.length && runs.every(r => r.complete);
   const qualified = complete && runs.every(r => r.qualified);
+  const legacy = {
+    complete: !missing.length && runs.every(r => r.legacy.complete),
+    qualified: !missing.length && runs.every(r => r.legacy.qualified),
+    comparisons: [],
+  };
   const candidates = [], comparisons = [];
   for (const group of mode === 'Soak' ? ['common'] : ['default', 'common']) {
     const set = variants.map(v => candidate(mode, group, v, runs));
@@ -355,23 +404,29 @@ export function summarize(records) {
     if (mode !== 'Full') continue;
     for (const source of set.filter(c => ['Baseline', 'Electron'].includes(c.variant))) {
       for (const dest of set.filter(c => c !== source && c.variant !== 'Baseline')) {
-        comparisons.push(comparison(source, dest, runs, qualified));
+        comparisons.push(comparison(source, dest, runs, qualified, false));
+        legacy.comparisons.push(comparison(source, dest, runs, legacy.qualified, true));
       }
     }
   }
-  const comparable = qualified && mode === 'Full'
-    && comparisons.every(pair => Object.values(pair.checks).every(check => check.verdict !== 'unverified'));
+  const verified = pairs => pairs.every(pair => Object.values(pair.checks).every(item => item.verdict !== 'unverified'));
+  const comparable = qualified && mode === 'Full' && verified(comparisons);
+  legacy.comparable = legacy.qualified && mode === 'Full' && verified(legacy.comparisons);
   const warnings = new Set(runs.flatMap(r => r.warnings));
   if (missing.length) warnings.add('missing-sessions');
   if (mode === 'Full' && !comparable) warnings.add('comparison-limited');
   return {
-    header, complete, qualified, comparable, planned: plan.length, observed: runs.length,
+    header, complete, qualified, comparable, legacy, planned: plan.length, observed: runs.length,
     missing, runs, candidates, comparisons, warnings: [...warnings],
   };
 }
 
 const groups = { common: '共同任务', default: '各自默认' };
 const phaseLabel = { idle: '空闲', active: '实时', tray: '收起后', resident: '驻留' };
+const transitionLabel = {
+  launch: '启动', pair: '配对', settle: '等待稳定', hide: '收起', grace: '等待释放', reopen: '唤回',
+  cycle: '开合间隔', outage: '断线', recover: '恢复', exit: '退出', drain: '等待清空',
+};
 const verdict = { met: '达标', missed: '未达到', unverified: '待核验' };
 const fmt = n => n == null ? '—' : String(Number(n.toFixed(3)));
 const percent = fraction => fraction == null ? '—' : fmt(fraction * 100) + '%';
@@ -379,7 +434,13 @@ const trio = d => [d.median, d.p95, d.peak].map(fmt).join(' / ');
 const range = d => d.n ? fmt(d.median) + ' (' + fmt(d.min) + '–' + fmt(d.peak) + ')' : '—';
 const trend = d => d.first5m == null && d.last5m == null && d.slopePerHour == null ? '—'
   : [d.first5m, d.last5m, d.delta5m, d.slopePerHour].map(fmt).join(' / ');
-const change = row => !row ? '—' : (row.changePct == null ? '—' : fmt(row.changePct) + '%') + ' · ' + verdict[row.verdict];
+function change(row) {
+  if (!row) return '—';
+  const value = fmt(row.changePct);
+  // A value just above the maximum can round to the target when displayed.
+  const prefix = row.verdict === 'missed' && value === fmt(row.targetPct) ? '> ' : '';
+  return (row.changePct == null ? '—' : prefix + value + '%') + ' · ' + verdict[row.verdict];
+}
 const label = run => [groups[run.group], run.variant, run.round].join(' · ');
 
 export function markdown(report) {
@@ -414,10 +475,25 @@ export function markdown(report) {
       row([groups[pair.group], pair.reference, pair.variant,
         ...['idle', 'active', 'tray', 'launch', 'firstReopen'].map(k => change(checks[k])), warnings.join(' · ') || '—']);
     }
-    content.push('', 'Baseline 为原版，Web 为新界面，Electron 为进一步优化后的对照。未证明释放等待、进程归属或实际频率相当的项目保留核验提示。目标按原始比值计算，百分比展示至多三位小数。');
+    content.push('', 'Baseline 为原版，Web 为新界面，Electron 为进一步优化后的对照。未证明释放等待、进程归属或实际频率相当的项目保留核验提示。百分比展示至多三位小数。');
+    if (report.legacy) {
+      const targets = ['idle', 'active', 'tray', 'launch', 'firstReopen'];
+      const changed = comparisons.flatMap((pair, i) => {
+        const before = report.legacy.comparisons[i].checks;
+        const changes = targets.map(key => before[key]?.verdict === pair.checks[key]?.verdict
+          ? '—' : verdict[before[key].verdict] + ' → ' + verdict[pair.checks[key].verdict]);
+        return changes.every(value => value === '—') ? [] : [[groups[pair.group], pair.reference, pair.variant, ...changes]];
+      });
+      content.push('', '旧口径先将专用工作集的 MiB 中位数保留五位小数，只在各段内检查确认间隔。复核使用原始字节中位数判定，并检查空闲到实时的连续上报。两套结果均保存在 JSON 中，旧判定仅供追溯。');
+      if (changed.length) {
+        section('判定变化', '按旧口径 → 复核结果列出变化。破折号表示无变化或不适用。',
+          ['组别', '对照', '候选', '空闲', '实时', '收起后', '启动', '首次唤回']);
+        for (const entry of changed) row(entry);
+      } else content.push('', '旧口径与复核结果的目标判定一致。');
+    }
   }
   section('启动与首次唤回',
-    '每轮只取第一次，单位为毫秒。展示中位数和括号内的最小至最大值。首显按窗口可见计时，可交互按操作条件成立计时。进程首次启动不等于重启整台计算机。',
+    '每轮以新配置启动进程，系统缓存保持原样。每轮只取第一次，展示中位数和括号内的最小至最大值，单位为毫秒。首显按窗口可见计时，可交互按辅助功能探针确认主控件就绪计时。共同任务中原版启动时已配置上报，其他候选另行配对。就绪后才统一客户区大小。',
     ['组别', '候选', '启动 / 唤回次数', '启动首显', '启动可交互', '唤回首显', '唤回可交互', '收起', '退出']);
   for (const c of candidates) row([groups[c.group], c.variant, c.launch.ms.n + ' / ' + c.firstReopen.ms.n,
     range(c.launch.visibleMs), range(c.launch.ms), range(c.firstReopen.visibleMs), range(c.firstReopen.ms),
@@ -463,11 +539,22 @@ export function markdown(report) {
       n?.authorizations, n?.metricProbes, n?.images, n?.exits, n?.unexpected]);
   }
   section('共同任务分段确认',
-    '长段按每 10 秒一次列出预期。确认间隔按秒级外部轮询估计，计入首尾。确认少于 90%、间隔超过 25 秒或请求多出一条以上均需复核。这是服务端观测，不能据此推算本机读数成功率或回执到达率。',
-    ['候选 · 轮次 · 阶段', '状态请求', '已确认', '预期', '成功率', '授权检查', '最大确认间隔 ms']);
+    '长段按每 10 秒一次列出预期。确认间隔按秒级外部轮询估计，计入首尾。跨段间隔从空闲末次确认算到实时首次确认。确认少于 90%、段内或跨段间隔超过 25 秒或请求多出一条以上均需复核。这是服务端观测，不能据此推算本机读数成功率或回执到达率。',
+    ['候选 · 轮次 · 阶段', '状态请求', '已确认', '预期', '成功率', '授权检查', '段内最大间隔 ms', '跨段间隔 ms']);
   for (const { run, name, data: d } of windows.filter(w => w.run.group === 'common')) {
     row([[run.variant, run.round, phaseLabel[name]].join(' · '), d.counts?.reports, d.counts?.confirmed,
-      d.expectedConfirmations, percent(d.confirmationRate), d.counts?.authorizations, d.confirmationGapMs]);
+      d.expectedConfirmations, percent(d.confirmationRate), d.counts?.authorizations, d.confirmationGapMs,
+      name === 'active' ? run.idleActiveGapMs : null]);
+  }
+  const rejected = runs.flatMap(run => Object.entries(run.transitions)
+    .filter(([, bin]) => bin.jobUnavailable || bin.jobMismatch)
+    .map(([name, bin]) => [label(run), transitionLabel[name], bin.jobUnavailable, bin.jobMismatch,
+      fmt(bin.legacyPeakPrivateWsMiB), fmt(bin.observedPeakPrivateWsMiB)]));
+  if (rejected.length) {
+    section('过渡期进程归属复核',
+      '仅列存在作业读数缺失或成员不匹配的阶段。旧峰值未检查作业成员，复核后只计入归属核对通过的点。单位为 MiB，缺少有效点时留空。过渡观测不参与稳态比较。',
+      ['组别 · 候选 · 轮次', '阶段', '缺少作业读数', '成员不匹配', '旧峰值', '复核峰值']);
+    for (const entry of rejected) row(entry);
   }
   section('会话与清理',
     '退出需要主进程正常结束，并在最后连续两次观测中都没有已归属进程或待核查的残留。过渡期缺行、归属异常和采样峰值详见同目录 JSON。采样间隙内的短命进程可能无法观察。',
