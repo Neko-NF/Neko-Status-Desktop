@@ -16,6 +16,7 @@ export interface Environment {
   device: string;
   canSave: boolean;
   canPair(): boolean;
+  trayUnavailable?(): boolean;
   source: CaptureSource;
   sample(at: number): Sample;
   power(): Power;
@@ -114,6 +115,7 @@ export class Engine {
 
   snapshot(): Snapshot {
     const view = structuredClone(this.s);
+    if (this.host.trayUnavailable?.()) view.trayUnavailable = true;
     view.now = this.host.now();
     if (Number.isFinite(this.due)) view.nextAt = view.now + Math.max(0, this.due - this.host.elapsed());
     if (view.until != null) view.until = Math.min(view.until, view.now + Math.max(0, this.deadline - this.host.elapsed()));
@@ -226,8 +228,9 @@ export class Engine {
     this.flight = op;
     const { signal } = op.controller;
     this.s.stage = 'sending';
-    this.notify();
     try {
+      this.notify();
+      if (!this.current(op)) return;
       await this.host.api.authorize(auth, signal);
       if (!this.current(op) || !this.alone()) return;
       const data = await collect(this.s.scope, this.host.source, this.failures > 0, signal);

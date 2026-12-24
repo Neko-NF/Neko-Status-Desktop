@@ -21,6 +21,7 @@
   ["old-login-item","old","primary-action","检测到旧版启动项","重新打开旧版可能自动分享","重新检查"],
   ["locked-key","locked","home","已保存的凭据被锁定","处理配对"],
   ["session-monitor","monitor","home","无法检测锁屏","查看原因"],
+  ["tray-lost","tray-unavailable","home","已暂停","系统托盘不可用","点 × 将退出"],
   ["restore-monitor","monitor","primary-action","无法确认 Windows 锁屏状态","退出 Neko","管理配对"],
   ["history-empty","first","last","还没有分享记录"],
   ["history-review","images","last","图像失败","结果未知","截图已排除"],

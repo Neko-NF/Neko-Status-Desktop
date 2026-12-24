@@ -54,12 +54,19 @@ function mark(tag: 'S' | 's' | 'V' | 'H' | 'Q') {
   }
 }
 
+function discardTray() {
+  const lost = tray;
+  tray = undefined;
+  trayText = '';
+  try { lost?.destroy(); } catch { /* the shell can already be gone */ }
+}
+
 function quit() {
   closing = true;
   clearTimeout(grace);
   clearTimeout(task);
-  tray?.destroy();
-  win?.release();
+  discardTray();
+  try { win?.release(); } catch { /* process exit releases the native handle */ }
   mark('Q');
   app.quit();
 }
@@ -70,7 +77,18 @@ function hide() {
   // The hide command has already revoked this generation. Reject late IPC
   // immediately, including the interval before the native visibility event.
   pairWindow = false;
-  if (!tray) { window.minimize(); return; }
+  if (!tray) {
+    // An unmapped or headless desktop can ignore a minimize request. Do
+    // not pretend that a still-visible view has become non-interactive.
+    publishVisibility();
+    try { window.minimize(); } finally {
+      if (!window.isDestroyed() && window.isVisible() && !window.isMinimized()) {
+        pairWindow = true;
+        publishVisibility();
+      }
+    }
+    return;
+  }
   if (!window.isVisible()) return;
   window.hide();
   visible = false;
@@ -172,7 +190,11 @@ function show() {
     }
   });
   window.on('close', event => {
-    if (!closing) { event.preventDefault(); void engine.request({ kind: 'hide' }); }
+    if (!closing) {
+      event.preventDefault();
+      if (!tray) void engine.shutdown('window_close');
+      else void engine.request({ kind: 'hide' });
+    }
   });
   window.on('closed', () => {
     if (main !== window) return;
@@ -192,20 +214,27 @@ function show() {
 }
 
 function reflect(state: Snapshot) {
-  if (!tray) return;
+  if (!tray) return true;
   const sharing = active(state.stage);
   // Cache the complete line, including prior-client and retry/expiry changes.
   const line = trayLine(state);
-  if (trayText === line) return;
-  trayText = line;
-  tray.setToolTip('Neko · ' + line);
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: line, enabled: false },
-    { label: '打开 Neko', click: show },
-    ...(sharing ? [{ label: '暂停分享', click: () => { void engine.request({ kind: 'pause' }); } }] : []),
-    { type: 'separator' },
-    { label: '退出 Neko', click: () => { void engine.shutdown('tray'); } },
-  ]));
+  try {
+    if (tray.isDestroyed()) return false;
+    if (trayText === line) return true;
+  } catch { return false; }
+  let complete = true;
+  try { tray.setToolTip('Neko · ' + line); } catch { complete = false; }
+  try {
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: line, enabled: false },
+      { label: '打开 Neko', click: show },
+      ...(sharing ? [{ label: '暂停分享', click: () => { void engine.request({ kind: 'pause' }); } }] : []),
+      { type: 'separator' },
+      { label: '退出 Neko', click: () => { void engine.shutdown('tray'); } },
+    ]));
+  } catch { complete = false; }
+  trayText = complete ? line : '';
+  return complete;
 }
 
 function schedule() {
@@ -216,12 +245,24 @@ function schedule() {
 }
 
 function notify(state: Snapshot) {
-  reflect(state);
-  if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized() &&
-      !main.webContents.isDestroyed() && !main.webContents.isCrashed() && !main.webContents.isLoadingMainFrame()) {
-    main.webContents.send('neko:state', state);
-  }
-  schedule();
+  try {
+    if (!reflect(state)) {
+      discardTray();
+      if (!main || main.isDestroyed() || (!main.isVisible() && !main.isMinimized())) {
+        // With no reachable stop control, pause before another dispatch.
+        if (active(state.stage)) void engine.request({ kind: 'pause' });
+        queueMicrotask(() => {
+          try { show(); } catch { void engine.shutdown(); }
+        });
+        return;
+      }
+      state = engine.snapshot();
+    }
+    if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized() &&
+        !main.webContents.isDestroyed() && !main.webContents.isCrashed() && !main.webContents.isLoadingMainFrame()) {
+      try { main.webContents.send('neko:state', state); } catch { /* renderer teardown has its own pause handler */ }
+    }
+  } finally { schedule(); }
 }
 
 function trusted(event: IpcMainEvent | IpcMainInvokeEvent) {
@@ -282,6 +323,7 @@ function start() {
   engine = new Engine({
     now: Date.now, elapsed: () => performance.now(), random: Math.random,
     windows: !!win, canSave: !!vault, canPair, device: identity.device,
+    trayUnavailable: () => !tray,
     sample(at) {
       const point = sampler.sample(at);
       mark(point.cpu != null && point.used != null ? 'S' : 's');
@@ -313,8 +355,8 @@ function start() {
     tray = new Tray(process.platform === 'win32' ? picture : picture.resize({ width: 32, height: 32 }));
     tray.on('click', show);
     tray.on('double-click', show);
-    reflect(engine.snapshot());
-  } catch { tray?.destroy(); tray = undefined; }
+    if (!reflect(engine.snapshot())) discardTray();
+  } catch { discardTray(); }
 
   powerMonitor.on('lock-screen', () => { locked = true; engine.interruptCapture(); publishVisibility(); });
   powerMonitor.on('unlock-screen', () => { locked = false; publishVisibility(); });

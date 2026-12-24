@@ -384,6 +384,52 @@ try {
   assert.equal(service.counts.exits,1);
   assert.deepEqual(errors,[]);
   console.log('Session end on a recalled sharing window exits without lifecycle traffic');
+
+  // Exercise both partial tray failures without touching the OS notification
+  // area or adding an exception path to production code.
+  for (const broken of ['setToolTip', 'setContextMenu']) {
+    const isolated = await launch();
+    w = await isolated.firstWindow();
+    await ready(w);
+    await pair(w,false);
+    await begin(w);
+    await stage(w,'confirmed');
+    const sent = service.counts.reports;
+    await w.keyboard.press('Control+w');
+    const limit = Date.now() + 3000;
+    while (await isolated.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().some(v => v.isVisible()))) {
+      assert.ok(Date.now() < limit, 'tray test needs a hidden window');
+      await wait(25);
+    }
+    await isolated.evaluate(({Tray},fail) => {
+      globalThis.attempted = [];
+      for (const name of ['setToolTip','setContextMenu']) {
+        const original = Tray.prototype[name];
+        Tray.prototype[name] = function (...args) {
+          globalThis.attempted.push(name);
+          if (name === fail) throw new Error('disposable tray offline');
+          return original.apply(this,args);
+        };
+      }
+    }, broken);
+    await w.waitForSelector('#scene[data-stage="paused"]',{timeout:12000});
+    await shown(w);
+    assert.deepEqual(await isolated.evaluate(() => globalThis.attempted),['setToolTip','setContextMenu']);
+    assert.equal((await command(w,{kind:'read'})).state.trayUnavailable,true);
+    assert.equal(await w.locator('#hide').getAttribute('aria-label'),'最小化 (Esc)');
+    assert.match(await w.innerText('#message'),/系统托盘不可用/);
+    assert.equal(service.counts.reports,sent);
+    const stopped = isolated.waitForEvent('close',{timeout:9000});
+    await isolated.evaluate(({BrowserWindow}) => {
+      const [owner] = BrowserWindow.getAllWindows();
+      setImmediate(() => owner.close());
+    });
+    await stopped;
+    current = undefined;
+    assert.equal(service.counts.exits,1);
+    assert.deepEqual(errors,[]);
+  }
+  console.log('Losing either tray surface pauses a hidden grant, recovers the window, and leaves no orphan');
 } finally {
   if (current) {
     const proc = current.process();

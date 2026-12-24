@@ -585,23 +585,23 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   #primary.advised #destination.unpaired { display: none; }
   /* A one-line confirmation temporarily borrows space from the scroll area.
      Start the next line below the fold instead of showing half a URL. */
-  #root:has(#message.success:not([hidden])) #primary .scope:not(.long-host) #destination {
+  #root:has(#message:is(.success,.tray-note):not([hidden])) #primary .scope:not(.long-host) #destination {
     margin-block-start: clamp(6px, calc(100vh - 394px), 26px);
   }
 }
 /* The confirmation occupies one row. Keep every permission in view while
    it is visible, including immediately above each ordinary breakpoint. */
 @media (min-height: 421px) and (max-height: 480px) {
-  #message.success { padding-block: 6px; }
+  #message:is(.success,.tray-note) { padding-block: 6px; }
   #primary.advised #destination.unpaired { display: none; }
-  :is(#primary.advised, #root:has(#message.success:not([hidden])) #primary) .scene { height: 74px; }
-  :is(#primary.advised, #root:has(#message.success:not([hidden])) #primary) .metrics { padding-block: 4px; }
-  :is(#primary.advised, #root:has(#message.success:not([hidden])) #primary) .scope { padding-block: 3px; }
-  :is(#primary.advised, #root:has(#message.success:not([hidden])) #primary) .scope-line { min-height: 23px; }
+  :is(#primary.advised, #root:has(#message:is(.success,.tray-note):not([hidden])) #primary) .scene { height: 74px; }
+  :is(#primary.advised, #root:has(#message:is(.success,.tray-note):not([hidden])) #primary) .metrics { padding-block: 4px; }
+  :is(#primary.advised, #root:has(#message:is(.success,.tray-note):not([hidden])) #primary) .scope { padding-block: 3px; }
+  :is(#primary.advised, #root:has(#message:is(.success,.tray-note):not([hidden])) #primary) .scope-line { min-height: 23px; }
 }
 @media (min-height: 541px) and (max-height: 760px) {
-  #root:has(#message.success:not([hidden])) #primary .plot { display: none; }
-  #root:has(#message.success:not([hidden])) #primary .metrics { padding-block: 4px; }
+  #root:has(#message:is(.success,.tray-note):not([hidden])) #primary .plot { display: none; }
+  #root:has(#message:is(.success,.tray-note):not([hidden])) #primary .metrics { padding-block: 4px; }
 }
 #output-example.indeterminate .mockdesk { outline: 1px dashed var(--field-edge); }
 .scroller:focus-visible, .journal:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }

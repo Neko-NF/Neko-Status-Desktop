@@ -43,11 +43,24 @@ function message(detail = '', temporary = false) {
   show('message', !!detail);
   text('message',detail);
   el('message').classList.toggle('success',temporary);
+  el('message').classList.remove('tray-note');
   if (temporary) notice = window.setTimeout(() => message(), 4500);
 }
 
 function disconnected() {
-  message('暂时无法联系后台。分享可能仍在继续，请用托盘暂停或退出。');
+  message(s?.trayUnavailable
+    ? '暂时无法联系后台。分享可能仍在继续，请关闭窗口并确认程序已退出。'
+    : '暂时无法联系后台。分享可能仍在继续，请用托盘暂停或退出。');
+}
+
+let trayNotice = false;
+function explainTray() {
+  if (s.trayUnavailable && !trayNotice && !document.hidden && !background &&
+      !s.sessionMonitorUnavailable && !s.storageBlocked && !el('message').textContent) {
+    trayNotice = true;
+    message('系统托盘不可用，点 × 将退出。');
+    el('message').classList.add('tray-note');
+  }
 }
 
 function acknowledge() {
@@ -154,7 +167,7 @@ function markup(): string {
       return panel('旧版交接',handoff(s),foot);
     }
     case 'updates': return panel('版本与更新',updatePage(s));
-    case 'keys': return panel('快捷键与托盘',shortcuts());
+    case 'keys': return panel('快捷键与托盘',shortcuts(s));
     case 'install': case 'rollback': return panel('安装确认',confirmChange(s,page === 'rollback'),
       cancel + button('execute','确认并退出','primary'));
   }
@@ -211,7 +224,16 @@ function paint() {
   const lastFocus = document.activeElement?.id;
   const clock = now();
   if (page !== 'home') show('quick-pause',live && page !== 'access' && starting === undefined);
-  if (page === 'home') paintHome(s,clock);
+  if (page === 'home') {
+    paintHome(s,clock);
+    const hide = el('hide');
+    const label = s.trayUnavailable ? '最小化 (Esc)' : '收回托盘 (Esc)';
+    if (hide.title !== label) {
+      hide.title = label;
+      hide.setAttribute('aria-label',label);
+    }
+    explainTray();
+  }
   if (page === 'history') {
     text('latest',heading(s,clock).ack);
     paintJournal('full',s);

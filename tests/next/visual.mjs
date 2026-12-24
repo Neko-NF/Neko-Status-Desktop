@@ -366,7 +366,7 @@ try {
     }
   }
   for (const [width,height] of [compact,[344,401],[400,600],[860,620],[1040,750],[1280,840]]) {
-    for (const name of ['offline','long','old','images']) {
+    for (const name of ['offline','long','old','images','tray-unavailable']) {
       await capture(name,name,'home',['屏幕截图'],{theme:name==='images'?'dark':'light',size:[width,height],suffix:'-'+width});
     }
   }

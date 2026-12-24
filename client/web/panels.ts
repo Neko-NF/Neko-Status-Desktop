@@ -146,12 +146,14 @@ export function confirmChange(s: Snapshot, undo: boolean) {
     ${active(s.stage) ? '<p class="warning">请先暂停分享。</p>' : ''}
     <p class="fine">安装过程不会开启分享。如需使用旧版，请先关闭当前版本的自启并退出。</p>`;
 }
-export function shortcuts() {
+export function shortcuts(s: Snapshot) {
   const keys = [
     ['Ctrl + Enter','打开配对或范围确认'], ['Ctrl + .','立即暂停分享'], ['Ctrl + ,','打开设置'],
-    ['Esc','返回上一级，或收回托盘'], ['Ctrl + Q','退出 Neko'],
+    ['Esc',s.trayUnavailable ? '返回上一级，或最小化' : '返回上一级，或收回托盘'], ['Ctrl + Q','退出 Neko'],
   ];
-  return `<p class="lead">单击托盘图标唤回，右键可直接暂停分享或彻底退出。</p>
+  return `<p class="lead">${s.trayUnavailable
+    ? '系统托盘不可用。请从任务栏恢复窗口，或再次启动 Neko。点 × 将退出程序。'
+    : '在系统托盘中可以打开窗口、暂停分享或彻底退出。'}</p>
     <div class="shortcuts">${keys.map(([key,use])=>`<div><span>${use}</span><kbd>${key}</kbd></div>`).join('')}</div>
     <p class="fine">快捷键仅在窗口内有效。收起时不保存未提交的凭据和授权草稿。若系统没有显示托盘图标，可再次启动程序唤回。</p>`;
 }

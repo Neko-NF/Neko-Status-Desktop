@@ -53,6 +53,8 @@ export interface Snapshot {
   runtime: 'electron' | 'tauri' | 'native';
   windows: boolean;
   sessionMonitorUnavailable?: boolean;
+  /** Local shell information only, never used in status requests. */
+  trayUnavailable?: boolean;
   device: string;
   prefs: Preferences;
   startup: boolean;
