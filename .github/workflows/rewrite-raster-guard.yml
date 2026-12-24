@@ -1,0 +1,24 @@
+name: Check repeatability of the short trial
+on:
+  push:
+    branches: [rewrite-v2-lab]
+    paths: ['.github/workflows/rewrite-raster-guard.yml', 'scripts/rewrite-lab/raster.mjs']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    container: node:24-trixie-slim
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-core fonts-liberation ca-certificates
+          npm ci --ignore-scripts --no-fund
+          node scripts/next.mjs web
+      - run: node scripts/rewrite-lab/raster.mjs
