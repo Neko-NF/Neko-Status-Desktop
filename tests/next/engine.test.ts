@@ -656,14 +656,35 @@ test('tray text signals possible legacy activity and distinguishes an expiring g
   for (const stage of ['waiting', 'limited'] as const) {
     const pending = { ...s, stage, nextAt: 200 };
     for (const until of [100, 200]) {
-      assert.match(trayLine({ ...pending, until }), /到时停止 · 截图关闭/);
+      assert.match(trayLine({ ...pending, until }), /到时停止 · 仅设备状态/);
     }
     for (const until of [null, 201]) {
-      assert.match(trayLine({ ...pending, until }), /将重试 · 截图关闭/);
+      assert.match(trayLine({ ...pending, until }), /将重试 · 仅设备状态/);
     }
   }
-  assert.equal(trayLine({ ...s, stage: 'queued', scope: grant }), '正在确认 · 允许保护图');
-  assert.equal(trayLine({ ...s, stage: 'confirmed', scope: grant }), '分享中 · 允许保护图');
+  assert.equal(trayLine({ ...s, stage: 'queued', scope: grant }), '正在确认 · 允许标题和保护图');
+  assert.equal(trayLine({ ...s, stage: 'confirmed', scope: grant }), '分享中 · 允许标题和保护图');
+});
+
+test('tray shows the granted categories and never implies that an older client stopped', () => {
+  const s = fixture().state();
+  for (const stage of ['confirmed', 'queued', 'sending', 'waiting', 'limited'] as const) {
+    for (const [title,screen,label] of [
+      [false,false,'仅设备状态'], [true,false,'允许标题，截图关闭'],
+      [false,true,'允许保护图，标题关闭'], [true,true,'允许标题和保护图'],
+    ] as const) {
+      const text = trayLine({ ...s, stage, scope: { ...grant, title, screen } });
+      assert.equal(text.split(' · ')[1], label);
+      assert.doesNotMatch(text, /PRIVATE|demo\.example/);
+    }
+  }
+  for (const previous of ['running','configured','unknown'] as const) {
+    for (const stage of ['paused','expired','denied'] as const) {
+      const state = { ...s, previous, stage, scope: grant };
+      assert.match(trayLine(state), /^本版本(分享已暂停|分享已到期|设备验证异常，已停发) · 请检查旧版$/);
+      assert.equal(trayLine({ ...state, sessionMonitorUnavailable: true }), '无法监听锁屏，本版本已停发 · 请退出重开并检查旧版');
+    }
+  }
 });
 
 test('failed disk removal revokes memory immediately, preserves the warning and permits a retry', async () => {

@@ -81,9 +81,12 @@ impl Tray {
         // Pause remains independently actionable if drawing the label fails.
         let pause = self.pause.set_enabled(next.active());
         let status = self.status.set_text(&text);
-        let _ = self.icon.set_tooltip(Some(format!("Neko · {text}")));
+        let tooltip = self.icon.set_tooltip(Some(format!("Neko · {text}")));
+        // Linux shell implementations may not support tray tooltips.
+        // On Windows keep trying a failed update to avoid stale consent text.
+        let updated = !cfg!(windows) || tooltip.is_ok();
         // Retry partial transitions on the next sample.
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
-            (pause.is_ok() && status.is_ok()).then_some(next);
+            (pause.is_ok() && status.is_ok() && updated).then_some(next);
     }
 }

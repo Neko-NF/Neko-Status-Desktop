@@ -9,6 +9,7 @@ pub mod windows;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Presentation {
     stage: Stage,
+    title: bool,
     screen: bool,
     previous: Previous,
     session_monitor_unavailable: bool,
@@ -21,7 +22,11 @@ impl Presentation {
     }
 
     pub fn label(self) -> String {
+        let legacy = self.previous != Previous::Clear;
         if self.session_monitor_unavailable {
+            if legacy {
+                return "无法监听锁屏，本版本已停发 · 请退出重开并检查旧版".into();
+            }
             return "无法监听锁屏，本版本已停发 · 请退出重开".into();
         }
         let status = match self.stage {
@@ -34,18 +39,27 @@ impl Presentation {
             Stage::Expired => "分享已到期",
             Stage::Confirmed => "分享中",
             Stage::Queued | Stage::Sending => "正在确认",
-            Stage::Local | Stage::Ready if self.previous != Previous::Clear => {
-                "本版本未分享 · 请检查旧版"
+            Stage::Local | Stage::Ready if legacy => {
+                return "本版本未分享 · 请检查旧版".into();
             }
             Stage::Local | Stage::Ready => "只在本机",
         };
         if !self.stage.active() {
-            status.into()
-        } else if self.screen {
-            format!("{status} · 允许保护图")
-        } else {
-            format!("{status} · 截图关闭")
+            return if legacy {
+                format!("本版本{status} · 请检查旧版")
+            } else {
+                status.into()
+            };
         }
+        // Authorization is an upper bound. A retry or exclusion may omit
+        // either field. Only the receipt describes the last actual upload.
+        let scope = match (self.title, self.screen) {
+            (false, false) => "仅设备状态",
+            (true, false) => "允许标题，截图关闭",
+            (false, true) => "允许保护图，标题关闭",
+            (true, true) => "允许标题和保护图",
+        };
+        format!("{status} · {scope}")
     }
 }
 
@@ -58,6 +72,7 @@ impl From<&Snapshot> for Presentation {
     fn from(state: &Snapshot) -> Self {
         Self {
             stage: state.stage,
+            title: state.scope.title,
             screen: state.scope.screen,
             previous: state.previous,
             session_monitor_unavailable: state.session_monitor_unavailable,
@@ -74,6 +89,7 @@ mod tests {
         let text = |stage, screen| {
             Presentation {
                 stage,
+                title: false,
                 screen,
                 previous: Previous::Clear,
                 session_monitor_unavailable: false,
@@ -82,8 +98,11 @@ mod tests {
             .label()
         };
         assert_eq!(text(Stage::Ready, true), "只在本机");
-        assert_eq!(text(Stage::Sending, true), "正在确认 · 允许保护图");
-        assert_eq!(text(Stage::Confirmed, false), "分享中 · 截图关闭");
+        assert_eq!(
+            text(Stage::Sending, true),
+            "正在确认 · 允许保护图，标题关闭"
+        );
+        assert_eq!(text(Stage::Confirmed, false), "分享中 · 仅设备状态");
         assert_eq!(text(Stage::Denied, true), "设备验证异常，已停发");
         assert_eq!(text(Stage::Paused, true), "分享已暂停");
         assert!(text(Stage::Waiting, true).contains("连接中断"));
@@ -91,9 +110,58 @@ mod tests {
     }
 
     #[test]
+    fn tray_cache_covers_four_grants_and_stopped_legacy_conflicts() {
+        let mut state: Snapshot =
+            serde_json::from_str(include_str!("../../../../tests/next/daily.json")).unwrap();
+        for stage in [
+            Stage::Queued,
+            Stage::Sending,
+            Stage::Confirmed,
+            Stage::Waiting,
+            Stage::Limited,
+        ] {
+            state.stage = stage;
+            let mut previous = Vec::new();
+            for (title, screen, grant) in [
+                (false, false, "仅设备状态"),
+                (true, false, "允许标题，截图关闭"),
+                (false, true, "允许保护图，标题关闭"),
+                (true, true, "允许标题和保护图"),
+            ] {
+                state.scope.title = title;
+                state.scope.screen = screen;
+                let item = Presentation::from(&state);
+                assert!(item.active() && !previous.contains(&item));
+                previous.push(item);
+                let label = item.label();
+                assert_eq!(label.split_once(" · ").unwrap().1, grant);
+                assert!(!label.contains(&state.endpoint) && !label.contains("Notes.exe"));
+            }
+        }
+        for prior in [Previous::Unknown, Previous::Configured, Previous::Running] {
+            state.previous = prior;
+            for stage in [Stage::Expired, Stage::Paused, Stage::Denied] {
+                state.stage = stage;
+                state.session_monitor_unavailable = false;
+                let view = Presentation::from(&state);
+                assert!(!view.active());
+                let line = view.label();
+                assert!(line.starts_with("本版本") && line.ends_with("请检查旧版"));
+                assert!(!line.contains("允许"));
+                state.session_monitor_unavailable = true;
+                assert_eq!(
+                    Presentation::from(&state).label(),
+                    "无法监听锁屏，本版本已停发 · 请退出重开并检查旧版"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tray_cache_distinguishes_legacy_writers_and_the_last_retry_window() {
         let base = Presentation {
             stage: Stage::Local,
+            title: false,
             screen: false,
             previous: Previous::Clear,
             session_monitor_unavailable: false,

@@ -41,8 +41,12 @@ interface Pairing {
   verified?: { auth: Auth; remember: boolean; deadline: number; until: number };
 }
 
-export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 'until' | 'nextAt'>) {
-  if ((state.stage === 'local' || state.stage === 'ready') && state.previous !== 'clear') {
+export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 'until' | 'nextAt' | 'sessionMonitorUnavailable'>) {
+  const legacy = state.previous !== 'clear';
+  if (state.sessionMonitorUnavailable) {
+    return '无法监听锁屏，本版本已停发 · 请退出重开' + (legacy ? '并检查旧版' : '');
+  }
+  if ((state.stage === 'local' || state.stage === 'ready') && legacy) {
     return '本版本未分享 · 请检查旧版';
   }
   const sharing = active(state.stage);
@@ -53,7 +57,12 @@ export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 
     : state.stage === 'paused' ? '分享已暂停'
     : state.stage === 'expired' ? '分享已到期'
     : sharing ? (state.stage === 'confirmed' ? '分享中' : '正在确认') : '只在本机';
-  return label + (sharing ? (state.scope.screen ? ' · 允许保护图' : ' · 截图关闭') : '');
+  if (!sharing) return legacy ? '本版本' + label + ' · 请检查旧版' : label;
+  const { title, screen } = state.scope;
+  const permission = title
+    ? (screen ? '允许标题和保护图' : '允许标题，截图关闭')
+    : (screen ? '允许保护图，标题关闭' : '仅设备状态');
+  return label + ' · ' + permission;
 }
 
 // All user commands and clock ticks enter this single owner. Each operation
