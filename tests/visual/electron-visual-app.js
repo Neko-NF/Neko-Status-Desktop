@@ -850,6 +850,53 @@ async function assertActivityScene(win, name, tone, section, counts) {
   assertVisual(counts.every((count, i) => actual.counts[i] === count), `${name} renders expected lists`, { counts, actual });
 }
 
+async function checkAnnouncementDelete(win, theme) {
+  // Both suites exercise the same states in the same order. Compare the
+  // original Windows frame with the alert and the Linux frame without it.
+  const name = `announcement-delete-${theme}`;
+  const referenceWithAlert = process.platform === 'win32';
+  await waitFor(win, "!document.querySelector('#nekoIsland .neko-island')", 'previous refresh error to finish');
+  await win.webContents.executeJavaScript("document.querySelector('[data-announcement-action=delete]')?.click()", true);
+  await waitFor(win, `(() => {
+    const overlay = document.querySelector('#announcementDeleteOverlay.show');
+    return overlay && getComputedStyle(overlay).opacity === '1'
+      && overlay.getAnimations({ subtree: true }).every(a => a.playState === 'finished');
+  })()`, `${name} dialog entrance`);
+  const dialog = () => win.webContents.executeJavaScript(`(() => ({
+    open: !!document.querySelector('#announcementDeleteOverlay.show [role="dialog"][aria-modal="true"]'),
+    target: document.getElementById('announcementDeleteTarget')?.textContent || '',
+    pending: window._nekoModules?.pages?.AnnouncementPage?._pendingDeleteId,
+    count: document.querySelectorAll('#announcementList [data-announcement-id]').length,
+    error: document.querySelector('#nekoIsland [role="alert"] .neko-island-text')?.textContent || '',
+  }))()`, true);
+  const initial = await dialog();
+  assertVisual(initial.open && String(initial.pending) === '1' && initial.target.startsWith('这是一个用于验证公告卡片')
+    && initial.count === 22 && !initial.error, `${name} opens for the selected announcement`, initial);
+  if (!referenceWithAlert) await captureBaseline(win, name);
+
+  // Exercise an actual failed refresh. It must preserve the open dialog,
+  // its target and the current list until the user explicitly cancels.
+  await win.webContents.executeJavaScript(`
+    window.__nekoVisual.setScenario('announcement-error');
+    window._nekoModules.pages.AnnouncementPage.loadAnnouncements();
+  `, true);
+  await waitFor(win, `(() => {
+    const alert = document.querySelector('#nekoIsland .neko-island.error.visible[role="alert"]');
+    return alert && getComputedStyle(alert).opacity === '1'
+      && alert.getAnimations().every(a => a.playState === 'finished');
+  })()`, `${name} error alert entrance`);
+  const failed = await dialog();
+  assertVisual(failed.open && failed.target === initial.target && failed.pending === initial.pending
+    && failed.count === initial.count && failed.error.includes('visual announcement fixture failed'),
+    `${name} refresh failure preserves target and items`, failed);
+  if (referenceWithAlert) await captureBaseline(win, name);
+
+  await win.webContents.executeJavaScript("document.getElementById('announcementDeleteCancelBtn')?.click()", true);
+  const cancelled = await dialog();
+  assertVisual(!cancelled.open && cancelled.pending === null && cancelled.count === initial.count,
+    `${name} cancels without deleting`, cancelled);
+}
+
 async function captureCriticalStates(win, theme, initialSection) {
   // Let the announcement queue finish naturally before recording another
   // page. A stuck notification should fail the check instead of being removed.
@@ -929,12 +976,7 @@ async function captureCriticalStates(win, theme, initialSection) {
 
   await preparePage(win, 'page-announcement', 'announcement-long');
   await captureBaseline(win, `announcement-long-${theme}`);
-  await win.webContents.executeJavaScript(`
-    document.querySelector('[data-announcement-action="delete"]')?.click();
-  `, true);
-  await sleep(240);
-  await captureBaseline(win, `announcement-delete-${theme}`);
-  await win.webContents.executeJavaScript(`document.getElementById('announcementDeleteCancelBtn')?.click()`, true);
+  await checkAnnouncementDelete(win, theme);
 }
 
 async function runQuietProfileChecks() {
