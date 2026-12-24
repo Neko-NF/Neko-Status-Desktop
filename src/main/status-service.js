@@ -290,6 +290,21 @@ class StatusService {
     }
 
     try {
+      // A mismatch on the report route is a destructive takeover. Check it
+      // before any collection and never issue the optional rebind on POST.
+      const binding = await apiService.validateDeviceKey(deviceKey, DEVICE_FINGERPRINT, signal);
+      if (!current()) return;
+      if (binding?.valid === false || binding?.warning || binding?.takeoverRequired
+        || (binding?.fingerprintMatch === false && binding?.boundFingerprint)) {
+        throw Object.assign(new Error('设备绑定已变更，请重新配对'), {
+          code: 'KEY_REVOKED', trustedJson: true, preflight: true,
+        });
+      }
+      if (binding?.success !== true || binding?.valid !== true ||
+        !(binding.fingerprintMatch === true || (binding.fingerprintMatch === false && binding.boundFingerprint === null))) {
+        throw Object.assign(new Error('未能确认设备绑定'), { transient: true });
+      }
+
       // 1. 检测用户空闲状态
       let idleMs = 0;
       try {
@@ -342,7 +357,10 @@ class StatusService {
       const maskTitle = shouldMaskIncognitoTitle(isIncognito, incognitoScope);
       const screenshotPrivacyEnabled = shouldBlurIncognitoScreenshot(isIncognito, incognitoScope);
       const blurAll = configStore.get('blurAllScreenshots');
-      const privacyRules = Array.isArray(configStore.get('privacyRules')) ? configStore.get('privacyRules') : [];
+      const rules = configStore.get('privacyRules');
+      const validRules = Array.isArray(rules) && rules.every(rule => typeof rule === 'string'
+        && rule.trim() && !/[\\\/:*?"<>|\u0000-\u001f]/u.test(rule));
+      const privacyRules = validRules ? rules : [];
 
       // 5b. 截图（若已启用，支持独立间隔）
       let screenshotBuffer = null;
@@ -359,9 +377,18 @@ class StatusService {
         const now = Date.now();
         const elapsed = (now - this._lastScreenshotTime) / 1000;
         if (elapsed >= (ssInterval || 60)) {
-          const screenshotResult = await captureScreen({ ...screenshotOptions, includeMetadata: true }).catch(() => null);
+          const screenshotResult = screenshotPrivacyEnabled && !validRules ? null : await captureScreen({ ...screenshotOptions, includeMetadata: true }).catch(() => null);
           if (!current()) return;
           screenshotBuffer = screenshotResult?.buffer || null;
+          if (screenshotPrivacyEnabled && !validRules) screenshotSkippedReason = 'privacy_filter_failed';
+          if (screenshotBuffer && screenshotPrivacyEnabled && privacyRules.length && !blurAll) {
+            const latest = await getActiveWindow().catch(() => null);
+            if (!current()) return;
+            if (!latest?.processName || latest.processName !== winInfo.processName || latest.title !== winInfo.title) {
+              screenshotBuffer = null;
+              screenshotSkippedReason = 'privacy_filter_failed';
+            }
+          }
           screenshotMimeType = screenshotResult?.mimeType || 'image/png';
           screenshotExtension = screenshotResult?.extension || 'png';
           screenshotCompression = screenshotResult ? {
@@ -485,7 +512,7 @@ class StatusService {
       const result = await apiService.reportStatusV2({
         signal,
         deviceKey,
-        deviceFingerprint: DEVICE_FINGERPRINT,
+        deviceFingerprint: '',
         clientVersion: CLIENT_VERSION,
         runtimeSessionId,
         appName: reportAppName,
@@ -505,6 +532,11 @@ class StatusService {
       if (result?.success !== true) {
         throw Object.assign(new Error('服务器未确认本次上报'), { transient: true });
       }
+      const imageResult = !screenshotBuffer ? 'none'
+        : result.screenshot?.error || result.screenshot?.uploaded === false ? 'failed'
+          : result.screenshot?.uploaded === true ? 'stored' : 'unknown';
+      if (imageResult === 'failed') this._log('WARN', '状态已确认，截图保存失败');
+      if (imageResult === 'unknown') this._log('WARN', '状态已确认，截图保存结果未知');
       this._lastTickResult = {
         success: true,
         timestamp: new Date(),
@@ -517,7 +549,8 @@ class StatusService {
         powerSource: battery.powerSource,
         userStatus: this._userStatus,
         music: maskTitle ? null : musicPayload,
-        hasScreenshot: !!screenshotBuffer,
+        imageResult,
+        hasScreenshot: imageResult === 'stored',
         screenshotSize: screenshotBuffer ? screenshotBuffer.length : 0,
         screenshotMimeType,
         screenshotExtension,
@@ -566,13 +599,15 @@ class StatusService {
         return;
       }
 
-      const invalid = await this._confirmCredentialInvalid(err, deviceKey, signal);
+      const invalid = (err.trustedJson === true && err.code === 'KEY_REVOKED' && (err.preflight || err.status === 403))
+        || await this._confirmCredentialInvalid(err, deviceKey, signal);
       if (!current()) return;
       if (invalid) {
         this._log('ERROR', `设备凭据已由验证接口确认失效（${err.code}），上报服务已停止`);
         if (this._onKeyStatus) this._onKeyStatus(err.code, err.message);
         this.stop('credential_invalid');
-        configStore.set('deviceKey', '');
+        // Retain the original encrypted key for explicit recovery on the right device.
+        configStore.set('enableAutoServiceStart', false);
         if (this._onTick) this._onTick({ success: false, error: err.message, serviceState: this._serviceState, timestamp: new Date() });
         return;
       }

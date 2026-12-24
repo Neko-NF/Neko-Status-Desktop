@@ -38,6 +38,7 @@ function createRuntime(overrides = {}) {
     ...overrides.system,
   };
   const api = {
+    validateDeviceKey: async () => ({ success: true, valid: true, fingerprintMatch: true }),
     reportStatusV2: async params => {
       calls.push(params);
       return overrides.send ? overrides.send(params) : { success: true };

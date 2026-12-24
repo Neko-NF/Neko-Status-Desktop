@@ -45,9 +45,7 @@ function registerApiIpc(services) {
     const deviceKey = configStore.get('deviceKey');
     if (!deviceKey) return createIpcError('NO_DEVICE_KEY', '未配置设备密钥');
     try {
-      const fingerprint = Buffer.from(
-        `${os.hostname()}-${os.platform()}-${os.arch()}`
-      ).toString('base64');
+      const fingerprint = statusService.getDeviceFingerprint();
       const result = await apiService.validateDeviceKey(deviceKey, fingerprint);
       if (result.valid) return createIpcSuccess(result);
       return createIpcError(result.errorCode || 'VALIDATION_FAILED', result.error || '密钥校验失败');

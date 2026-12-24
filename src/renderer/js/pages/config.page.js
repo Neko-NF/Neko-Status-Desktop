@@ -175,7 +175,7 @@
           this._deps.addLogLine('INFO', '用户取消了密钥变更');
           return false;
         }
-        this._deps.addLogLine('WARN', '用户确认接管密钥，继续保存');
+        this._deps.addLogLine('WARN', '用户确认更新已绑定的设备密钥，仍需核对本机指纹');
       }
 
       setButtonFeedback(saveBtn, '<i class="ph ph-spinner ph-spin"></i> 保存中...');
