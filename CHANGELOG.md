@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 扩展 Windows 托管窗口检查，按实际 DPI 核对三种客户区、逻辑焦点、最小化和最大化还原。
+
 - 排除名单拒绝零宽、换向等隐藏字符，无法核对程序名时跳过标题和图像。保留存在歧义的原始配置，禁止静默改写。
 
 - 保留上轮确认，分开本轮预检、发送和收到确认。五分钟间隔提示网页可能短暂离线，图像处理报错不再暗示文件一定未保留。

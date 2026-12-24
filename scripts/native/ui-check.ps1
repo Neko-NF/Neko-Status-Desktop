@@ -11,8 +11,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $env:RUNNER_ARCH -cne 'X64' -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
-    throw 'Requires a disposable GitHub-hosted Windows x64 worker.'
+    $env:RUNNER_ARCH -cne 'X64' -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or
+    [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'MTA') {
+    throw 'Requires an MTA shell on a disposable GitHub-hosted Windows x64 worker.'
 }
 
 function Start-NekoCandidate {
@@ -91,7 +92,7 @@ function Assert-NekoHome {
     $script:stage = $sourceStage
 }
 
-function Invoke-NekoButton([ValidateSet('设置','退出 Neko','连接服务')][string]$Name) {
+function Invoke-NekoButton([ValidateSet('设置','退出 Neko','连接服务','隐私试算','分享记录','查看全部')][string]$Name) {
     $element = Wait-NekoState {
         $button = Find-NekoControl $Name
         if ($null -ne $button -and $button.Current.IsEnabled) { return $button }
@@ -167,6 +168,141 @@ function Test-NekoChineseEditing {
     if ([IO.File]::Exists($profileFile)) { throw 'Unsubmitted form persisted' }
 }
 
+function Add-NekoGeometry([string]$Phase, $Geometry) {
+    $evidence.Add([ordered]@{
+        phase=$Phase; requestedDip=$requested; dpi=$Geometry.Dpi
+        clientPx=@($Geometry.Width, $Geometry.Height)
+        framePx=@($Geometry.FrameWidth, $Geometry.FrameHeight)
+        workPx=@($Geometry.WorkWidth, $Geometry.WorkHeight)
+        maximized=$Geometry.Maximized; constrained=$Geometry.Constrained
+        clientInWorkArea=$Geometry.ClientInWorkArea
+    })
+}
+
+function Get-NekoButtonBounds([string]$Name, $Geometry) {
+    $button = Find-NekoControl $Name
+    if (!$button -or !$button.Current.IsEnabled -or !$button.Current.IsKeyboardFocusable -or
+        $button.Current.IsOffscreen -or !$button.GetCurrentPattern([InvokePattern]::Pattern)) { return }
+    $box = $button.Current.BoundingRectangle
+    $minimum = $Geometry.Pixels(24)
+    if ($box.Width -ge $minimum -and $box.Height -ge $minimum -and
+        $Geometry.InClient($box.X,$box.Y,$box.Width,$box.Height) -and
+        $Geometry.OnDesktop($box.X,$box.Y,$box.Width,$box.Height)) { return $box }
+}
+
+function Test-NekoHistory($Geometry) {
+    # In wide mode the rail label is a Text node. Only a Button can pass.
+    $phase = $script:stage
+    $entry, $other = if ($Geometry.Wide) { '查看全部','分享记录' } else { '分享记录','查看全部' }
+    $script:stage = "$phase-target"
+    $null = Wait-NekoState { (Get-NekoButtonBounds $entry $Geometry) -and !(Find-NekoControl $other) }
+    $script:stage = "$phase-open"
+    Invoke-NekoButton $entry
+    $null = Wait-NekoState {
+        (Find-NekoControl '返回') -and (Find-NekoControl '分享记录' ([ControlType]::Text)) -and
+        (Find-NekoControl '还没有分享记录' ([ControlType]::Text)) -and !(Find-NekoControl '连接服务')
+    }
+    $script:stage = "$phase-back"
+    [NekoNativeUi]::Escape($owner,$window)
+    Assert-NekoHome
+    $null = Wait-NekoState { Test-NekoFocus $entry }
+    $script:stage = $phase
+}
+
+function Assert-NekoFooter($Geometry) {
+    $null = Wait-NekoState {
+        $left = Get-NekoButtonBounds '隐私试算' $Geometry
+        $right = Get-NekoButtonBounds '连接服务' $Geometry
+        $left -and $right -and $left.Right -le $right.Left -and
+            $left.Top -lt $right.Bottom -and $right.Top -lt $left.Bottom
+    }
+}
+
+function Wait-NekoPlacement($Original, [bool]$Maximized) {
+    $state = @{ previous=$null }
+    Wait-NekoState {
+        if (![NekoNativeUi]::Visible($owner,$window)) { return }
+        $now = [NekoNativeUi]::Inspect($owner,$window)
+        if ($now.Maximized -ne $Maximized -or $now.Dpi -ne $Original.Dpi) { return }
+        if ($Maximized) {
+            # The Shell controls maximized borders, taskbar position and size.
+            # Require actual growth on axes with room for the normal frame.
+            if (($now.WorkWidth -gt $Original.Width + $now.Pixels(80) -and $now.Width -le $Original.Width) -or
+                ($now.WorkHeight -gt $Original.Height + $now.Pixels(128) -and $now.Height -le $Original.Height)) { return }
+        } elseif ($now.Width -ne $Original.Width -or $now.Height -ne $Original.Height) { return }
+        $prior = $state.previous
+        $state.previous = $now
+        if ($prior -and $prior.Width -eq $now.Width -and $prior.Height -eq $now.Height) { return $now }
+    }
+}
+
+function Test-NekoWindowCommands($Original) {
+    # Entered on the empty pairing form. A real taskbar minimize must keep
+    # the HWND but retire the sensitive page, unlike Escape-to-tray.
+    $script:stage = 'layout-minimize'
+    [NekoNativeUi]::Minimize($owner,$window)
+    $null = Wait-NekoState {
+        [NekoNativeUi]::Minimized($owner,$window) -and [NekoNativeUi]::Find($owner) -eq [IntPtr]::Zero
+    }
+    $script:stage = 'layout-restore-minimized'
+    [NekoNativeUi]::Restore($owner,$window)
+    Add-NekoGeometry 'afterMinimize' (Wait-NekoPlacement $Original $false)
+    Assert-NekoHome
+
+    $script:stage = 'layout-maximize'
+    [NekoNativeUi]::Maximize($owner,$window)
+    $expanded = Wait-NekoPlacement $Original $true
+    Add-NekoGeometry 'maximized' $expanded
+    Assert-NekoHome
+    $script:stage = 'layout-maximized-history'
+    Test-NekoHistory $expanded
+    $script:stage = 'layout-maximized-footer'
+    Assert-NekoFooter $expanded
+    $script:stage = 'layout-restore-maximized'
+    [NekoNativeUi]::Restore($owner,$window)
+    Add-NekoGeometry 'afterMaximize' (Wait-NekoPlacement $Original $false)
+    Assert-NekoHome
+}
+
+function Test-NekoLayout([int]$Width, [int]$Height) {
+    $script:requested = @($Width,$Height)
+    $script:stage = "layout-$Width-size"
+    $layout = [NekoNativeUi]::Fit($owner,$window,$Width,$Height,$false)
+    Add-NekoGeometry 'layout' $layout
+    Assert-NekoHome
+    $script:stage = "layout-$Width-history"
+    Test-NekoHistory $layout
+
+    $script:stage = "layout-$Width-footer"
+    if ($layout.Constrained -and !$layout.ClientInWorkArea) {
+        # A small hosted desktop may need a second position to expose the
+        # bottom row. Do not silently shrink the requested client area.
+        $layout = [NekoNativeUi]::Fit($owner,$window,$Width,$Height,$true)
+        Add-NekoGeometry 'footer' $layout
+    }
+    Assert-NekoFooter $layout
+    $script:stage = "layout-$Width-trial"
+    Invoke-NekoButton '隐私试算'
+    $null = Wait-NekoState { (Find-NekoControl '返回') -and (Find-NekoControl '完成') }
+    [NekoNativeUi]::Escape($owner,$window)
+    Assert-NekoHome
+    $null = Wait-NekoState { Test-NekoFocus '隐私试算' }
+    $script:stage = "layout-$Width-tab"
+    [NekoNativeUi]::Tab($owner,$window)
+    $null = Wait-NekoState { Test-NekoFocus '连接服务' }
+    $script:stage = "layout-$Width-enter"
+    [NekoNativeUi]::Enter($owner,$window)
+    $null = Wait-NekoState { (Find-NekoControl '返回') -and (Get-NekoSelection '设备密钥' $true) }
+    if ($Width -eq 344) {
+        Test-NekoWindowCommands $layout
+    } else {
+        [NekoNativeUi]::Escape($owner,$window)
+        Assert-NekoHome
+        $null = Wait-NekoState { Test-NekoFocus '连接服务' }
+    }
+    if ([IO.File]::Exists($profileFile)) { throw 'Unexpected layout write' }
+}
+
 function Assert-NekoDark {
     $null = Wait-NekoState {
         (Find-NekoControl '返回') -and
@@ -183,6 +319,7 @@ function Assert-NekoDark {
 }
 
 $owner = $second = $lab = $failure = $null
+$evidence = [Collections.Generic.List[object]]::new()
 $stage = 'candidate'
 try {
     $file = Get-Item -LiteralPath $Binary
@@ -195,7 +332,7 @@ try {
     }
     $program = $file.FullName
     $stage = 'automation-runtime'
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
     Add-Type -Path (Join-Path $PSScriptRoot 'UiCheck.cs')
     $stage = 'launch'
     $lab = [IO.Directory]::CreateTempSubdirectory('neko-native-ui-')
@@ -209,6 +346,9 @@ try {
     if ([IO.File]::Exists($profileFile)) { throw 'Unexpected startup write' }
 
     Test-NekoChineseEditing
+    Test-NekoLayout 344 401
+    Test-NekoLayout 960 716
+    Test-NekoLayout 520 716
 
     $stage = 'settings-invoke'
     Invoke-NekoButton '设置'
@@ -250,6 +390,9 @@ try {
 } catch {
     # Do not expose exception data, paths, profile contents or UIA labels.
     $failure = $stage
+    if ($stage -like 'layout-*') {
+        try { Add-NekoGeometry 'failure' ([NekoNativeUi]::Inspect($owner,$window)) } catch {}
+    }
 } finally {
     foreach ($proc in @($second, $owner)) {
         if ($null -eq $proc) { continue }
@@ -265,9 +408,14 @@ try {
         try { $lab.Delete($true) } catch { $failure = 'temporary-profile-cleanup' }
     }
 }
-if ($null -ne $failure) { throw "Native UI verification failed at $failure." }
+if ($null -ne $failure) {
+    if ($evidence.Count) { ConvertTo-Json -InputObject $evidence.ToArray() -Depth 4 -Compress }
+    throw "Native UI verification failed at $failure."
+}
 [ordered]@{
     window='visible'; accessibility='AccessKit'; theme='dark'; escape='back-and-hide'
     editing='synthetic-cjk'; password='tab-and-role'; focus='restored'
+    geometry=$evidence.ToArray(); history='header-and-rail'; keyboard='trial-tab-enter'
+    minimize='pairing-retired'; maximize='size-restored'
     activation='restored'; sharing='off'; exit='clean'
-} | ConvertTo-Json -Compress
+} | ConvertTo-Json -Compress -Depth 4
