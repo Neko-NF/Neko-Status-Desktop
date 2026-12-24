@@ -25,7 +25,7 @@ pub struct Thumbnail {
 
 pub trait Capture {
     fn locked(&self) -> bool;
-    fn foreground(&self, needs_title: bool) -> Option<Foreground>;
+    fn foreground(&self, scope: &Scope, first: Option<&Foreground>) -> Option<Foreground>;
     fn thumbnail(&self) -> Result<Thumbnail, Issue>;
 }
 
@@ -66,20 +66,53 @@ fn unavailable(scope: &Scope) -> Selection {
     restrict(scope, Title::Unavailable, Frame::Unavailable)
 }
 
+// None means we could not prove identity or interpret the rules. An
+// explicit exclusion is distinct so the receipt can report it accurately.
+fn permitted(scope: &Scope, item: &Foreground) -> Option<bool> {
+    if item.id.is_empty() || !valid_rule(&item.name) || validate_rules(&scope.excluded).is_err() {
+        return None;
+    }
+    let name = item.name.to_lowercase();
+    Some(
+        !scope
+            .excluded
+            .iter()
+            .any(|rule| rule.to_lowercase() == name),
+    )
+}
+
+// Never request even a caption length before the rules and, on the second
+// read, the original window identity have authorized this exact application.
+#[cfg(any(windows, test))]
+pub(crate) fn observe(
+    scope: &Scope,
+    first: Option<&Foreground>,
+    id: String,
+    name: String,
+    caption: impl FnOnce() -> Option<String>,
+) -> Option<Foreground> {
+    let mut item = Foreground {
+        id,
+        name,
+        title: String::new(),
+    };
+    if first.is_some_and(|prior| prior.id != item.id || prior.name != item.name) {
+        return None;
+    }
+    if permitted(scope, &item)? && scope.title {
+        item.title = caption()?;
+    }
+    Some(item)
+}
+
 pub fn choose(scope: &Scope, foreground: Option<&Foreground>) -> Selection {
     let Some(item) = foreground else {
         return unavailable(scope);
     };
-    if item.id.is_empty() || !valid_rule(&item.name) || validate_rules(&scope.excluded).is_err() {
-        return unavailable(scope);
-    }
-    let name = item.name.to_lowercase();
-    if scope
-        .excluded
-        .iter()
-        .any(|rule| rule.to_lowercase() == name)
-    {
-        return restrict(scope, Title::Excluded, Frame::Excluded);
+    match permitted(scope, item) {
+        Some(true) => {}
+        Some(false) => return restrict(scope, Title::Excluded, Frame::Excluded),
+        None => return unavailable(scope),
     }
     let title = if (1..=191).contains(&item.title.encode_utf16().count()) {
         Title::Shared
@@ -176,7 +209,7 @@ pub fn collect(scope: &Scope, source: &dyn Capture, retry: bool) -> Collection {
     if source.locked() {
         return locked();
     }
-    let Some(first) = source.foreground(scope.title) else {
+    let Some(first) = source.foreground(scope, None) else {
         return unavailable(scope).into();
     };
     let mut selection = choose(scope, Some(&first));
@@ -192,7 +225,7 @@ pub fn collect(scope: &Scope, source: &dyn Capture, retry: bool) -> Collection {
         if source.locked() {
             return locked();
         }
-        let unchanged = source.foreground(scope.title).is_some_and(|after| {
+        let unchanged = source.foreground(scope, Some(&first)).is_some_and(|after| {
             first.id == after.id
                 && first.name == after.name
                 && (!scope.title || first.title == after.title)

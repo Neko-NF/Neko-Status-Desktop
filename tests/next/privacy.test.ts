@@ -33,6 +33,15 @@ test('base, retry and locked samples never request an application or pixels', as
   assert.equal(observations, 0);
 });
 
+test('both foreground checks receive the actual rules, the second is tied to the first identity', async () => {
+  const observed: unknown[] = [];
+  const item = await collect(grant, source({
+    foreground: (scope, first) => { observed.push([scope, first]); return focus; },
+  }), false, signal());
+  assert.equal(item.screen, 'mosaic');
+  assert.deepEqual(observed, [[grant, undefined], [grant, {name:focus.name, id:focus.id}]]);
+});
+
 test('foreground denied, excluded or changed during capture cannot escape the boundary', async () => {
   let pictures = 0;
   for (const app of [null, { ...focus, name: 'SECRET.EXE' }]) {
@@ -54,7 +63,7 @@ test('foreground denied, excluded or changed during capture cannot escape the bo
 
 test('screenshot and title grants are independent and only a fixed, blind PNG is representable', async () => {
   const reads: boolean[] = [];
-  const fake = source({ foreground: needsTitle => { reads.push(needsTitle); return focus; } });
+  const fake = source({ foreground: scope => { reads.push(scope.title); return focus; } });
   const image = await collect({ ...grant, title: false }, fake, false, signal());
   assert.deepEqual(reads, [false, false]);
   assert.equal(image.screen, 'mosaic');

@@ -35,30 +35,26 @@ impl Capture for Source {
         self.lock_checks.set(self.lock_checks.get() + 1);
         Some(self.lock_checks.get()) == self.locked_on
     }
-    fn foreground(&self, needs_title: bool) -> Option<Foreground> {
+    fn foreground(&self, scope: &Scope, first: Option<&Foreground>) -> Option<Foreground> {
         self.reads.set(self.reads.get() + 1);
-        if needs_title {
+        let name = if self.blocked {
+            "SECRET.exe"
+        } else {
+            "Editor.exe"
+        };
+        let id = if self.switched && self.reads.get() > 1 {
+            "next"
+        } else {
+            "first"
+        };
+        observe(scope, first, id.into(), name.into(), || {
             self.title_reads.set(self.title_reads.get() + 1);
-        }
-        Some(Foreground {
-            name: if self.blocked {
-                "SECRET.exe"
-            } else {
-                "Editor.exe"
-            }
-            .into(),
-            id: if self.switched && self.reads.get() > 1 {
-                "next"
-            } else {
-                "first"
-            }
-            .into(),
-            title: if self.title_changed && self.reads.get() > 1 {
+            let title = if self.title_changed && self.reads.get() > 1 {
                 "changed"
             } else {
                 "sample"
-            }
-            .into(),
+            };
+            Some(title.into())
         })
     }
     fn thumbnail(&self) -> Result<Thumbnail, Issue> {
@@ -117,6 +113,61 @@ fn simulator_uses_the_real_classifier() {
     assert_eq!(
         example(&malformed, Example::Regular),
         unavailable(&malformed)
+    );
+}
+
+#[test]
+fn a_disallowed_or_changed_window_never_requests_a_caption() {
+    for scope in [
+        grant(),
+        Scope {
+            excluded: vec!["*".into()],
+            ..grant()
+        },
+    ] {
+        let blocked = Source {
+            blocked: true,
+            ..Default::default()
+        };
+        let result = collect(&scope, &blocked, false);
+        assert!(result.app.is_none() && result.png.is_none());
+        assert_eq!(blocked.title_reads.get(), 0);
+        assert_eq!(blocked.images.get(), 0);
+    }
+    let switched = Source {
+        switched: true,
+        ..Default::default()
+    };
+    let result = collect(&grant(), &switched, false);
+    assert_eq!(result.selection, unavailable(&grant()));
+    assert_eq!(switched.title_reads.get(), 1);
+
+    let first = Foreground {
+        name: "Editor.exe".into(),
+        id: "original".into(),
+        title: "caption".into(),
+    };
+    for (id, name, prior) in [
+        ("", "Editor.exe", None),
+        ("original", "Other.exe", Some(&first)),
+        ("original", "Editor\u{200b}.exe", None),
+    ] {
+        assert!(
+            observe(&grant(), prior, id.into(), name.into(), || panic!(
+                "caption"
+            ))
+            .is_none()
+        );
+    }
+    let scope = Scope {
+        excluded: vec!["*".into()],
+        ..grant()
+    };
+    assert!(
+        observe(&scope, None, "id".into(), "Editor.exe".into(), || panic!(
+            "bad rule"
+        ))
+        .is_none()
     );
 }
 

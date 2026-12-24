@@ -62,8 +62,8 @@ impl Capture for Synthetic {
         false
     }
 
-    fn foreground(&self, title: bool) -> Option<Foreground> {
-        assert!(title);
+    fn foreground(&self, scope: &Scope, _: Option<&Foreground>) -> Option<Foreground> {
+        assert!(scope.title);
         self.reads.set(self.reads.get() + 1);
         Some(focus(self.excluded))
     }

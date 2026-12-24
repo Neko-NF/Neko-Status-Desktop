@@ -35,11 +35,11 @@ impl Capture for Guarded {
     fn locked(&self) -> bool {
         self.0.load(Ordering::Acquire) || Desktop.locked()
     }
-    fn foreground(&self, needs_title: bool) -> Option<Foreground> {
+    fn foreground(&self, scope: &Scope, first: Option<&Foreground>) -> Option<Foreground> {
         if self.locked() {
             None
         } else {
-            Desktop.foreground(needs_title)
+            Desktop.foreground(scope, first)
         }
     }
     fn thumbnail(&self) -> Result<Thumbnail, Issue> {

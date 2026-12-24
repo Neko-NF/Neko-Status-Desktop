@@ -33,7 +33,7 @@ const signal = new AbortController().signal;
 let locks = 0, reads = 0, copies = 0;
 const source = {
   locked() { ++locks; return false; },
-  foreground(title: boolean) {
+  foreground({ title }: typeof scope) {
     if (!title) throw new Error('unexpected source request');
     ++reads;
     return focus(job === 'blocked');

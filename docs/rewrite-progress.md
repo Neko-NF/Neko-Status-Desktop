@@ -394,3 +394,9 @@
 - 将独立保存、带回确认页与纯试算分开。模拟保存中 Esc 返回并重新打开偏好设置，旧逻辑会跳回首页。回执改为核对发起页面和轮次，失效的草稿不能覆盖新名单。Rust 同步保存文案和未保存计数。
 - `npm run verify:next` 通过，合并工作树中 177 项通过，1 项 Windows 属性在 Linux 跳过。Electron 冒烟、139 幅截图、84 次无障碍扫描通过。`node scripts/visual-review/check.mjs` 逐像素核对 29 幅和 11 对历史对照。原生窗口 Linux、Wine 各 35 项，双目标 Clippy 通过。专用 Shell 测试只在一次性托管 Windows 启用。
 - 存档上轮 [Windows 实测窗口](rewrite/native-windows.md) 的客户区、外框与最小化恢复记录。下一步 `cargo test --locked -p neko-core` 核对前台身份与标题读取，回退点 `306f3a6`。部署端未结问题检查未完成。
+
+## 把程序排除提前到标题读取前
+
+- 先确认前台窗口、PID、线程与映像名，未授权标题、排除命中和损坏名单都不调用标题 API。读图后重新匹配初始窗口，防止第二次读到新程序。原生 Rust 与 Electron 共用各自试算的判断，未增加诊断类别。详见 [Windows 适配](rewrite/rust-platform.md)。
+- 独立实现后复核两端调用方。`cargo test --locked -p neko-core` Linux 147、Wine 154，原生窗口两端各 35，双目标 Clippy 通过。TS 177 项通过，1 项待 Windows，电子版冒烟和 139 幅视觉测试通过。伪 Win32 接口验证标题长度与正文调用次数，未读取真实桌面。`python3 -B scripts/performance/privacy/run.py --target <缓存目录> --check` 与六项统计校验通过。
+- `306f3a6` 的 [Windows 安装与登录项验收](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51674243210) 成功。下一步在托管环境运行 `scripts/native/sharing-check.ps1`，回退点 `467844c`。部署端未结问题检查未完成。

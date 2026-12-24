@@ -3,10 +3,11 @@ import type { Example, Scope, Selection } from '../shared/model';
 import { Fault, validRule, validRules } from '../shared/validate';
 
 export interface Foreground { name: string; id: string; title: string }
+type Identity = Pick<Foreground, 'id' | 'name'>;
 export interface Thumbnail { width: number; height: number; pixels: Buffer } // BGRA
 export interface CaptureSource {
   locked(): boolean;
-  foreground(needsTitle: boolean): Foreground | null;
+  foreground(scope: Scope, first?: Identity): Foreground | null;
   thumbnail(signal: AbortSignal): Promise<Thumbnail>;
 }
 export interface Collection extends Selection {
@@ -18,9 +19,27 @@ function block(scope: Scope, reason: 'excluded' | 'unavailable' | 'locked' | 're
   return { title: scope.title ? reason : 'off', screen: scope.screen ? reason : 'off' };
 }
 
+function restriction(scope: Scope, focus: Identity) {
+  if (!focus.id || !validRule(focus.name) || !validRules(scope.excluded)) return 'unavailable';
+  const name = focus.name.toLowerCase();
+  return scope.excluded.some(rule => rule.toLowerCase() === name) ? 'excluded' : null;
+}
+
+// Both caption APIs are observations. Authorize even the length query only
+// after we know the process and (after capture) recognize the same window.
+export function observe(scope: Scope, focus: Identity, first: Identity | undefined,
+    caption: () => string | null): Foreground | null {
+  if (first && (first.id !== focus.id || first.name !== focus.name)) return null;
+  const blocked = restriction(scope, focus);
+  if (blocked === 'unavailable') return null;
+  const title = scope.title === true && !blocked ? caption() : '';
+  return title === null ? null : { ...focus, title };
+}
+
 export function choose(scope: Scope, focus: Foreground | null): Selection {
-  if (!focus?.id || !validRule(focus.name) || !validRules(scope.excluded)) return block(scope, 'unavailable');
-  if (scope.excluded.some(rule => rule.toLowerCase() === focus.name.toLowerCase())) return block(scope, 'excluded');
+  if (!focus) return block(scope, 'unavailable');
+  const blocked = restriction(scope, focus);
+  if (blocked) return block(scope, blocked);
   return { title: scope.title ? (focus.title && focus.title.length <= 191 && focus.name.length <= 128 ? 'shared' : 'unavailable') : 'off',
     screen: scope.screen ? 'mosaic' : 'off' };
 }
@@ -86,7 +105,7 @@ export async function collect(scope: Scope, source: CaptureSource, retry: boolea
   if (retry) return block(scope, 'retry');
   try {
     if (source.locked()) return block(scope, 'locked');
-    const first = source.foreground(scope.title);
+    const first = source.foreground(scope);
     const choice = choose(scope, first);
     if (!first || (choice.screen !== 'mosaic' && choice.title !== 'shared')) return choice;
     let png: Protected | undefined;
@@ -102,7 +121,7 @@ export async function collect(scope: Scope, source: CaptureSource, retry: boolea
         choice.screen = 'unavailable';
       }
       if (source.locked()) return block(scope, 'locked');
-      const after = source.foreground(scope.title);
+      const after = source.foreground(scope, { id:first.id, name:first.name });
       if (!after || after.id !== first.id || first.name !== after.name || (scope.title && after.title !== first.title)) {
         return block(scope, 'unavailable');
       }

@@ -4,12 +4,24 @@ import { win32 } from 'node:path';
 import type { LibraryHandle } from 'koffi';
 import type { Snapshot } from '../shared/model';
 import { Fault } from '../shared/validate';
-import type { Foreground, Thumbnail } from './privacy';
+import { observe, type CaptureSource, type Thumbnail } from './privacy';
 
 type API = typeof import('koffi');
 type Raw = number | bigint;
 const bad = (handle: Raw) => !handle || BigInt.asIntN(64, BigInt(handle)) === -1n;
 const wide = (buffer: Buffer) => buffer.toString('utf16le').split('\0', 1)[0] ?? '';
+function exactText(buffer: Buffer, units: number) {
+  if (units < 1 || units >= buffer.length / 2 || buffer.readUInt16LE(units * 2) !== 0) return null;
+  const text = buffer.toString('utf16le', 0, units * 2);
+  return /[\0\p{Cs}]/u.test(text) ? null : text;
+}
+function executable(path: Buffer, units: number) {
+  const full = exactText(path, units);
+  if (!full || !win32.isAbsolute(full) || /[\p{Cc}]/u.test(full) || /[\\/]$/.test(full)) return null;
+  const { root, base } = win32.parse(full);
+  if (root.length < 3 || /[<>:"|?*]/u.test(full.slice(root.length)) || /[\\/]\.{1,2}(?:[\\/]|$)/u.test(full)) return null;
+  return base;
+}
 const K = 'uintptr_t';
 const ERROR_NO_MORE_FILES = 18;
 const legacyImage = /^(?:NekoPresenceAgent|NekoStatus|NekoStatusDev)\.exe$/i;
@@ -21,7 +33,7 @@ export interface Win {
   previous(): Snapshot['previous'];
   power(): { ac: boolean | null; battery: number | null };
   locked(): boolean;
-  foreground(readTitle: boolean): Foreground | null;
+  foreground: CaptureSource['foreground'];
   thumbnail(): Thumbnail;
   claim(): boolean;
   release(): void;
@@ -51,6 +63,14 @@ export function windows(ffi: API): Win {
   const caption = binding(user, 'GetWindowTextW', 'int', K, 'void *', 'int');
   const open = binding(core, 'OpenProcess', K, 'uint32', 'int', 'uint32');
   const nameOf = binding(core, 'QueryFullProcessImageNameW', 'int', K, 'uint32', 'void *', 'void *');
+  function focus() {
+    const hwnd = front();
+    if (bad(hwnd)) return null;
+    const ownerId = Buffer.alloc(4);
+    const tid = owner(hwnd, ownerId), pid = ownerId.readUInt32LE();
+    if (!tid || !pid || pid === process.pid) return null;
+    return { hwnd, pid, tid };
+  }
   let mutex: Raw = 0;
   let takeThumbnail: ReturnType<typeof makeCapture> | null = null;
 
@@ -113,28 +133,40 @@ export function windows(ffi: API): Win {
         return !desktopInfo(desktop, 2, bytes, bytes.length, Buffer.alloc(4)) || wide(bytes).toLowerCase() !== 'default';
       } finally { closeDesktop(desktop); }
     },
-    foreground(readTitle) {
-      const hwnd = front();
-      const pid = Buffer.alloc(4);
-      if (bad(hwnd) || !owner(hwnd, pid) || !pid.readUInt32LE()) return null;
-      const handle = open(0x1000, 0, pid.readUInt32LE()); // PROCESS_QUERY_LIMITED_INFORMATION
+    foreground(scope, first) {
+      if (process.env.NEKO_NEXT_HOME !== undefined || (!scope.title && !scope.screen)) return null;
+      const before = focus();
+      if (!before) return null;
+      const { hwnd, pid, tid } = before;
+      const id = [hwnd, pid, tid].join(':');
+      if (first && first.id !== id) return null;
+      const unchanged = () => {
+        const current = focus();
+        return current && current.hwnd === hwnd && current.pid === pid && current.tid === tid;
+      };
+      const handle = open(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
       if (bad(handle)) return null;
+      const path = Buffer.alloc(4096, 0xff), size = Buffer.alloc(4);
       try {
-        const path = Buffer.alloc(2048), size = Buffer.alloc(4);
         size.writeUInt32LE(path.length / 2);
         if (!nameOf(handle, 0, path, size)) return null;
-        const name = win32.basename(wide(path));
-        let title = '';
-        if (readTitle) {
+        const name = executable(path, size.readUInt32LE());
+        if (!name) return null;
+        const item = observe(scope, { id, name }, first, () => {
+          if (!unchanged()) return null;
           const len = length(hwnd);
-          if (len > 0 && len <= 191) {
-            const text = Buffer.alloc((len + 2) * 2);
-            if (caption(hwnd, text, len + 2) === len) title = wide(text);
-          }
-        }
-        if (front() !== hwnd) return null;
-        return { name, title, id: String(hwnd) + ':' + pid.readUInt32LE() };
-      } finally { close(handle); }
+          if (len < 1 || len > 191) return '';
+          if (!unchanged()) return null;
+          const text = Buffer.alloc((len + 2) * 2, 0xff);
+          try {
+            return caption(hwnd, text, len + 2) === len ? exactText(text, len) : null;
+          } finally { text.fill(0); }
+        });
+        return item && unchanged() ? item : null;
+      } finally {
+        path.fill(0);
+        close(handle);
+      }
     },
     thumbnail() {
       takeThumbnail ??= makeCapture(ffi, user);

@@ -1,8 +1,10 @@
 //! An accessible desktop can still belong to a disconnected session.
 //! Require both a live unlocked session and the interactive default desktop.
 use super::{Foreground, Kernel};
+use crate::{model::Scope, privacy::observe};
 use std::{
     mem::{size_of, size_of_val},
+    path::Path,
     ptr::null_mut,
 };
 use windows_sys::Win32::{
@@ -117,57 +119,79 @@ fn focus() -> Option<(HWND, u32, u32)> {
 }
 
 fn executable(path: &[u16]) -> Option<String> {
-    let name = path
-        .rsplit(|c| *c == b'\\' as u16 || *c == b'/' as u16)
-        .next()?;
-    if name.is_empty() || name.contains(&0) {
+    // A valid-looking basename cannot legitimize an invalid parent path.
+    let full = Zeroizing::new(String::from_utf16(path).ok()?);
+    if full.ends_with(['/', '\\']) || full.chars().any(char::is_control) {
         return None;
     }
-    String::from_utf16(name).ok()
+    let path = Path::new(full.as_str());
+    if !path.is_absolute() {
+        return None;
+    }
+    let rest = full.strip_prefix(path.components().next()?.as_os_str().to_str()?)?;
+    if rest.contains(['<', '>', ':', '"', '|', '?', '*'])
+        || rest
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    Some(path.file_name()?.to_str()?.to_owned())
 }
 
-fn caption(hwnd: HWND) -> Option<String> {
+fn caption(hwnd: HWND, unchanged: impl Fn() -> bool) -> Option<String> {
+    if !unchanged() {
+        return None;
+    }
     // SAFETY: GetWindowTextLengthW returns zero on failure. The caller has
     // excluded this process, so there is no synchronous callback to ourselves.
     let len = unsafe { GetWindowTextLengthW(hwnd) };
     if !(1..=191).contains(&len) {
+        // Missing or overlong captions do not cancel a separate screen grant.
+        return Some(String::new());
+    }
+    if !unchanged() {
         return None;
     }
-    let mut text = Zeroizing::new([0u16; 193]);
+    let mut text = Zeroizing::new([u16::MAX; 193]);
     // SAFETY: the capacity includes the terminator plus an extra unit to
     // detect a growing caption rather than returning a matching truncation.
     let count = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), len + 2) };
-    if count != len || text[..len as usize].contains(&0) {
+    if count != len || text[len as usize] != 0 || text[..len as usize].contains(&0) {
         return None;
     }
     String::from_utf16(&text[..len as usize]).ok()
 }
 
-pub(in super::super) fn foreground(needs_title: bool) -> Option<Foreground> {
+pub(in super::super) fn foreground(
+    scope: &Scope,
+    first: Option<&Foreground>,
+) -> Option<Foreground> {
     let before @ (hwnd, pid, tid) = focus()?;
+    let id = format!("{hwnd:p}:{pid}:{tid}");
+    if first.is_some_and(|prior| prior.id != id) {
+        return None;
+    }
+    let unchanged = || focus() == Some(before);
     // SAFETY: query only the process that owns the observed window.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return None;
     }
     let process = Kernel(handle);
-    let mut path = Zeroizing::new([0u16; 2048]);
+    let mut path = Zeroizing::new([u16::MAX; 2048]);
     let mut size = path.len() as u32;
     // SAFETY: the process handle is live and size is the UTF-16 capacity.
     if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut size) } == 0 {
         return None;
     }
-    let data = Foreground {
-        id: format!("{hwnd:p}:{pid}:{tid}"),
-        name: executable(path.get(..size as usize)?)?,
-        title: if needs_title {
-            caption(hwnd).unwrap_or_default()
-        } else {
-            String::new()
-        },
-    };
+    if path.get(size as usize) != Some(&0) {
+        return None;
+    }
+    let name = executable(&path[..size as usize])?;
+    let data = observe(scope, first, id, name, || caption(hwnd, unchanged))?;
     // Window handles are reusable. Recheck PID and thread identity too.
-    (focus()? == before).then_some(data)
+    unchanged().then_some(data)
 }
 
 #[cfg(test)]
@@ -201,5 +225,18 @@ mod tests {
         assert_eq!(executable(&[0xd800]), None);
         assert_eq!(executable(&[42, 0]), None);
         assert_eq!(executable(&[]), None);
+        for path in [
+            "Editor.exe",
+            r"C:\Folder\",
+            "C:\\bad\0path\\Visible.exe",
+            r"C:\foo|bar\Editor.exe",
+            r"C:\..\Editor.exe",
+            r"C:\Editor.exe\.",
+        ] {
+            assert_eq!(executable(&path.encode_utf16().collect::<Vec<_>>()), None);
+        }
+        let mut bad_parent: Vec<_> = r"C:\Folder\Visible.exe".encode_utf16().collect();
+        bad_parent[4] = 0xd800;
+        assert_eq!(executable(&bad_parent), None);
     }
 }

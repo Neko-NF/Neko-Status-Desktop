@@ -2,7 +2,7 @@
 //! No platform adapter spawns a process, timer, worker or persistent connection.
 
 use crate::{
-    model::{Identity, Issue, Previous, Sample},
+    model::{Identity, Issue, Previous, Sample, Scope},
     privacy::{Capture, Foreground, Thumbnail},
 };
 use sha2::{Digest, Sha256};
@@ -201,13 +201,13 @@ impl Capture for Desktop {
         locked()
     }
 
-    fn foreground(&self, needs_title: bool) -> Option<Foreground> {
+    fn foreground(&self, scope: &Scope, first: Option<&Foreground>) -> Option<Foreground> {
         #[cfg(windows)]
-        if !locked() {
-            return windows::foreground(needs_title);
+        if (scope.title || scope.screen) && !locked() {
+            return windows::foreground(scope, first);
         }
         #[cfg(not(windows))]
-        let _ = needs_title;
+        let _ = (scope, first);
         None
     }
 
@@ -254,8 +254,14 @@ mod tests {
     fn isolated_desktop_refuses_all_capture_and_login_writes() {
         assert_eq!(identity().device, "Fixture");
         assert!(Desktop.locked());
-        assert!(Desktop.foreground(true).is_none());
-        assert!(Desktop.foreground(false).is_none());
+        for title in [true, false] {
+            let scope = Scope {
+                title,
+                screen: true,
+                ..Scope::default()
+            };
+            assert!(Desktop.foreground(&scope, None).is_none());
+        }
         assert!(matches!(Desktop.thumbnail(), Err(Issue::Unavailable)));
         assert!(!startup());
         assert_eq!(set_startup(true), Err(Issue::Unavailable));

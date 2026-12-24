@@ -341,7 +341,7 @@ function start() {
     },
     source: {
       locked: () => !!isolated || !win || asleep || locked || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
-      foreground: title => win?.foreground(title) ?? null,
+      foreground: (scope, first) => win?.foreground(scope, first) ?? null,
       async thumbnail(signal) {
         signal.throwIfAborted();
         if (!win) throw new Fault('unavailable');
