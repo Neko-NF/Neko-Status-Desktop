@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 为旧版启动项交接补上浅色与深色断网提示断言。
+
 - 把已发布旧版可能延迟上报的风险写入交接页、安装引导及包内说明，校准配对移除入口，开发验证分支排除镜像联动。
 
 - 将便笺和无标题应用作为固定试算场景，统一合成画面与截图的色块计算，保持原有授权和上报格式。
