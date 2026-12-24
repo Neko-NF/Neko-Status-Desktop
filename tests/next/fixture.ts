@@ -2,6 +2,7 @@
 // No platform APIs, filesystem, external network or real authorization.
 import { DEFAULTS, active, emptyScope, emptyUpdate, type Bridge, type Command, type Receipt, type Selection,
   type Snapshot, type Theme } from '../../client/shared/model';
+import { subject } from '../../client/shared/trial';
 import { parse } from '../../client/shared/validate';
 
 declare global {
@@ -157,11 +158,11 @@ const fixture: Bridge = {
     if ('context' in c && c.context !== state.context) return {state:clone(),issue:'stale'};
     switch (c.kind) {
       case 'preview': {
-        const app = c.example === 'regular' ? 'editor.exe' : (c.scope.excluded[0] ?? 'notes.exe');
-        const block = c.example === 'unavailable' ? 'unavailable' :
-          c.scope.excluded.some(x => x.toLowerCase() === app.toLowerCase()) ? 'excluded' : null;
+        const app = subject(c.scope, c.example);
+        const block = !app ? 'unavailable' :
+          c.scope.excluded.some(x => x.toLowerCase() === app.name.toLowerCase()) ? 'excluded' : null;
         const preview: Selection = {
-          screen: c.scope.screen ? block ?? 'mosaic' : 'off', title:c.scope.title ? block ?? 'shared' : 'off',
+          screen: c.scope.screen ? block ?? 'mosaic' : 'off', title:c.scope.title ? block ?? (app?.title ? 'shared' : 'unavailable') : 'off',
         };
         return {state:clone(),preview};
       }

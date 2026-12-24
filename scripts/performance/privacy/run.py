@@ -53,7 +53,8 @@ def digest(paths):
 
 def metadata():
     rust = [CORE / 'src' / p for p in ['privacy.rs', 'validate.rs', 'model.rs']]
-    ts = [ROOT / 'client' / p for p in ['host/privacy.ts', 'shared/validate.ts', 'shared/model.ts']]
+    ts = [ROOT / 'client' / p for p in ['host/privacy.ts', 'shared/validate.ts', 'shared/model.ts',
+                                       'shared/trial.ts', 'shared/mosaic.ts']]
     tools = [HERE / p for p in ['run.py', 'proof.py', 'worker.ts', '../linux/metrics.py']]
     cargo = [CORE / 'Cargo.toml', CORE.parent / 'Cargo.toml', CORE.parent / 'Cargo.lock']
     def clean(paths):

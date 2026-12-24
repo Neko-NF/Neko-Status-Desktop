@@ -122,24 +122,32 @@ pub fn choose(scope: &Scope, foreground: Option<&Foreground>) -> Selection {
     restrict(scope, title, Frame::Mosaic)
 }
 
+/// A fixed foreground and its synthetic caption. The legacy Private
+/// selector intentionally follows the first rule, unlike Notes.
+pub fn example_subject(scope: &Scope, example: Example) -> Option<(&str, &'static str)> {
+    Some(match example {
+        Example::Unavailable => return None,
+        Example::Regular => ("Editor.exe", "夜航计划.txt · 编辑器"),
+        Example::Notes => ("Notes.exe", "周末清单 · 便笺"),
+        Example::Untitled => ("Reader.exe", ""),
+        Example::Private => (
+            scope
+                .excluded
+                .first()
+                .map(String::as_str)
+                .unwrap_or("Notes.exe"),
+            "示例笔记",
+        ),
+    })
+}
+
 pub fn example(scope: &Scope, example: Example) -> Selection {
-    let name = match example {
-        Example::Unavailable => return unavailable(scope),
-        Example::Regular => "Editor.exe",
-        Example::Private => scope
-            .excluded
-            .first()
-            .map(String::as_str)
-            .unwrap_or("Notes.exe"),
-    };
-    choose(
-        scope,
-        Some(&Foreground {
-            name: name.into(),
-            title: "示例笔记".into(),
-            id: "sample".into(),
-        }),
-    )
+    let foreground = example_subject(scope, example).map(|(name, title)| Foreground {
+        name: name.into(),
+        title: title.into(),
+        id: "sample".into(),
+    });
+    choose(scope, foreground.as_ref())
 }
 
 const WIDTH: usize = 16;

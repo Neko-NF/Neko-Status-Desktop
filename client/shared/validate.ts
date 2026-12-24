@@ -85,7 +85,8 @@ export function parse(input: unknown): Command {
     case 'preview':
       check('scope', 'example');
       validateScope(input.scope);
-      requireValid(input.example === 'regular' || input.example === 'private' || input.example === 'unavailable'); break;
+      requireValid(input.example === 'regular' || input.example === 'notes' || input.example === 'untitled' ||
+        input.example === 'private' || input.example === 'unavailable'); break;
     case 'rules':
       check('excluded', 'context');
       validateScope({ title: false, screen: false, excluded: input.excluded }); break;

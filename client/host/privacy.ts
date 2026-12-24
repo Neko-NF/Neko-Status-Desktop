@@ -1,5 +1,7 @@
 import { crc32, deflateSync } from 'node:zlib';
 import type { Example, Scope, Selection } from '../shared/model';
+import { HEIGHT, mosaicRows, ROW_BYTES, WIDTH } from '../shared/mosaic';
+import { subject } from '../shared/trial';
 import { Fault, validRule, validRules } from '../shared/validate';
 
 export interface Foreground { name: string; id: string; title: string }
@@ -45,12 +47,9 @@ export function choose(scope: Scope, focus: Foreground | null): Selection {
 }
 
 export function example(scope: Scope, kind: Example): Selection {
-  if (kind === 'unavailable') return choose(scope, null);
-  const name = kind === 'regular' ? 'Editor.exe' : (scope.excluded[0] ?? 'Notes.exe');
-  return choose(scope, { name, title: '示例笔记', id: 'sample' });
+  return choose(scope, subject(scope, kind));
 }
 
-const WIDTH = 16, HEIGHT = 10;
 declare const protectedPng: unique symbol;
 type Protected = Buffer & { readonly [protectedPng]: true };
 // Runtime provenance as well as a type. Even a forged Buffer cannot bypass the transform.
@@ -70,25 +69,9 @@ function chunk(name: string, payload: Buffer) {
 
 // Encode RGB cells only, never copy thumbnail bytes, alpha, names or metadata.
 // The input is already a downscaled preview. Each output channel has eight levels.
-export function protect({ width, height, pixels }: Thumbnail): Protected {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < WIDTH || height < HEIGHT ||
-      width > 512 || height > 512 || pixels.length !== width * height * 4) throw new Fault('unavailable');
-  const data = Buffer.alloc((WIDTH * 3 + 1) * HEIGHT);
-  const level = (sum: number, count: number) => Math.floor(sum / count / 32) * 32 + 16;
-  for (let row = 0; row < HEIGHT; ++row) {
-    let offset = row * (WIDTH * 3 + 1) + 1; // byte zero = no PNG scanline filter
-    for (let col = 0; col < WIDTH; ++col) {
-      let r = 0, g = 0, b = 0, n = 0;
-      for (let y = Math.floor(row * height / HEIGHT); y < Math.floor((row + 1) * height / HEIGHT); ++y) {
-        for (let x = Math.floor(col * width / WIDTH); x < Math.floor((col + 1) * width / WIDTH); ++x) {
-          const i = (y * width + x) * 4;
-          if (pixels[i + 3]! < 128) throw new Fault('unavailable');
-          b += pixels[i]!; g += pixels[i + 1]!; r += pixels[i + 2]!; n++;
-        }
-      }
-      data[offset++] = level(r, n); data[offset++] = level(g, n); data[offset++] = level(b, n);
-    }
-  }
+export function protect(input: Thumbnail): Protected {
+  const data = Buffer.alloc(ROW_BYTES);
+  mosaicRows(input, data);
   const header = Buffer.alloc(13);
   header.writeUInt32BE(WIDTH);
   header.writeUInt32BE(HEIGHT, 4);

@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/shared/trial.ts", "diagnostics": "none", "reason": "仅定义本地试算的合成窗口身份和静态标题，不读取或记录真实桌面。" },
+    { "source": "client/shared/mosaic.ts", "diagnostics": "none", "reason": "仅在内存计算保护图色块，不记录像素或生成诊断数据。" },
     { "source": "client/web/credentials.ts", "diagnostics": "none", "reason": "配对表单只在内存核对当前地址与账号，目标变更立即清空受影响输入和记住选择，不记录字段或交互。" },
     { "source": "native/desktop/window/src/desk/migration.rs", "diagnostics": "none", "reason": "只在当前本机窗口展示一次性旧设置预览，不记录名单、文件内容、路径或确认编号。" },
     { "source": "client/web/migration.ts", "diagnostics": "none", "reason": "本机按需核对旧偏好与排除名单，不记录、诊断或发送程序名称、来源或凭据。" },

@@ -20,6 +20,19 @@ test('examples run the same classifier as the real foreground', () => {
   assert.deepEqual(choose(grant, { ...focus, name: 'C:\\secret.exe' }), { screen: 'unavailable', title: 'unavailable' });
 });
 
+test('empty captions and rule order are independent of the active example', () => {
+  const reader = {screen:'mosaic',title:'unavailable'};
+  const excluded = {screen:'excluded',title:'excluded'};
+  assert.deepEqual(example(grant, 'notes'), choose(grant, focus));
+  for (const rules of [['Notes.exe','Secret.exe'], ['Secret.exe','NOTES.EXE']]) {
+    const scope = {...grant, excluded:rules};
+    assert.deepEqual(example(scope, 'regular'), choose(grant, focus));
+    assert.deepEqual(example(scope, 'notes'), excluded);
+    assert.deepEqual(example(scope, 'untitled'), reader);
+    assert.deepEqual(example({...scope, excluded:[...rules,'Reader.EXE']}, 'untitled'), excluded);
+  }
+});
+
 test('base, retry and locked samples never request an application or pixels', async () => {
   let observations = 0;
   const guarded = source({

@@ -876,6 +876,8 @@ impl View<'_> {
         y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 6.;
         let mut note = match trial.example {
             Example::Regular => "模拟前台为 Editor.exe。".into(),
+            Example::Notes => "模拟前台为 Notes.exe。".into(),
+            Example::Untitled => "Reader.exe 没有窗口标题。".into(),
             Example::Unavailable => "无法识别前台，跳过标题和整张图。".into(),
             Example::Private => match trial.scope.excluded.first() {
                 Some(name) => format!("模拟前台为 {name}。"),

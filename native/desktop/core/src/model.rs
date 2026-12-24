@@ -38,7 +38,7 @@ vocabulary! {
     ImageResult { None, Stored, Failed, Unknown }
     Outcome { Pending, Confirmed, Unknown, Rejected }
     Phase { Idle, Checking, Current, Available, Downloading, Verified, Failed }
-    Example { Regular, Private, Unavailable }
+    Example { Regular, Notes, Untitled, Private, Unavailable }
     Method { Login, Key }
     Item { Title, Screen, All }
     Page { Home, History, Preferences }

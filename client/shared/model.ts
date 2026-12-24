@@ -100,7 +100,7 @@ export interface Snapshot {
   update: Update;
 }
 
-export type Example = 'regular' | 'private' | 'unavailable';
+export type Example = 'regular' | 'notes' | 'untitled' | 'unavailable' | 'private';
 export type Command =
   | { kind: 'read' | 'recheck' | 'pause' | 'retry' | 'cancel' | 'hide' | 'exit' | 'checkUpdate' | 'download' | 'install' | 'rollback' }
   | { kind: 'pair'; endpoint: string; method: 'key' | 'login'; user: string; secret: string; remember: boolean; context: number }

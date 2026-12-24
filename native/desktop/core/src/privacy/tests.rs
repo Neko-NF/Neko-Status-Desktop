@@ -117,6 +117,29 @@ fn simulator_uses_the_real_classifier() {
 }
 
 #[test]
+fn fixed_examples_are_independent_of_rule_order_and_empty_captions() {
+    let mut scope = grant();
+    let allowed = example(&scope, Example::Regular);
+    assert_eq!(example(&scope, Example::Notes), allowed);
+    let reader = example(&scope, Example::Untitled);
+    assert_eq!(reader.title, Title::Unavailable);
+    assert_eq!(reader.screen, Frame::Mosaic);
+    scope.excluded.push("nOTES.exe".into());
+    for _ in 0..2 {
+        let notes = example(&scope, Example::Notes);
+        assert_eq!(notes.title, Title::Excluded);
+        assert_eq!(notes.screen, Frame::Excluded);
+        assert_eq!(example(&scope, Example::Regular), allowed);
+        assert_eq!(example(&scope, Example::Untitled), reader);
+        scope.excluded.reverse();
+    }
+    scope.excluded.push("READER.EXE".into());
+    let denied = example(&scope, Example::Untitled);
+    assert_eq!(denied.title, Title::Excluded);
+    assert_eq!(denied.screen, Frame::Excluded);
+}
+
+#[test]
 fn a_disallowed_or_changed_window_never_requests_a_caption() {
     for scope in [
         grant(),
