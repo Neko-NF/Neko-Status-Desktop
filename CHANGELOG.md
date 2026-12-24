@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 修改服务或账号立即清空旧凭据，阻止旧输入框延迟写入。配对重试会恢复键盘焦点，暂停和错误可由读屏器获知。
+
 - 首页读数、趋势端点、电源和无障碍摘要同时过期，跨天唤醒或时钟回拨后只绘制可信的最近区段。
 
 - 保留 Linux 两组正式测量及 Windows 五版第三轮探针的脱敏原始记录，可离线复算并逐字节核验。

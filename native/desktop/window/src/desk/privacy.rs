@@ -28,6 +28,14 @@ impl Field {
     fn id(self, generation: u64) -> Id {
         Id::new(("input", generation, self as u8))
     }
+    fn control(self, desk: &Desk) -> Id {
+        let id = self.id(desk.generation);
+        match self {
+            Self::User => id.with(desk.pairing.address_revision),
+            Self::Secret => id.with(desk.pairing.account_revision),
+            _ => id,
+        }
+    }
     fn label(self, login: bool) -> &'static str {
         match self {
             Self::Origin => "服务地址",
@@ -35,6 +43,28 @@ impl Field {
             Self::Secret if login => "密码",
             Self::Secret => "设备密钥",
             Self::Rule => "程序文件名",
+        }
+    }
+}
+
+fn not_single_line(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+impl Pairing {
+    // A password manager can retain the ID of an edit after the user
+    // switches service or account. Never accept a write for the old form.
+    fn edited(&mut self, field: Field) {
+        if field == Field::Origin {
+            self.address_revision = self.address_revision.wrapping_add(1);
+            self.user.zeroize();
+        }
+        if matches!(field, Field::Origin | Field::User) {
+            self.account_revision = self.account_revision.wrapping_add(1);
+            self.secret.zeroize();
+            self.remember = false;
         }
     }
 }
@@ -62,8 +92,8 @@ impl Desk {
         }
         let field = [Field::Origin, Field::User, Field::Secret, Field::Rule]
             .into_iter()
-            .find(|f| f.id(self.generation).accesskit_id() == request.target_node)?;
-        let id = field.id(self.generation);
+            .find(|f| f.control(self).accesskit_id() == request.target_node)?;
+        let id = field.control(self);
         let enabled = match self.place.page {
             Pair => self.opened_at == state.context && !state.paired && !state.locked_credential,
             Trial => {
@@ -81,15 +111,18 @@ impl Desk {
             (Trial, Field::Rule) => &mut self.trial.rule,
             _ => return None,
         };
+        let invalid =
+            text.len() > field.limit() * 4 || field.overflow(&text) || not_single_line(&text);
+        let changed = invalid || *entry != *text;
         entry.zeroize();
-        if text.len() > field.limit() * 4
-            || field.overflow(&text)
-            || text.chars().any(char::is_control)
-        {
+        if invalid {
             self.warn("输入过长或含有控制字符。请重新填写完整的单行内容。");
         } else {
             std::mem::swap(entry, &mut *text);
             self.info = None;
+        }
+        if changed {
+            self.pairing.edited(field);
         }
         Some(id)
     }
@@ -99,12 +132,33 @@ impl View<'_> {
     fn input(&mut self, ui: &mut Ui, area: Rect, field: Field, enabled: bool) -> bool {
         let p = self.p;
         let name = field.label(self.d.pairing.login);
+        let id = field.control(self.d);
+        // TextEdit would turn line breaks into spaces, silently changing
+        // a pasted password. Reject the whole value, including the old one.
+        let rejected = enabled
+            && ui.memory(|m| m.has_focus(id))
+            && ui.input_mut(|i| {
+                let count = i.events.len();
+                i.events.retain_mut(|e| {
+                    if let egui::Event::Paste(text) = e
+                        && not_single_line(text)
+                    {
+                        text.zeroize();
+                        return false;
+                    }
+                    true
+                });
+                count != i.events.len()
+            });
         let target = match field {
             Field::Origin => &mut self.d.pairing.address,
             Field::User => &mut *self.d.pairing.user,
             Field::Secret => &mut *self.d.pairing.secret,
             Field::Rule => &mut self.d.trial.rule,
         };
+        if rejected {
+            target.zeroize();
+        }
         let hint = if field == Field::Rule {
             "例如 Notes.exe"
         } else if field == Field::Origin && self.s.isolated {
@@ -121,7 +175,7 @@ impl View<'_> {
             .rect_filled(box_area, 8., if enabled { p.field } else { p.wash });
         let mut edit = child(ui, box_area, name);
         let mut out = egui::TextEdit::singleline(target)
-            .id(field.id(self.d.generation))
+            .id(id)
             .interactive(enabled)
             .font(regular(15.))
             .hint_text(hint)
@@ -162,10 +216,18 @@ impl View<'_> {
             r.request_focus();
         }
         if r.gained_focus() {
-            r.scroll_to_me(None);
+            ui.scroll_to_rect(area.expand2(vec2(0., 4.)), None);
         }
-        if r.changed() {
-            self.d.info = None;
+        if rejected || r.changed() {
+            self.d.pairing.edited(field);
+            if rejected {
+                self.d
+                    .warn("输入过长或含有控制字符。请重新填写完整的单行内容。");
+                r.request_focus();
+                ui.ctx().request_repaint();
+            } else {
+                self.d.info = None;
+            }
         }
         let pen = if r.has_focus() {
             Stroke::new(2_f32, p.focus)
@@ -176,7 +238,12 @@ impl View<'_> {
             .rect_stroke(box_area, 8., pen, StrokeKind::Inside);
         #[cfg(test)]
         self.d.hits.push((name.into(), box_area, enabled));
-        enabled && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        // The next edit is rendered in the same frame. Do not let it
+        // receive this Enter again and immediately surrender focus.
+        enabled
+            && !rejected
+            && r.lost_focus()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
     }
 
     pub(super) fn pair(&mut self, ui: &mut Ui, area: Rect) -> f32 {
@@ -213,7 +280,7 @@ impl View<'_> {
             } else {
                 Field::Secret
             };
-            ui.memory_mut(|m| m.request_focus(next.id(self.d.generation)));
+            ui.memory_mut(|m| m.request_focus(next.control(self.d)));
         }
         y += 81.;
         if let Some(login) = self.tabs(
@@ -226,15 +293,14 @@ impl View<'_> {
             // Reject delayed replacements addressed to the previous form.
             self.d.generation = self.d.generation.wrapping_add(1);
             self.d.pairing.login = login;
-            self.d.pairing.secret.zeroize();
-            self.d.pairing.user.zeroize();
+            self.d.pairing.edited(Field::Origin);
             self.d.pairing.focus_method_input = true;
         }
         y += 57.;
         let login = self.d.pairing.login;
         if login {
             if self.input(ui, lane(area, y, 65.), Field::User, enabled) {
-                ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
+                ui.memory_mut(|m| m.request_focus(Field::Secret.control(self.d)));
             }
             y += 79.;
         }
@@ -317,17 +383,17 @@ impl View<'_> {
         };
         if pa.login && Field::User.overflow(&pa.user) {
             self.d.warn("用户名过长，请核对账号。");
-            ui.memory_mut(|m| m.request_focus(Field::User.id(self.d.generation)));
+            ui.memory_mut(|m| m.request_focus(Field::User.control(self.d)));
             return;
         }
         if pa.login && pa.user.trim().is_empty() {
             self.d.warn("请填写用户名。");
-            ui.memory_mut(|m| m.request_focus(Field::User.id(self.d.generation)));
+            ui.memory_mut(|m| m.request_focus(Field::User.control(self.d)));
             return;
         }
         if Field::Secret.overflow(&pa.secret) {
             self.d.warn("输入过长，请核对完整密钥或密码。");
-            ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
+            ui.memory_mut(|m| m.request_focus(Field::Secret.control(self.d)));
             return;
         }
         if pa.secret.is_empty() || (!pa.login && !validate::valid_key(&pa.secret)) {
@@ -337,7 +403,7 @@ impl View<'_> {
                 "请填写完整密钥，去掉空格。"
             };
             self.d.warn(msg);
-            ui.memory_mut(|m| m.request_focus(Field::Secret.id(self.d.generation)));
+            ui.memory_mut(|m| m.request_focus(Field::Secret.control(self.d)));
             return;
         }
         let cmd = Command::Pair(PairCommand {

@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/web/credentials.ts", "diagnostics": "none", "reason": "配对表单只在内存核对当前地址与账号，目标变更立即清空受影响输入和记住选择，不记录字段或交互。" },
     { "source": "native/desktop/window/src/desk/migration.rs", "diagnostics": "none", "reason": "只在当前本机窗口展示一次性旧设置预览，不记录名单、文件内容、路径或确认编号。" },
     { "source": "client/web/migration.ts", "diagnostics": "none", "reason": "本机按需核对旧偏好与排除名单，不记录、诊断或发送程序名称、来源或凭据。" },
     { "source": "client/host/startup.ts", "diagnostics": "none", "reason": "仅核对当前用户的固定登录项。归属、注册表内容、可执行文件路径和操作结果均不上传。" },

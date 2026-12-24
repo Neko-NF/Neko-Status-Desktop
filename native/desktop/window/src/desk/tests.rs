@@ -852,11 +852,14 @@ fn overlong_paste_must_never_become_a_valid_pairing_target_or_secret() {
     v.run(vec![Event::Paste(format!("{origin}.invalid"))]);
     assert!(v.click("验证并配对").is_none());
     assert!(v.desk.info.is_some());
-    assert_eq!(v.desk.pairing.secret.as_str(), "synthetic");
+    // The rejected address also invalidates credentials for the old one.
+    assert!(v.desk.pairing.secret.is_empty());
     v.desk.pairing.address = v.state.endpoint.clone();
     v.desk.pairing.secret.zeroize();
+    v.click("账号登录");
     v.click("设备密钥");
     v.run(vec![Event::Paste("x".repeat(2500))]);
+    assert!(v.desk.pairing.secret.len() > 2048);
     assert!(v.click("验证并配对").is_none());
     v.click("账号登录");
     v.desk.pairing.user = Zeroizing::new("🧪".repeat(65));
@@ -1109,6 +1112,9 @@ fn assistive_text_replacement_is_write_only_scoped_and_cannot_submit() {
     let origin = field(&v, Role::TextInput);
     let key = field(&v, Role::PasswordInput);
     assert!(set(&mut v, origin, "https://fixture.example"));
+    assert!(!set(&mut v, key, "previous-destination"));
+    v.idle();
+    let key = field(&v, Role::PasswordInput);
     assert!(set(&mut v, key, "synthetic-key-write-only"));
     v.idle();
     assert_eq!(v.desk.pairing.address, "https://fixture.example");
@@ -1129,6 +1135,10 @@ fn assistive_text_replacement_is_write_only_scoped_and_cannot_submit() {
     v.desk.busy = false;
     assert!(set(&mut v, origin, "https://wrong.\nexample"));
     assert!(v.desk.pairing.address.is_empty() && v.desk.info.is_some());
+    assert!(!set(&mut v, key, "previous-destination"));
+    assert!(v.desk.pairing.secret.is_empty());
+    v.idle();
+    let key = field(&v, Role::PasswordInput);
     assert!(set(&mut v, key, &"x".repeat(2049)));
     assert!(v.desk.pairing.secret.is_empty());
     v.click("账号登录");
@@ -1695,4 +1705,188 @@ fn local_values_power_and_accessible_history_expire_together() {
     v.capture("stale-small");
     v.state.samples.clear();
     v.capture("no-metrics");
+}
+
+#[test]
+fn changing_the_service_discards_credentials_and_the_remember_choice() {
+    for login in [false, true] {
+        let mut v = Viewport::layout();
+        v.state.stage = Stage::Local;
+        v.state.paired = false;
+        v.state.endpoint = "http://127.0.0.1:4200".into();
+        v.desk.enter(Pair, &v.state);
+        v.desk.pairing.login = login;
+        v.desk.pairing.remember = true;
+        if login {
+            v.desk.pairing.user.push_str("example");
+        }
+        v.desk.pairing.secret.push_str("synthetic");
+        v.click("服务地址");
+        v.key(Key::End, Modifiers::NONE);
+        v.run(vec![Event::Paste("1".into())]);
+        assert_eq!(v.desk.pairing.address, "http://127.0.0.1:42001");
+        assert!(v.desk.pairing.user.is_empty() && v.desk.pairing.secret.is_empty());
+        assert!(!v.desk.pairing.remember);
+        assert!(v.click("验证并配对").is_none());
+    }
+}
+
+#[test]
+fn account_edits_retire_password_nodes_and_multiline_paste_never_submits() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    let mut v = Viewport::layout();
+    v.ctx.enable_accesskit();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.desk.enter(Pair, &v.state);
+    v.click("账号登录");
+    v.idle();
+    let tree = v.tree.as_ref().unwrap();
+    let old = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::PasswordInput)
+        .unwrap()
+        .0;
+    v.desk.pairing.secret.push_str("synthetic");
+    let replace = |target_node| ActionRequest {
+        target_node,
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        data: Some(ActionData::Value("synthetic".into())),
+    };
+    assert!(
+        v.desk
+            .replace_accessible_value(replace(tree.focus), &v.state)
+            .is_some()
+    );
+    assert!(
+        v.desk
+            .replace_accessible_value(replace(old), &v.state)
+            .is_none()
+    );
+    assert!(v.desk.pairing.secret.is_empty());
+    for field in ["密码", "用户名", "服务地址"] {
+        v.desk.pairing.user = Zeroizing::new("account".into());
+        v.desk.pairing.secret = Zeroizing::new("synthetic".into());
+        v.click(field);
+        v.run(vec![Event::Paste("first\r\nsecond".into())]);
+        assert!(v.desk.info.is_some() && v.desk.pairing.secret.is_empty());
+        if field == "服务地址" {
+            assert!(v.desk.pairing.address.is_empty());
+        }
+        if field != "密码" {
+            assert!(v.desk.pairing.user.is_empty());
+        }
+        assert!(v.click("验证并配对").is_none());
+    }
+}
+
+#[test]
+fn enter_advances_one_field_and_denied_pairing_returns_to_the_empty_edit() {
+    use egui::accesskit::Role;
+    for login in [false, true] {
+        let mut v = Viewport::layout();
+        v.size = [344, 401];
+        v.state.stage = Stage::Local;
+        v.state.paired = false;
+        v.ctx.enable_accesskit();
+        v.desk.enter(Pair, &v.state);
+        if login {
+            v.click("账号登录");
+        }
+        v.desk.pairing.secret.push_str("synthetic");
+        if login {
+            v.desk.pairing.user.push_str("example");
+        }
+        let focus = |v: &Viewport| {
+            let tree = v.tree.as_ref().unwrap();
+            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            (node.role(), node.bounds())
+        };
+        v.click("服务地址");
+        assert!(v.key(Key::Enter, Modifiers::NONE).is_none());
+        v.idle();
+        let first = if login {
+            Role::TextInput
+        } else {
+            Role::PasswordInput
+        };
+        assert_eq!(focus(&v).0, first);
+        if login {
+            assert!(v.key(Key::Enter, Modifiers::NONE).is_none());
+            v.idle();
+            assert_eq!(focus(&v).0, Role::PasswordInput);
+        }
+        let Some(Effect::Send(Command::Pair(_), finish)) = v.key(Key::Enter, Modifiers::NONE)
+        else {
+            panic!("missing verification")
+        };
+        v.desk.busy = true;
+        v.state.connecting = true;
+        v.idle();
+        v.state.context += 1;
+        v.state.connecting = false;
+        let mut reply = answer(&v.state);
+        reply.issue = Some(Issue::Denied);
+        assert!(v.desk.complete(v.desk.generation, finish, reply).is_none());
+        for _ in 0..20 {
+            assert!(v.run(vec![]).is_none());
+        }
+        let (role, rect) = focus(&v);
+        assert_eq!(role, first);
+        let field = rect.unwrap();
+        assert!(field.y0 >= 52. && field.y1 <= f64::from(v.at("验证并配对").0.top() - 10.));
+        assert!(v.desk.info.is_some());
+        assert!(v.desk.pairing.user.is_empty() && v.desk.pairing.secret.is_empty());
+    }
+}
+
+#[test]
+fn paused_feedback_is_live_and_stable_without_announcing_the_readings() {
+    use egui::accesskit::Live;
+    let notices = |v: &Viewport| {
+        v.tree
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(id, n)| {
+                let live = n.live()?;
+                Some((
+                    *id,
+                    live,
+                    n.label().or_else(|| n.value()).unwrap_or("").to_owned(),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    for page in [Home, Access, History, Preferences] {
+        let mut v = Viewport::layout();
+        v.ctx.enable_accesskit();
+        v.size = [344, 401];
+        v.desk.enter(page, &v.state);
+        v.idle();
+        assert!(notices(&v).is_empty());
+        let Some(Effect::Send(Command::Pause {}, after)) = v.click("暂停分享") else {
+            panic!()
+        };
+        v.state.stage = Stage::Paused;
+        v.state.context += 1;
+        v.desk.complete(v.desk.generation, after, answer(&v.state));
+        v.idle();
+        let announcements = notices(&v);
+        assert_eq!(announcements.len(), 1);
+        assert_eq!(announcements[0].1, Live::Polite);
+        assert!(announcements[0].2.starts_with("已暂停"));
+        v.state.now += 5_000;
+        v.idle();
+        assert_eq!(notices(&v), announcements);
+        v.desk.warn("请填写用户名。");
+        v.idle();
+        let errors = notices(&v);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].1, Live::Assertive);
+        assert!(errors[0].2.starts_with("请填写用户名。"));
+    }
 }

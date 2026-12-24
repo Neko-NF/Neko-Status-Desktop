@@ -149,9 +149,21 @@ function Test-NekoChineseEditing {
     if (![NekoNativeUi]::Visible($owner, $window)) { throw 'Lost login form' }
     $edit.SetValue('示例用户甲')
     $null = Wait-NekoState { Get-NekoTestName '示例用户甲' }
+    $script:stage = 'password-before-edit'
+    $before = Wait-NekoState {
+        $password = Find-NekoControl '密码' ([ControlType]::Edit)
+        if ($password -and $password.Current.IsPassword) { return ($password.GetRuntimeId() -join '.') }
+    }
     $script:stage = 'username-edit'
     [NekoNativeUi]::Backspace($owner,$window)
     $null = Wait-NekoState { Get-NekoTestName '示例用户' }
+    $script:stage = 'password-target-retired'
+    # Compare opaque control identities only. Never read a password.
+    $null = Wait-NekoState {
+        $password = Find-NekoControl '密码' ([ControlType]::Edit)
+        $password -and $password.Current.IsPassword -and
+            ($password.GetRuntimeId() -join '.') -cne $before
+    }
     $script:stage = 'password-tab'
     [NekoNativeUi]::Tab($owner,$window)
     $null = Wait-NekoState {
@@ -595,6 +607,7 @@ if ($null -ne $failure) {
     editing='synthetic-cjk'; password='tab-and-role'; focus='restored'
     geometry=$evidence.ToArray(); history='header-and-rail'; keyboard='trial-tab-enter'
     minimize='pairing-retired'; maximize='size-restored'
+    accountEdit='password-target-retired'
     migration='stale-rejected-backup-reviewed-merged'; migrationConnections=0
     activation='restored'; rebuild='observed'; sharing='off'; exit='clean'
 } | ConvertTo-Json -Compress -Depth 4

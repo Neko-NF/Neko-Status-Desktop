@@ -65,6 +65,9 @@ struct Pairing {
     address: String,
     login: bool,
     focus_method_input: bool,
+    // Dependent UIA controls expire when their destination changes.
+    address_revision: u64,
+    account_revision: u64,
     user: Zeroizing<String>,
     secret: Zeroizing<String>,
     remember: bool,
@@ -167,6 +170,11 @@ impl Desk {
     pub fn fail(&mut self, issue: Issue) {
         self.busy = false;
         self.accepting = false;
+        if self.place.page == Pair {
+            // Verification already discarded both the password and account.
+            // Put the first blank field back in view for a manual retry.
+            self.pairing.focus_method_input = true;
+        }
         self.warn(reason(issue));
     }
     fn committed(&self) -> bool {
@@ -571,6 +579,30 @@ impl Desk {
             alert.widget_info(|| {
                 WidgetInfo::labeled(WidgetType::Button, true, format!("{note} 点击关闭提示"))
             });
+            // Keep the existing dismiss action and its name. Announce
+            // static feedback without taking focus from a running task.
+            ctx.accesskit_node_builder(alert.id, |node| {
+                node.set_live(if error {
+                    egui::accesskit::Live::Assertive
+                } else {
+                    egui::accesskit::Live::Polite
+                });
+            });
+            art.glyph(
+                ui.painter(),
+                message.right_center() - vec2(15., 0.),
+                16.,
+                "close",
+                if alert.hovered() { p.ink } else { p.soft },
+            );
+            if alert.has_focus() {
+                ui.painter().rect_stroke(
+                    message.shrink(2.),
+                    4.,
+                    Stroke::new(2_f32, p.focus),
+                    StrokeKind::Inside,
+                );
+            }
             if alert.clicked() {
                 self.info = None;
                 ctx.request_repaint();

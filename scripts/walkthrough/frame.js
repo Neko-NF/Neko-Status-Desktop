@@ -54,6 +54,7 @@
     node.setAttribute('aria-readonly','true');
     if (field === 'secret') node.type = 'text';
     node.value = text;
+    if (field !== 'app-rule') node.dispatchEvent(new Event('input',{bubbles:true}));
   }
   function refresh() {
     stamp('endpoint',origin);

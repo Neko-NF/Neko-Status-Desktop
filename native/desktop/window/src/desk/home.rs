@@ -256,14 +256,27 @@ impl View<'_> {
         let gap = if small { 0. } else { 5. };
         let total = title_height + gap + summary.size().y + if retry { 28. } else { 0. };
         let y = (sky.center().y - total / 2.).max(sky.top());
-        text(
-            ui,
+        let headline = ui.painter().text(
             pos2(left, y),
             Align2::LEFT_TOP,
             self.head.headline,
             bold(font_size),
             p.ink,
         );
+        // On Home and Access, pausing has no separate notice. Only announce
+        // the stable stop state, never varying values or retry timestamps.
+        let title = caption(ui, headline, self.head.headline);
+        if self.d.info.is_none()
+            && matches!(s.stage, Stage::Paused | Stage::Denied | Stage::Expired)
+        {
+            ui.ctx().accesskit_node_builder(title, |node| {
+                node.set_live(if self.head.warning {
+                    egui::accesskit::Live::Assertive
+                } else {
+                    egui::accesskit::Live::Polite
+                });
+            });
+        }
         let note = pos2(left, y + title_height + gap);
         caption(
             ui,

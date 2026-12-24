@@ -284,6 +284,7 @@ try {
   assert.equal(await w.inputValue('#endpoint'),'','never prefill a live site in the lab');
   await w.fill('#secret','ephemeral-input');
   await w.fill('#endpoint','https://service.invalid');
+  assert.equal(await w.inputValue('#secret'),'','a key cannot move to a new service');
   await click(w,'connect');
   assert.match(await w.locator('#message').innerText(),/隔离试用/);
   const context = (await command(w,{kind:'read'})).state.context;
@@ -292,6 +293,16 @@ try {
   await w.fill('#endpoint','http://example.com');
   await click(w,'connect');
   assert.equal(await w.locator('#endpoint').getAttribute('aria-invalid'),'true');
+  await w.fill('#secret','synthetic-key');
+  await w.fill('#endpoint',service.origin);
+  await click(w,'connect');
+  assert.equal(await w.inputValue('#secret'),'');
+  await click(w,'by-login');
+  await w.fill('#user','fixture');
+  await w.fill('#secret','synthetic');
+  await w.fill('#user','other');
+  await click(w,'connect');
+  assert.equal(await w.inputValue('#secret'),'');
   assert.equal(requests.length,0);
   w = await hideAndRestore(app,w);
   await panel(w,'home');

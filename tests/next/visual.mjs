@@ -3,6 +3,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { launch, artifacts } from './browser.mjs';
 import { latencyChecks } from './latency.mjs';
+import { pairingChecks } from './pairing.mjs';
 
 const dir = resolve(artifacts,'review');
 const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
@@ -318,6 +319,8 @@ async function verifyFailureAndFocus() {
     await p.click('#connect');
     assert.match(await p.innerText('#message'),/用户名过长/);
     await p.fill('#user','fixture');
+    assert.equal(await p.inputValue('#secret'),'');
+    await p.fill('#secret','x'.repeat(3000));
     await p.click('#connect');
     assert.match(await p.innerText('#message'),/输入过长/);
     assert.equal(await p.evaluate(()=>window.scene.commands.includes('pair')),false);
@@ -420,6 +423,7 @@ try {
     await capture(id,scene,route,[],{forced:true,suffix:'-contrast',size:[400,600]});
   }
   await pathChecks();
+  await pairingChecks(render);
   await latencyChecks(render);
   await verifyLoginItem();
   await verifyFailureAndFocus();

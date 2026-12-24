@@ -172,9 +172,10 @@ function Test-SharingAddress {
 
 function Submit-SharingKey([ValidateSet('deny','pair')][string]$Arm) {
     $key = Wait-SharingState {
+        # Committing the address replaces the dependent credential field.
+        if (!(Test-SharingAddress) -or !(Test-SharingEphemeral)) { return }
         $field = Find-SharingControl '设备密钥' ([ControlType]::Edit)
-        if ($field -and $field.Current.IsEnabled -and $field.Current.IsPassword -and
-            (Test-SharingAddress) -and (Test-SharingEphemeral)) { return $field }
+        if ($field -and $field.Current.IsEnabled -and $field.Current.IsPassword) { return $field }
     }
     $write = $key.GetCurrentPattern([ValuePattern]::Pattern)
     Assert-SharingTarget $key
@@ -260,6 +261,8 @@ function Connect-SharingFixture {
         $script:stage = 'denied'
         Submit-SharingKey deny
         $null = Wait-SharingState {
+            $retry = Find-SharingControl '设备密钥' ([ControlType]::Edit)
+            $retry -and $retry.Current.IsPassword -and $retry.Current.HasKeyboardFocus -and
             (Find-SharingControl $denied) -and (Find-SharingControl '验证并配对') -and
             !(Find-SharingControl '确认并开始') -and !(Find-SharingControl '暂停分享')
         }

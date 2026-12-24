@@ -6,6 +6,7 @@ import {
 import { endpoint, parse, validRule } from '../shared/validate';
 import { place, type Place, type WindowControls } from '../shared/view';
 import { desktop } from './bridge';
+import { PairingInput } from './credentials';
 import {
   accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
   scopePage, simulator, inputLimit, type Draft,
@@ -28,6 +29,7 @@ let page: Page = 'home', stack: Back[] = [];
 let grant: Draft, simulation: Draft;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
+let credentials: PairingInput | undefined;
 let savingRules = false;
 let migration: (MigrationReview & { context: number }) | undefined;
 let readingLegacy = false;
@@ -82,8 +84,8 @@ function retire() {
   if (page === 'migration') migration = undefined;
   if (page === 'pair') {
     pairingId++;
-    el<HTMLInputElement>('secret').value = '';
-    el<HTMLInputElement>('user').value = '';
+    credentials?.retire();
+    credentials = undefined;
     // A click can arrive before the host's first connecting snapshot. Retire
     // the local intent synchronously and invalidate only this handshake.
     const context = pendingPair;
@@ -199,13 +201,17 @@ function syncReadingStops() {
 }
 const scrollWatch = new ResizeObserver(syncReadingStops);
 
-function mount(last?: Back) {
+function mount(last?: Back, origin?: string) {
   scrollWatch.disconnect();
   generation++;
   screenContext = s.context;
   message();
   sheet.dataset.page = page;
   sheet.innerHTML = markup();
+  if (page === 'pair') {
+    if (origin !== undefined) el<HTMLInputElement>('endpoint').value = origin;
+    credentials = new PairingInput(login);
+  }
   if (page === 'simulate') {
     paintRules(simulation.scope,editing());
     void preview();
@@ -429,7 +435,9 @@ function validation(id: string, reason: string) {
 }
 
 async function connect() {
-  if (s.connecting || pendingPair !== undefined) return;
+  if (s.connecting || pendingPair !== undefined || !credentials) return;
+  const changed = credentials.check();
+  if (changed) return validation(login && !value('user') ? 'user' : 'secret',changed);
   const id = ++pairingId;
   if (value('endpoint').length > inputLimit.endpoint) {
     return validation('endpoint','服务地址过长，请核对完整地址。最多 255 个字符。');
@@ -448,7 +456,7 @@ async function connect() {
   if (!secret || (!login && !/^[!-~]+$/u.test(secret))) {
     validation('secret',login ? '请填写密码。' : '请填写完整密钥，去掉空格。'); return;
   }
-  el<HTMLInputElement>('secret').value = '';
+  credentials.submitted();
   const context = screenContext;
   pendingPair = context;
   paintPair(s,login,true);
@@ -601,9 +609,9 @@ async function choose(action: string, sender: HTMLButtonElement) {
       const next = action === 'by-login';
       if (login === next) break;
       const origin = value('endpoint');
+      credentials?.retire();
       login = next;
-      mount();
-      el<HTMLInputElement>('endpoint').value = origin;
+      mount(undefined,origin);
       el(login ? 'user' : 'secret').focus();
       break;
     }
@@ -676,6 +684,13 @@ async function choose(action: string, sender: HTMLButtonElement) {
 }
 
 function change(target: HTMLInputElement | HTMLSelectElement) {
+  // Blurring a text field can fire "change" between pointerdown and click.
+  // Do not resize the form by removing its notice during that transition.
+  if (credentials) {
+    const changed = credentials.check();
+    if (changed) message(changed,true);
+    return;
+  }
   message();
   switch (target.id) {
     case 'confirm-source': paint(); break;
@@ -719,9 +734,10 @@ function bindings() {
     if (!(e.target instanceof HTMLInputElement) || !['endpoint','user','secret','app-rule'].includes(e.target.id)) return;
     // Single-line HTML inputs concatenate lines when pasted. Never join two
     // host names or silently retain the previous destination on rejection.
-    if (/[\r\n]/u.test(e.clipboardData?.getData('text/plain') ?? '')) {
+    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(e.clipboardData?.getData('text/plain') ?? '')) {
       e.preventDefault();
       e.target.value = '';
+      credentials?.check(e.target,true);
       validation(e.target.id,'请只粘贴一行完整内容。');
     }
   });
@@ -730,6 +746,8 @@ function bindings() {
     if (e.target.hasAttribute('aria-invalid')) message();
     e.target.removeAttribute('aria-invalid');
     e.target.removeAttribute('aria-describedby');
+    const changed = credentials?.check(e.target);
+    if (changed) message(changed,true);
   });
   document.addEventListener('keydown',e => {
     if (!running || e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
@@ -750,7 +768,10 @@ function bindings() {
       if (key === ',') move('preferences');
     } else if (e.key === 'Enter' && page === 'pair' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') {
       e.preventDefault();
-      if (!e.repeat) void connect();
+      if (e.repeat) return;
+      if (e.target.id === 'endpoint' || e.target.id === 'user') {
+        el(e.target.id === 'endpoint' && login ? 'user' : 'secret').focus();
+      } else if (e.target.id === 'secret') void connect();
     }
   });
   systemDark.addEventListener('change',paint);
