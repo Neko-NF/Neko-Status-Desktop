@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PairCommand } from '../shared/model';
+import type { ImageResult, PairCommand } from '../shared/model';
 import { Fault, endpoint, record, requireValid } from '../shared/validate';
 import { checkedImage, type Collection } from './privacy';
 
@@ -74,7 +74,9 @@ export class Protocol {
       }
       const obj = await boundedJson(response);
       signal.throwIfAborted();
-      if ([401, 403].includes(status)) throw new Fault('denied');
+      if ([401,403].includes(status) || (status === 404 && obj.code === 'DEVICE_CREDENTIAL_INVALID')) {
+        throw new Fault('denied');
+      }
       if (!response.ok) throw new Fault('unconfirmed');
       return obj;
     } catch (error) {
@@ -85,10 +87,20 @@ export class Protocol {
     }
   }
 
+  async authorize({ endpoint, key }: Auth, signal: AbortSignal) {
+    const path = '/api/device/validate?fingerprint=' + encodeURIComponent(this.identity.fingerprint);
+    const obj = await this.request(endpoint, path, key, null, signal);
+    if (obj.valid === false || obj.warning || obj.takeoverRequired ||
+        (obj.fingerprintMatch === false && obj.boundFingerprint)) throw new Fault('denied');
+    if (!okay(obj) || obj.valid !== true ||
+        !(obj.fingerprintMatch === true || (obj.fingerprintMatch === false && obj.boundFingerprint === null))) {
+      throw new Fault('unconfirmed');
+    }
+  }
+
   async pair(cmd: PairCommand, signal: AbortSignal): Promise<string> {
     if (cmd.method === 'key') {
-      const obj = await this.request(cmd.endpoint, '/api/device/validate', cmd.secret, null, signal);
-      if (obj.valid !== true || obj.success === false || obj.warning || obj.takeoverRequired) throw new Fault('denied');
+      await this.authorize({ endpoint: cmd.endpoint, key: cmd.secret }, signal);
       return cmd.secret;
     }
     const login = await this.request(cmd.endpoint, '/api/auth/login', null, {
@@ -112,10 +124,13 @@ export class Protocol {
     }
   }
 
-  async send({ key, endpoint }: Auth, capture: Collection, power: Power, signal: AbortSignal) {
+  async send({ key, endpoint }: Auth, capture: Collection, power: Power, signal: AbortSignal): Promise<ImageResult> {
     const app = capture.title === 'shared' ? capture.app : null;
     const data = {
-      deviceKey: key, deviceFingerprint: this.identity.fingerprint,
+      // server-import 1d1303e clears history on fingerprint mismatch. Validate
+      // separately before capture and omit the optional rebind request even if
+      // another client changes the binding between GET and POST.
+      deviceKey: key, deviceFingerprint: '',
       clientVersion: NEKO_VERSION, appVersion: NEKO_VERSION, runtimeSessionId: this.identity.session,
       appName: app?.title ?? '隐身模式', packageName: app?.name ?? '', status: power.away ? 'away' : 'online',
       // V2's wire defaults for desktops without battery telemetry. Local samples retain null.
@@ -126,6 +141,11 @@ export class Protocol {
     if (capture.screen === 'mosaic') form.append('screenshot', checkedImage(capture.png), 'screenshot.png');
     const reply = await this.request(endpoint, '/api/v2/status/report', key, form, signal);
     if (!okay(reply)) throw new Fault('unconfirmed');
+    if (record(reply.takeover) && reply.takeover.occurred) throw new Fault('denied');
+    if (capture.screen !== 'mosaic') return 'none';
+    if (!record(reply.screenshot)) return 'unknown';
+    if (reply.screenshot.error || reply.screenshot.uploaded === false) return 'failed';
+    return reply.screenshot.uploaded === true ? 'stored' : 'unknown';
   }
 
   async exit({ key, endpoint }: Auth, source: ExitSource) {

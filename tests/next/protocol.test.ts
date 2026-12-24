@@ -6,7 +6,7 @@ import { protect } from '../../client/host/privacy';
 import { Fault } from '../../client/shared/validate';
 import type { PairCommand } from '../../client/shared/model';
 
-const identity: Identity = { device: 'Fixture', fingerprint: 'synthetic', session: 'run-1' };
+const identity: Identity = { device: 'Fixture', fingerprint: 'synthetic', session: 'test-session-0001' };
 const signal = () => new AbortController().signal;
 const power = { ac: true, battery: 77, away: false };
 const basic = { title: 'off', screen: 'off' } as const;
@@ -40,7 +40,7 @@ test('a plain V2 report contains exactly the established fields and no local per
   await api.send(auth, basic, power, signal());
   assert.deepEqual(requests[0], {
     method: 'POST', route: '/api/v2/status/report', auth: 'Bearer ' + s.key, data: {
-      deviceKey: s.key, deviceFingerprint: identity.fingerprint, clientVersion: NEKO_VERSION, appVersion: NEKO_VERSION,
+      deviceKey: s.key, deviceFingerprint: '', clientVersion: NEKO_VERSION, appVersion: NEKO_VERSION,
       runtimeSessionId: identity.session, appName: '隐身模式', packageName: '', status: 'online',
       batteryLevel: 77, isCharging: true, screenStatus: 'on',
     },
@@ -93,8 +93,26 @@ test('time limits, cancellation and explicit lifecycle retain a single owner', a
   const event = requests[1]?.data;
   assert.equal(event?.eventType, 'client_exit');
   assert.equal(event?.source, 'tray');
-  assert.equal(event?.runtimeSessionId, 'run-1');
+  assert.equal(event?.runtimeSessionId, 'test-session-0001');
   assert.ok(event?.eventId);
   assert.equal(event?.reason, 'user_requested');
   assert.equal(s.counts.exits, 1);
+});
+
+test('a bound key requires a positive check with the same fingerprint. No unintended takeover', async t => {
+  const { api, s, auth, pair } = await start(t);
+  await api.authorize(auth, signal());
+  s.setConflict(true);
+  await assert.rejects(api.pair(pair, signal()), /denied/);
+  await assert.rejects(api.authorize(auth, signal()), /denied/);
+  assert.equal(s.counts.reports, 0);
+});
+
+test('server-import can confirm status while failing or omitting screenshot storage', async t => {
+  const { api, auth } = await start(t, ['image-error','image-refused','no-image-receipt','success']);
+  for (const expected of ['failed','failed','unknown','stored']) {
+    const png = protect({ width: 32, height: 32, pixels: Buffer.alloc(4096, 255) });
+    assert.equal(await api.send(auth, { title: 'off', screen: 'mosaic', png }, power, signal()), expected);
+  }
+  assert.equal(await api.send(auth, basic, power, signal()), 'none');
 });

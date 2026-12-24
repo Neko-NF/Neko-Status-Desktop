@@ -15,6 +15,7 @@ export function startServer(params?: {
   origin: string;
   key: string;
   counts: { reports: number; confirmed: number; images: number; exits: number };
+  setConflict(value: boolean): void;
   setOffline(value: boolean): void;
   close(): Promise<void>;
 }>;

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 export async function startServer({ port = 0, latency = 0, onRequest = () => {}, scenarios = [] } = {}) {
   const counts = { reports: 0, confirmed: 0, images: 0, exits: 0 };
   const key = 'neko-test-only';
-  let offline = false;
+  let offline = false, conflict = false;
   const server = createServer({ requestTimeout: 8000 }, async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     const route = url.pathname;
@@ -48,12 +48,19 @@ export async function startServer({ port = 0, latency = 0, onRequest = () => {},
         if (scenario === 'html') return json({ success: true }, 200, { 'Content-Type': 'text/html' });
         if (scenario === 'hang') return;
         counts.confirmed++;
-        return json({ success: true });
+        if (scenario === 'no-image-receipt') return json({ success: true });
+        if (scenario === 'image-error') return json({ success: true, screenshot: { uploaded: true, error: 'Database update failed' } });
+        if (scenario === 'image-refused') return json({ success: true, screenshot: { uploaded: false, error: 'File write failed' } });
+        return json({ success: true, screenshot: { uploaded: !!image, error: null } });
       }
       const data = body.length ? JSON.parse(body) : {};
       onRequest({ ...received, data });
       if (route === '/api/device/validate' && request.method === 'GET') {
-        return auth === 'Bearer ' + key ? json({ valid: true }) : json({ valid: false, errorCode: 'KEY_REVOKED' }, 403);
+        if (offline) return request.socket.destroy();
+        if (auth !== 'Bearer ' + key) return json({ success: true, valid: false, errorCode: 'KEY_NOT_FOUND' });
+        if (!url.searchParams.get('fingerprint')) return json({ success: true, valid: true, warning: 'KEY_BOUND_TO_OTHER_DEVICE' });
+        if (conflict) return json({ success: false, valid: true, errorCode: 'KEY_REVOKED' }, 403);
+        return json({ success: true, valid: true, fingerprintMatch: true });
       }
       if (route === '/api/auth/login' && request.method === 'POST') {
         if (data.username !== 'fixture' || data.password !== 'synthetic') return json({ success: false }, 401);
@@ -76,6 +83,7 @@ export async function startServer({ port = 0, latency = 0, onRequest = () => {},
   await once(server, 'listening');
   return {
     origin: 'http://127.0.0.1:' + server.address().port, counts, key,
+    setConflict: value => { conflict = value; },
     setOffline: value => { offline = value; },
     close: () => new Promise(done => { server.close(done); server.closeAllConnections(); }),
   };

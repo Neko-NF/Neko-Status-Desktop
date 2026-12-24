@@ -21,7 +21,7 @@ function block(scope: Scope, reason: 'excluded' | 'unavailable' | 'locked' | 're
 export function choose(scope: Scope, focus: Foreground | null): Selection {
   if (!focus?.id || !validRule(focus.name)) return block(scope, 'unavailable');
   if (scope.excluded.some(rule => rule.toLowerCase() === focus.name.toLowerCase())) return block(scope, 'excluded');
-  return { title: scope.title ? (focus.title && focus.title.length <= 1024 ? 'shared' : 'unavailable') : 'off',
+  return { title: scope.title ? (focus.title && focus.title.length <= 191 && focus.name.length <= 128 ? 'shared' : 'unavailable') : 'off',
     screen: scope.screen ? 'mosaic' : 'off' };
 }
 

@@ -7,6 +7,7 @@ export type Issue = 'offline' | 'timeout' | 'unconfirmed' | 'denied' | 'limited'
   | 'storage' | 'secret' | 'legacy' | 'unavailable' | 'busy' | 'stale' | 'integrity' | 'cancelled' | 'internal';
 export type Frame = 'off' | 'mosaic' | 'excluded' | 'unavailable' | 'retry' | 'locked';
 export type Title = 'off' | 'shared' | 'excluded' | 'unavailable' | 'retry' | 'locked';
+export type ImageResult = 'none' | 'stored' | 'failed' | 'unknown';
 export type Outcome = 'pending' | 'confirmed' | 'unknown' | 'rejected';
 export type Interval = 5 | 10 | 15 | 30 | 60 | 120 | 300;
 export type Limit = 0 | 15 | 30 | 60;
@@ -34,6 +35,7 @@ export interface Receipt extends Selection {
   id: number;
   at: number;
   outcome: Outcome;
+  imageResult: ImageResult;
   acknowledgedAt: number | null;
 }
 export interface Update {
@@ -57,6 +59,7 @@ export interface Snapshot {
   previous: 'clear' | 'running' | 'unknown';
   priorFeatures: ('activity' | 'screen' | 'stream' | 'diagnostics' | 'lab' | 'automatic')[];
   storageWarning: boolean;
+  lockedCredential: boolean;
   paired: boolean;
   saved: boolean;
   canSave: boolean;
