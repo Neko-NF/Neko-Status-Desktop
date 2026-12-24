@@ -203,6 +203,51 @@ async function verifyLoginItem() {
   } finally { await lab.context.close(); }
 }
 
+async function verifyRuleDraft() {
+  const {page:p,context,errors} = await render('ready',{width:520,height:716});
+  try {
+    await p.click('#primary-action');
+    const phase = () => p.evaluate(()=>window.scene.current());
+    const add = async (rule,expected)=>{
+      await p.fill('#app-rule',rule);
+      await p.press('#app-rule','Enter');
+      await p.waitForSelector('#simulation[aria-busy=false]');
+      assert.equal(await p.evaluate(()=>document.activeElement.id),'app-rule');
+      assert.equal(await p.getAttribute('[data-action=example][aria-pressed=true]','data-value'),expected);
+      assert.match(await p.innerText('#finish-trial'),/采用名单并返回/);
+      assert.match(await p.innerText('#rule-change'),/Esc 会放弃本页名单改动/);
+      assert.deepEqual((await phase()).scope.excluded,[]);
+    };
+    for (const cancel of ['escape','back']) {
+      await p.click('#try-scope');
+      assert.equal(await p.locator('#rules li').count(),0);
+      assert.match(await p.innerText('#finish-trial'),/返回核对范围/);
+      await p.click('label[for="test-screen"]');
+      await add('nOTes.EXE','notes');
+      assert.match(await p.innerText('#verdict'),/截图已排除/);
+      await add('Other.exe','notes');
+      await add('Reader.exe','untitled');
+      assert.match(await p.innerText('#rule-count'),/待采用.*3 个/);
+      if (cancel==='escape') await p.keyboard.press('Escape');
+      else await p.click('#back');
+      assert.equal(await p.isChecked('#basic'),false);
+      assert.deepEqual((await phase()).scope.excluded,[]);
+    }
+    await p.click('#try-scope');
+    await add('Editor.exe','regular');
+    await p.click('#finish-trial');
+    assert.match(await p.innerText('#try-scope'),/待保存.*1 个应用/);
+    assert.equal(await p.isChecked('#allow-screen'),false);
+    await p.click('#try-scope');
+    assert.deepEqual(await p.locator('#rules bdi').allTextContents(),['Editor.exe']);
+    assert.match(await p.innerText('#finish-trial'),/返回核对范围/);
+    await p.click('#finish-trial');
+    await p.keyboard.press('Escape');
+    assert.deepEqual((await phase()).scope.excluded,[]);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+}
+
 async function verifyShortTrial() {
   for (const [width,height] of [[344,401],[610,401],[360,440],[520,560],[520,561],[520,716]]) {
     const {page:p,context,errors} = await render('first',{width,height});
@@ -498,6 +543,7 @@ try {
   await pairingChecks(render);
   await latencyChecks(render);
   await verifyLoginItem();
+  await verifyRuleDraft();
   await verifyShortTrial();
   await verifyFailureAndFocus();
   console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');

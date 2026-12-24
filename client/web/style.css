@@ -402,12 +402,13 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
 .mockdesk .omitted { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: var(--accent); font-size: 13px; }
 #verdict { display: block; margin: 14px 0 4px; color: var(--accent); font-weight: 630; }
 #simulation { padding-bottom: 15px; border-bottom: 1px solid var(--edge); }
-#simulation + .section-name { margin: 15px 0 6px; }
+#simulation + .section-name { display: flex; align-items: baseline; justify-content: space-between; margin: 15px 0 6px; }
+#rule-count { font-weight: 450; }
+#rule-change { margin-top: 8px; }
 .rule-edit { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin: 10px 0 5px; }
 .rules li { display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 39px; font-size: 13px; color: var(--soft); }
 .rules bdi { overflow-wrap: anywhere; }
 .rules li + li { border-top: 1px solid var(--rule); }
-.rules + p { margin-top: 12px; }
 
 .history-intro { padding-bottom: 17px; }
 #latest { font-size: 19px; margin-bottom: 8px; }

@@ -739,6 +739,15 @@ impl View<'_> {
         );
     }
 
+    pub(super) fn trial_rules_changed(&self, linked: bool) -> bool {
+        let baseline = if linked {
+            &self.d.grant.scope
+        } else {
+            &self.s.scope
+        };
+        self.d.trial.can_edit && self.d.trial.scope.excluded != baseline.excluded
+    }
+
     pub(super) fn trial(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = self.p;
         let mut y = area.top();
@@ -837,12 +846,17 @@ impl View<'_> {
         }
         // One stable polite announcement includes the subject even when
         // switching examples leaves the category labels identical.
-        let heading = ui.painter().layout(verdict.clone(), bold(15.), p.ink, area.width());
+        let heading = ui
+            .painter()
+            .layout(verdict.clone(), bold(15.), p.ink, area.width());
         let bounds = Rect::from_min_size(pos2(area.left(), verdict_top), heading.size());
         ui.painter().galley(bounds.min, heading, p.ink);
         y = y.max(bounds.bottom() + 6.);
-        let detail = ui.painter().layout(note.clone(), regular(13.), p.soft, area.width());
-        ui.painter().galley(pos2(area.left(), y), detail.clone(), p.soft);
+        let detail = ui
+            .painter()
+            .layout(note.clone(), regular(13.), p.soft, area.width());
+        ui.painter()
+            .galley(pos2(area.left(), y), detail.clone(), p.soft);
         let id = Id::new(("trial-decision", self.d.generation));
         ui.interact(bounds, id, Sense::hover()).widget_info(|| {
             WidgetInfo::labeled(WidgetType::Label, true, format!("{verdict}。{note}"))
@@ -861,6 +875,22 @@ impl View<'_> {
             bold(16.),
             p.ink,
         );
+        let linked = self.d.stack.last().is_some_and(|v| v.page == Consent);
+        let changed = self.trial_rules_changed(linked);
+        let badge = match (changed, linked, self.d.busy) {
+            (_, _, true) => "正在保存 · ",
+            (true, true, _) => "待采用 · ",
+            (true, false, _) => "待保存 · ",
+            _ => "",
+        };
+        text(
+            ui,
+            pos2(area.right(), y + 2.),
+            Align2::RIGHT_TOP,
+            &format!("{badge}{} 个", trial.scope.excluded.len()),
+            regular(13.),
+            p.soft,
+        );
         y += 28.;
         y += paragraph(
             ui,
@@ -869,15 +899,6 @@ impl View<'_> {
             regular(13.),
             p.soft,
         ) + 11.;
-        if self.d.stack.last().is_some_and(|v| v.page == Consent) {
-            y += paragraph(
-                ui,
-                lane(area, y, 42.),
-                "名单改动将在确认开始时保存。试算勾选不会授权。",
-                regular(13.),
-                p.soft,
-            ) + 8.;
-        }
         let editable = self.d.trial.can_edit
             && !self.s.stage.active()
             && !self.d.busy
@@ -896,6 +917,14 @@ impl View<'_> {
                 ui.memory_mut(|m| m.request_focus(Field::Rule.id(self.d.generation)));
             }
             y += 81.;
+            if changed {
+                let hint = if linked {
+                    "采用后，确认开始时才会保存。返回箭头或 Esc 会放弃本页名单改动。"
+                } else {
+                    "返回箭头或 Esc 会放弃本页名单改动。"
+                };
+                y += paragraph(ui, lane(area, y, 42.), hint, regular(13.), p.soft) + 8.;
+            }
         } else {
             y += paragraph(
                 ui,
@@ -966,6 +995,15 @@ impl View<'_> {
             self.d.warn("该程序已在排除名单。");
         } else {
             list.push(rule.into());
+            let scope = &self.d.trial.scope;
+            for kind in [Example::Regular, Example::Notes, Example::Untitled] {
+                let matched = example_subject(scope, kind)
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case(rule));
+                if matched {
+                    self.d.trial.example = kind;
+                    break;
+                }
+            }
             self.d.trial.rule.clear();
         }
     }

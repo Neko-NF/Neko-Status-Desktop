@@ -1665,7 +1665,7 @@ fn editing_a_linked_trial_never_writes_until_confirmation_and_its_changes_are_la
     assert!(v.click("排除应用与试算").is_none());
     v.desk.trial.rule = "Draft.exe".into();
     assert!(v.click("添加").is_none());
-    assert!(v.click("返回核对范围").is_none());
+    assert!(v.click("采用名单并返回").is_none());
     v.idle();
     assert_eq!(v.desk.place.page, Consent);
     assert!(format!("{:?}", v.tree).contains("待保存 · 排除 1 个应用"));
@@ -1679,10 +1679,41 @@ fn editing_a_linked_trial_never_writes_until_confirmation_and_its_changes_are_la
     v.desk.begin(&v.state);
     assert!(v.click("排除应用与试算").is_none());
     assert!(v.click("移除 Draft.exe").is_none());
-    assert!(v.click("返回核对范围").is_none());
+    assert!(v.click("采用名单并返回").is_none());
     v.idle();
     assert!(format!("{:?}", v.tree).contains("待保存 · 清空排除名单"));
     assert_eq!(v.state.scope.excluded, ["Draft.exe"]);
+}
+
+#[test]
+fn linked_rules_follow_fixed_examples_and_back_discards_pending_edits() {
+    let mut v = Viewport::layout();
+    v.size = [520, 1010];
+    v.ctx.enable_accesskit();
+    v.state.stage = Stage::Ready;
+    v.state.scope = Scope::default();
+    v.desk.begin(&v.state);
+    assert!(v.click("排除应用与试算").is_none());
+    v.idle();
+    assert!(v.at("返回核对范围").1);
+    for (name, kind) in [
+        ("NOTES.exe", Example::Notes),
+        ("READER.exe", Example::Untitled),
+        ("DRAFT.exe", Example::Untitled),
+        ("Editor.exe", Example::Regular),
+    ] {
+        v.desk.trial.rule = name.into();
+        assert!(v.click("添加").is_none());
+        v.idle();
+        assert_eq!(v.desk.trial.example, kind);
+        assert!(v.at("采用名单并返回").1);
+        assert!(format!("{:?}", v.tree).contains("Esc 会放弃本页名单改动"));
+        assert!(v.desk.grant.scope.excluded.is_empty());
+    }
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    assert_eq!(v.desk.place.page, Consent);
+    assert!(v.desk.grant.scope.excluded.is_empty());
+    assert!(v.state.scope.excluded.is_empty());
 }
 
 #[test]

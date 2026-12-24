@@ -141,17 +141,17 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
       <span id="verdict">正在试算…</span>
       <p id="example-note" class="fine"></p>
     </div>
-    <h2 class="section-name">排除应用</h2>
+    <h2 class="section-name">排除应用 <span id="rule-count" class="fine"></span></h2>
     <p class="fine">按前台程序文件名排除，同名程序一起生效。命中时跳过标题和整张保护图，设备状态仍可发送。前台在副屏时也只取主屏，后台或并排窗口仍可能入图。</p>
     ${editable ? `<form id="rule-form" class="rule-edit" novalidate>
       <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
       ${button('append-rule','添加','secondary','plus',16)}</form>` : `<p class="fine">${unavailable}</p>`}
-    <ul id="rules" class="rules"></ul>
-    <p class="fine">${fromScope ? '名单改动将在确认开始时保存。试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;
+    <p class="fine" id="rule-change" hidden>${fromScope ? '采用后，确认开始时才会保存。' : ''}返回箭头或 Esc 会放弃本页名单改动。</p>
+    <ul id="rules" class="rules"></ul>`;
 }
 
 export function paintRules(scope: Scope, editable: boolean) {
-  el('rules').innerHTML = scope.excluded.length === 0 ? '<li>尚未排除应用</li>' : scope.excluded.map((name,i) =>
+  el('rules').innerHTML = scope.excluded.map((name,i) =>
     `<li><bdi dir="ltr">${escape(name)}</bdi>${editable ? `<button type="button" class="tool" data-action="remove-rule" data-index="${i}" aria-label="移除 ${escape(name)}">${icon('close',16)}</button>` : ''}</li>`).join('');
 }
 
@@ -161,7 +161,7 @@ export function resetExample(failed = false) {
   output.classList.remove('included');
   output.classList.add('indeterminate');
   el('example-image').replaceChildren();
-  text('verdict',failed ? '未能试算，请切换示例重试。' : '正在试算…');
+  text('verdict',failed ? '未能试算，请重新选择示例。' : '正在试算…');
   text('example-note','');
   if (failed) el('simulation').setAttribute('aria-busy','false');
 }

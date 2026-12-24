@@ -115,9 +115,11 @@ impl View<'_> {
             Trial => Target::new(
                 if self.d.busy {
                     "正在保存…"
+                } else if link && self.trial_rules_changed(true) {
+                    "采用名单并返回"
                 } else if link {
                     "返回核对范围"
-                } else if self.d.trial.scope.excluded != s.scope.excluded && self.d.trial.can_edit {
+                } else if self.trial_rules_changed(false) {
                     "保存排除名单"
                 } else {
                     "完成"

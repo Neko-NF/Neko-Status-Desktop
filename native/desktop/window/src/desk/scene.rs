@@ -70,7 +70,10 @@ pub(super) fn mark(ui: &Ui, frame: Rect, kind: Example) {
     if let Some(bounds) = body(frame, kind) {
         let outline = bounds.expand(frame.width() / 160.);
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(frame));
-        for (width, color) in [(3., Color32::from_rgb(22, 48, 90)), (1.5_f32, Color32::WHITE)] {
+        for (width, color) in [
+            (3., Color32::from_rgb(22, 48, 90)),
+            (1.5_f32, Color32::WHITE),
+        ] {
             painter.rect_stroke(outline, 1., Stroke::new(width, color), StrokeKind::Middle);
         }
     }

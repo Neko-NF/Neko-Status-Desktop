@@ -42,7 +42,6 @@ jobs:
           node tests/next/visual.mjs
           node scripts/walkthrough/build.mjs
           node scripts/walkthrough/check.mjs
-          node scripts/walkthrough/file-test.mjs
       - name: Inspect synthetic RGBA differences
         if: always()
         run: |
@@ -55,6 +54,39 @@ jobs:
           path: dist/visual-review/
           if-no-files-found: error
           retention-days: 5
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CHROMIUM: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Prepare the isolated application
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk xvfb xauth ffmpeg
+          npm ci --no-fund
+          node scripts/next.mjs web
+          node scripts/walkthrough/build.mjs
+      - name: Open the single local HTML with a temporary profile
+        run: xvfb-run -a node scripts/walkthrough/file-test.mjs
+      - name: Record only the synthetic page
+        run: node scripts/walkthrough/record.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-demo
+          path: |
+            dist/walkthrough/Neko-Walkthrough.html
+            dist/walkthrough/Neko-Walkthrough.mp4
+            dist/walkthrough/proof/film*
+          if-no-files-found: error
+          retention-days: 7
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -71,7 +103,7 @@ jobs:
             python -B scripts/native/subset.py
           '
           python3 -B scripts/visual-review/lab-output.py fonts
-      - uses: actions/cache/restore@v5
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index
