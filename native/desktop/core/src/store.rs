@@ -47,6 +47,7 @@ pub struct Readout {
     pub legacy: Legacy,
     pub prior_features: Vec<PriorFeature>,
     pub warning: bool,
+    pub storage_blocked: bool,
     pub locked: bool,
 }
 
@@ -113,6 +114,11 @@ fn load(path: &Path) -> Loaded {
         present: true,
         ..Loaded::default()
     };
+    // An unknown encoding is not evidence of a damaged v1 JSON file.
+    if std::str::from_utf8(data).is_err() {
+        loaded.write_blocked = true;
+        return loaded;
+    }
     // Serde also accepts positional tuples for structs. Require objects at
     // each level. Decode again from bytes to reject duplicate named fields.
     if let Ok(root) = serde_json::from_slice::<Value>(data) {
@@ -164,6 +170,10 @@ impl Store {
         self.vault.is_some()
     }
 
+    pub(crate) fn storage_blocked(&self) -> bool {
+        self.incomplete.load(Ordering::Acquire)
+    }
+
     fn current(&self) -> Readout {
         let covered = self
             .lease
@@ -182,11 +192,13 @@ impl Store {
         if main.write_blocked {
             self.incomplete.store(true, Ordering::Release);
         }
+        let storage_blocked = self.storage_blocked();
         let mut result = Readout {
             profile: Profile::default(),
             legacy: Legacy::None,
             prior_features: Vec::new(),
-            warning: self.incomplete.load(Ordering::Acquire),
+            warning: storage_blocked,
+            storage_blocked,
             locked: main.locked,
         };
         let fallback = main.stored.is_none();
@@ -196,6 +208,7 @@ impl Store {
             let backup = inspect(&files::backup(&self.file));
             if backup.write_blocked {
                 self.incomplete.store(true, Ordering::Release);
+                result.storage_blocked = true;
             }
             result.warning |= main.present || backup.present;
             let Some(data) = backup.stored else {
@@ -220,6 +233,71 @@ impl Store {
         result
     }
 
+    fn write_sources(&self) -> Result<(Loaded, Loaded), Issue> {
+        let main = load(&self.file);
+        let backup = load(&files::backup(&self.file));
+        if main.write_blocked || backup.write_blocked {
+            return Err(Issue::Storage);
+        }
+        Ok((main, backup))
+    }
+
+    /// Even ephemeral pairing commits the destination. Check both files
+    /// before sending credentials, without creating a profile, decrypting a
+    /// key or latching a temporary access failure into the loaded snapshot.
+    pub(crate) fn check_pairing(&self, expected: &Profile) -> Result<(), Issue> {
+        if self.storage_blocked() {
+            return Err(Issue::Storage);
+        }
+        files::check_targets(&self.file, &self.legacy_files)?;
+        let present = files::check_directory(&self.file)?;
+        if let Some(guard) = &self.lease
+            && !guard.covers(&self.file)?
+            && present
+        {
+            // Linux: the directory appeared since opening. Acquire its
+            // lease before inspecting any files; never adopt another owner.
+            guard.before_write(&self.file).map_err(|_| Issue::Storage)?;
+        }
+        let (main, backup) = if present {
+            self.write_sources()?
+        } else {
+            (Loaded::default(), Loaded::default())
+        };
+        #[cfg(windows)]
+        {
+            if main.present {
+                files::check_readonly(&self.file)?;
+            }
+            if backup.present {
+                files::check_readonly(&files::backup(&self.file))?;
+            }
+        }
+        if main.locked
+            || main
+                .stored
+                .as_ref()
+                .is_some_and(|p| p.protected_key.is_some())
+        {
+            return Err(Issue::Storage);
+        }
+        // A replacement profile may authorize a different destination or
+        // have stricter exclusions. Do not combine two snapshots.
+        let current = main.stored.or(backup.stored);
+        let matches = if let Some(p) = current {
+            p.endpoint == expected.endpoint
+                && p.excluded == expected.excluded
+                && p.prefs == expected.prefs
+                && p.migration == expected.migration
+        } else {
+            expected.endpoint == DEFAULT_ENDPOINT
+                && expected.excluded.is_empty()
+                && expected.prefs == Preferences::default()
+                && expected.migration.is_none()
+        };
+        matches.then_some(()).ok_or(Issue::Storage)
+    }
+
     pub fn read(&self) -> Readout {
         let mut result = self.current();
         if result.profile.migration.is_none() {
@@ -234,7 +312,7 @@ impl Store {
     // The engine blocks changes to locked records except explicit forgetting.
     // That path must remain available even without access to the old vault.
     pub fn write(&self, profile: &Profile) -> Result<(), Issue> {
-        if self.incomplete.load(Ordering::Acquire) {
+        if self.storage_blocked() {
             return Err(Issue::Storage);
         }
         let mut next = Stored {
@@ -255,11 +333,7 @@ impl Store {
             guard.before_write(&self.file)?;
         }
         let backup = files::backup(&self.file);
-        let main = load(&self.file);
-        let saved = load(&backup);
-        if main.write_blocked || saved.write_blocked {
-            return Err(Issue::Storage);
-        }
+        let (main, saved) = self.write_sources()?;
         // Verify the replacement before touching either destination. Never
         // copy raw bytes or a credential, including malformed old backups.
         let replacement = next.stage(&self.file)?;
@@ -298,7 +372,7 @@ impl Store {
             locked,
             ..
         } = self.current();
-        if self.incomplete.load(Ordering::Acquire) {
+        if self.storage_blocked() {
             return Err(Issue::Storage);
         }
         if locked {

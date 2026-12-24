@@ -225,7 +225,7 @@ impl Desk {
     }
     fn begin(&mut self, s: &Snapshot) {
         if !s.stage.active() {
-            let route = if s.session_monitor_unavailable {
+            let route = if s.session_monitor_unavailable || s.storage_blocked {
                 Preferences
             } else if s.locked_credential || s.stage == Stage::Denied {
                 Forget
@@ -251,7 +251,7 @@ impl Desk {
         }
         self.retire();
         match next {
-            Pair => {
+            Pair if !s.storage_warning => {
                 self.pairing.address = s.endpoint.clone();
             }
             Consent => {
@@ -281,6 +281,7 @@ impl Desk {
                     context: s.context,
                     can_edit: !s.stage.active()
                         && !s.locked_credential
+                        && !s.storage_blocked
                         && !s.session_monitor_unavailable,
                     ..TrialData::default()
                 };
@@ -460,14 +461,18 @@ impl Desk {
         style.spacing.item_spacing = vec2(0., 0.);
         style.spacing.scroll.floating = true;
         style.spacing.scroll.bar_width = 5.;
-        if s.session_monitor_unavailable
+        if (s.session_monitor_unavailable || s.storage_blocked)
             && (matches!(
                 self.place.page,
                 Pair | Consent | Updates | Install | Rollback
             ) || (self.place.page == Trial && self.trial.can_edit))
         {
             self.reset();
-            self.fail(Issue::SessionMonitor);
+            if s.storage_blocked {
+                self.warn("原设置未完整读取，请先检查文件。");
+            } else {
+                self.fail(Issue::SessionMonitor);
+            }
         }
         // An old confirmation must never retarget the currently paired
         // service or pretend it can still remove the previous pairing.

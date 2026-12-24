@@ -520,6 +520,48 @@ fn provider_failures_never_write_plaintext_or_mutate_a_valid_record() {
 }
 
 #[test]
+fn pairing_preflight_does_not_touch_a_new_profile_or_open_a_replacement_key() {
+    let mut f = setup();
+    let initial = f.store.read();
+    assert!(!initial.storage_blocked);
+    f.store.check_pairing(&initial.profile).unwrap();
+    assert!(!f.folder.exists());
+
+    let profile = Profile {
+        key: None,
+        ..paired()
+    };
+    f.store.write(&profile).unwrap();
+    assert_eq!(f.store.check_pairing(&initial.profile), Err(Issue::Storage));
+    f.store.check_pairing(&profile).unwrap();
+    f.store.write(&paired()).unwrap();
+    f.store.vault = Some(Box::new(NoCalls));
+    let original = fs::read(&f.primary).unwrap();
+    assert_eq!(f.store.check_pairing(&profile), Err(Issue::Storage));
+    assert_eq!(fs::read(&f.primary).unwrap(), original);
+    assert!(!f.store.storage_blocked());
+}
+
+#[cfg(windows)]
+#[test]
+fn pairing_preflight_refuses_readonly_targets_until_they_are_repaired() {
+    let f = setup();
+    let profile = Profile::default();
+    f.store.write(&profile).unwrap();
+    f.store.write(&profile).unwrap();
+    for target in [&f.primary, &f.backup] {
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(target, readonly).unwrap();
+        let result = f.store.check_pairing(&profile);
+        fs::set_permissions(target, original).unwrap();
+        assert_eq!(result, Err(Issue::Storage));
+        f.store.check_pairing(&profile).unwrap();
+    }
+}
+
+#[test]
 fn future_schema_in_either_file_and_oversized_documents_block_downgrade() {
     for future in [
         r#"{"version":2,"options":{"new":true}}"#.to_owned(),
@@ -532,7 +574,8 @@ fn future_schema_in_either_file_and_oversized_documents_block_downgrade() {
             fs::write(target, &future).unwrap();
             let before = fs::read(&f.primary).unwrap();
             if !backup {
-                assert!(f.store.read().warning);
+                let state = f.store.read();
+                assert!(state.warning && state.storage_blocked);
             }
             assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
             assert_eq!(fs::read_to_string(target).unwrap(), future);
@@ -560,10 +603,11 @@ fn temporarily_unreadable_source_never_turns_defaults_into_a_replacement() {
         let mut view = f.store.read();
         let live = Store::open(f.folder.clone(), vec![]).unwrap();
         assert!(live.read().warning);
-        assert!(view.warning && view.profile.key.is_none());
+        assert!(view.warning && view.storage_blocked && view.profile.key.is_none());
         fs::remove_dir(path).unwrap();
         fs::rename(&saved, path).unwrap();
         view.profile.prefs.theme = Theme::Light;
+        assert_eq!(f.store.check_pairing(&view.profile), Err(Issue::Storage));
         assert_eq!(f.store.write(&view.profile), Err(Issue::Storage));
         assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
         assert_eq!(live.write(&view.profile), Err(Issue::Storage));
@@ -618,6 +662,10 @@ fn refuse_collisions_with_old_files_or_aliases_even_on_dismissal() {
         f.folder.join("alias").join("..").join("profile.v1.json"),
     ] {
         f.store.legacy_files = vec![path];
+        assert_eq!(
+            f.store.check_pairing(&Profile::default()),
+            Err(Issue::Storage)
+        );
         assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
         assert_eq!(fs::read_to_string(&f.primary).unwrap(), old);
         assert!(!f.backup.exists());

@@ -43,6 +43,7 @@ impl Session {
             legacy,
             prior_features,
             warning,
+            storage_blocked,
             locked,
         } = initial;
         let auth = profile.key.as_ref().map(|key| Auth {
@@ -65,6 +66,7 @@ impl Session {
             legacy,
             prior_features,
             storage_warning: warning,
+            storage_blocked,
             locked_credential: locked,
             paired: auth.is_some(),
             saved: auth.is_some() || locked,

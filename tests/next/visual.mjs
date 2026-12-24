@@ -222,6 +222,40 @@ async function verifyFailureAndFocus() {
     assert.ok(await p.evaluate(()=>window.scene.commands.includes('exit') && !window.scene.commands.includes('pair')));
     assert.deepEqual(monitor.errors,[]);
   } finally { await monitor.context.close(); }
+  const damaged = await render('first',{width:344,height:401});
+  try {
+    const p=damaged.page;
+    await p.click('#primary-action');
+    await p.fill('#secret','temporary-fixture');
+    await p.evaluate(()=>window.scene.replace({storageWarning:true,storageBlocked:true}));
+    await p.waitForSelector('#scene[data-stage="local"]');
+    assert.equal(await p.locator('#secret,#connect,#pair').count(),0);
+    assert.equal(await p.innerText('#title'),'设置读取受阻');
+    await p.click('#secondary');
+    assert.equal(await p.locator('#app-rule').count(),0);
+    await p.click('#finish-trial');
+    await p.keyboard.press('Control+Enter');
+    await p.waitForSelector('#exit');
+    assert.equal(await p.locator('#interval,#pair,#connect,#endpoint').count(),0);
+    await p.click('#exit');
+    assert.ok(await p.evaluate(()=>window.scene.commands.includes('exit') && !window.scene.commands.includes('pair')));
+    assert.deepEqual(damaged.errors,[]);
+  } finally { await damaged.context.close(); }
+  const warning = await render('first',{width:360,height:440});
+  try {
+    const p=warning.page;
+    await p.evaluate(()=>window.scene.replace({storageWarning:true}));
+    await p.click('#primary-action');
+    assert.equal(await p.inputValue('#endpoint'),'');
+    assert.match(await p.innerText('#pair-form'),/重新填写信任的服务地址/);
+    await p.fill('#secret','temporary-fixture');
+    await p.click('#connect');
+    assert.ok(await p.evaluate(()=>!window.scene.commands.includes('pair')));
+    await p.fill('#endpoint','https://local.example');
+    await p.click('#by-login');
+    assert.equal(await p.inputValue('#endpoint'),'https://local.example');
+    assert.deepEqual(warning.errors,[]);
+  } finally { await warning.context.close(); }
   const pairing = await render('first',{width:344,height:401});
   try {
     const p=pairing.page;

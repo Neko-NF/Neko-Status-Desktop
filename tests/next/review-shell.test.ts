@@ -26,7 +26,9 @@ function local() {
       thumbnail: async () => assert.fail('title grant must not invoke the screen adapter'),
     },
     store: {
-      read: () => ({ legacy: 'none', priorFeatures: [], warning: false, locked: false,
+      storageBlocked: false,
+      checkPairing: () => {},
+      read: () => ({ legacy: 'none', priorFeatures: [], warning: false, storageBlocked: false, locked: false,
         profile: { prefs: { ...DEFAULTS }, migration: null, key: 'synthetic', endpoint: 'https://a.example', excluded: [] } }),
       write: () => {}, migration: () => assert.fail('unexpected migration'),
     },

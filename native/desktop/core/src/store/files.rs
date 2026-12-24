@@ -69,7 +69,10 @@ pub(super) fn prepare_folder(file: &Path, legacy: &[PathBuf]) -> Result<(), Issu
     #[cfg(unix)]
     dir.mode(0o700);
     dir.create(folder).map_err(|_| Issue::Storage)?;
+    check_targets(file, legacy)
+}
 
+pub(super) fn check_targets(file: &Path, legacy: &[PathBuf]) -> Result<(), Issue> {
     // Canonicalize parent aliases, including a symlink or a .. component.
     // The comparison is conservative on case-sensitive test systems too.
     fn identity(path: &Path) -> String {
@@ -87,6 +90,61 @@ pub(super) fn prepare_folder(file: &Path, legacy: &[PathBuf]) -> Result<(), Issu
     if legacy
         .iter()
         .any(|old| targets.contains(&identity(old)) || targets.contains(&identity(&backup(old))))
+    {
+        return Err(Issue::Storage);
+    }
+    Ok(())
+}
+
+/// Check the nearest existing parent without creating a test file. The
+/// actual stage and replacement are still authoritative at confirmation.
+pub(super) fn check_directory(file: &Path) -> Result<bool, Issue> {
+    let folder = file.parent().ok_or(Issue::Storage)?;
+    for path in folder.ancestors() {
+        match fs::metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Ok(m) if m.is_dir() => {}
+            _ => return Err(Issue::Storage),
+        }
+        #[cfg(unix)]
+        {
+            use std::{ffi::CString, os::unix::ffi::OsStrExt};
+            let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| Issue::Storage)?;
+            // SAFETY: the terminated name lives through the access check.
+            if unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+                return Err(Issue::Storage);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+            };
+            // Open an existing directory for the permission needed to
+            // stage a file, or to create its missing parent. Nothing is created.
+            OpenOptions::new()
+                .access_mode(if path == folder {
+                    FILE_ADD_FILE
+                } else {
+                    FILE_ADD_SUBDIRECTORY
+                })
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .map_err(|_| Issue::Storage)?;
+        }
+        return Ok(path == folder);
+    }
+    Err(Issue::Storage)
+}
+
+#[cfg(windows)]
+pub(super) fn check_readonly(file: &Path) -> Result<(), Issue> {
+    // Windows cannot replace a read-only target. On Unix, replacing a
+    // directory entry instead depends on access to the parent directory.
+    if fs::symlink_metadata(file)
+        .map_err(|_| Issue::Storage)?
+        .permissions()
+        .readonly()
     {
         return Err(Issue::Storage);
     }

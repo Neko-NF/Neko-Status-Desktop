@@ -31,8 +31,9 @@ export function pairing(s: Snapshot, login: boolean) {
     ? '登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。'
     : '将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。'}</p>
     <form id="pair-form" autocomplete="off" novalidate>
+      ${s.storageWarning ? '<p class="fine">设置有异常，请重新填写信任的服务地址，分享前核对排除名单。</p>' : ''}
       <label class="field" for="endpoint">服务地址
-        <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escape(s.endpoint)}">
+        <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${s.storageWarning ? '' : escape(s.endpoint)}">
       </label>
       <div class="segments" role="group" aria-label="配对方式">
         <button type="button" data-action="by-key" id="by-key" aria-pressed="${!login}">设备密钥</button>
@@ -135,7 +136,8 @@ function deskImage(mosaic = false) {
 }
 
 export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot) {
-  const unavailable = state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
+  const unavailable = state.storageBlocked ? '设置读取受阻，排除名单暂时只读。'
+    : state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
     : state.lockedCredential ? '请先处理受锁凭据。' : '请先暂停分享，再调整排除名单。';
   const status = active(state.stage) ? '分享任务照常继续，试算不改变授权。' : '本版本当前未分享，试算不会开启分享。';
   return `<p class="lead"><strong>${status}</strong><br>只用合成画面试算，示例不会上传。</p>

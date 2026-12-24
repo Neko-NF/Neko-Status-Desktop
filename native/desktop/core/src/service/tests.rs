@@ -2,7 +2,7 @@
 //! TCP listener, no production route, platform capture or opening a desktop.
 use super::*;
 use serde_json::json;
-use std::{path::Path, sync::OnceLock};
+use std::{fs, path::Path, sync::OnceLock};
 use tempfile::tempdir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -568,6 +568,7 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
             prior_features: vec![],
             locked: false,
             warning: false,
+            storage_blocked: false,
         },
     );
     let (_, state) = watch::channel(Arc::new(local.state));
@@ -638,6 +639,158 @@ async fn a_full_queue_cannot_preserve_a_draft_across_a_system_interrupt() {
         assert_eq!(timeout(BUDGET, rx.recv()).await.unwrap(), Some(()));
         service.close(None);
     }
+}
+
+#[tokio::test]
+async fn unreadable_startup_never_sends_credentials_until_a_fresh_session() {
+    let _guard = HOST.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for (name, bytes) in [
+        ("profile.v1.json", None),
+        ("profile.v1.json", Some(vec![0xff, 0xfe, 0])),
+        ("profile.v1.json", Some(vec![b'x'; 128 * 1024 + 1])),
+        (
+            "profile.v1.json.bak",
+            Some(br#"{"version":2,"extra":"unreadable-fixture"}"#.to_vec()),
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(name);
+        if let Some(data) = &bytes {
+            fs::write(&file, data).unwrap();
+        } else {
+            fs::create_dir(&file).unwrap();
+        }
+        let owner = service(dir.path(), |_| {});
+        let c = &owner.client;
+        let before = c.latest();
+        assert!(before.storage_warning && before.storage_blocked && !before.locked_credential);
+        assert_eq!(before.endpoint, DEFAULT_ENDPOINT);
+        for method in [Method::Login, Method::Key] {
+            for remember in [false, true] {
+                let context = c.latest().context;
+                let command = Command::Pair(PairCommand {
+                    context,
+                    method,
+                    remember,
+                    user: if method == Method::Login {
+                        "test-user".into()
+                    } else {
+                        String::new()
+                    },
+                    secret: Zeroizing::new("synthetic-secret".into()),
+                    endpoint: format!("http://{}", listener.local_addr().unwrap()),
+                });
+                let reply = tokio::select! {
+                    reply = refused(c, command, Issue::Storage) => reply,
+                    _ = listener.accept() => panic!("unexpected pairing connection"),
+                };
+                assert_eq!(reply.state.context, context + 1);
+                assert!(
+                    reply.state.storage_blocked && !reply.state.connecting && !reply.state.paired
+                );
+                assert_eq!(reply.state.endpoint, before.endpoint);
+                let wire = serde_json::to_string(&reply).unwrap();
+                for text in [
+                    "unreadable-fixture",
+                    "synthetic-secret",
+                    "test-user",
+                    "127.0.0.1",
+                ] {
+                    assert!(!wire.contains(text));
+                }
+                refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+            }
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        if let Some(data) = bytes {
+            assert_eq!(fs::read(&file).unwrap(), data);
+        } else {
+            assert_eq!(fs::read_dir(&file).unwrap().count(), 0);
+        }
+        fs::rename(&file, dir.path().join("preserved")).unwrap();
+        refused(c, pair(c, &listener), Issue::Storage).await;
+        owner.close(None);
+        silent(&listener).await;
+        let fresh = service(dir.path(), |_| {});
+        assert!(!fresh.client.latest().storage_blocked);
+        assert_eq!(
+            accepted(&fresh.client, &listener).await.state.stage,
+            Stage::Ready
+        );
+        fresh.close(None);
+    }
+}
+
+#[tokio::test]
+async fn check_both_copies_before_verifying_and_accepting_without_latching_temporary_failures() {
+    let _guard = HOST.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for name in ["profile.v1.json", "profile.v1.json.bak"] {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(name);
+        let owner = service(dir.path(), |_| {});
+        let c = &owner.client;
+        fs::create_dir(&file).unwrap();
+        let first = refused(c, pair(c, &listener), Issue::Storage).await;
+        assert!(first.state.storage_warning && !first.state.storage_blocked);
+        silent(&listener).await;
+        fs::remove_dir(&file).unwrap();
+        let context = verified(c, &listener).await;
+        fs::create_dir(&file).unwrap();
+        let late = refused(c, Command::AcceptPair { context }, Issue::Storage).await;
+        assert!(!late.state.storage_blocked && !late.state.connecting && !late.state.paired);
+        fs::remove_dir(&file).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let retry = accepted(c, &listener).await.state;
+        assert!(retry.paired && !retry.storage_blocked && !retry.storage_warning);
+        owner.close(None);
+    }
+}
+
+#[tokio::test]
+async fn readable_recovery_allows_pairing_but_incomplete_migration_denies_start() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("profile.v1.json");
+    let store = crate::store::Store::new(dir.path().to_owned(), vec![]);
+    let profile = crate::store::Profile {
+        excluded: vec!["Private.exe".to_owned()],
+        ..Default::default()
+    };
+    store.write(&profile).unwrap();
+    store.write(&profile).unwrap();
+    fs::write(&file, "{").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let owner = service(dir.path(), |_| {});
+    let c = &owner.client;
+    assert!(c.latest().storage_warning && !c.latest().storage_blocked);
+    let paired = accepted(c, &listener).await.state;
+    assert!(paired.paired && !paired.storage_warning);
+    assert_eq!(paired.scope.excluded, profile.excluded);
+
+    let saved = dir.path().join("preserved");
+    let original = fs::read(&file).unwrap();
+    fs::rename(&file, &saved).unwrap();
+    fs::create_dir(&file).unwrap();
+    let migration = refused(c, Command::Migrate { apply: false }, Issue::Storage).await;
+    assert!(migration.state.storage_blocked && migration.state.storage_warning);
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&saved, &file).unwrap();
+    let blocked = refused(c, start(c), Issue::Storage).await;
+    assert_eq!(blocked.state.stage, Stage::Ready);
+    let forgotten = refused(
+        c,
+        Command::Forget {
+            context: blocked.state.context,
+        },
+        Issue::Storage,
+    )
+    .await;
+    assert!(!forgotten.state.paired && forgotten.state.storage_blocked);
+    owner.close(None);
+    silent(&listener).await;
+    assert_eq!(fs::read(file).unwrap(), original);
 }
 
 #[tokio::test]

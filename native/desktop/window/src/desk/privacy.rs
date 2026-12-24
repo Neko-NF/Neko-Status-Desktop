@@ -56,6 +56,7 @@ impl Desk {
             || self.busy
             || state.connecting
             || state.session_monitor_unavailable
+            || state.storage_blocked
         {
             return None;
         }
@@ -181,6 +182,15 @@ impl View<'_> {
             regular(14.),
             p.ink,
         ) + 16.;
+        if self.s.storage_warning {
+            y += paragraph(
+                ui,
+                lane(area, y, 72.),
+                "设置有异常，请重新填写信任的服务地址，分享前核对排除名单。",
+                regular(14.),
+                p.alert,
+            ) + 12.;
+        }
         if self.input(ui, lane(area, y, 65.), Field::Origin, enabled) {
             let next = if self.d.pairing.login {
                 Field::User
@@ -790,7 +800,9 @@ impl View<'_> {
             y += paragraph(
                 ui,
                 lane(area, y, 40.),
-                if self.s.session_monitor_unavailable {
+                if self.s.storage_blocked {
+                    "设置读取受阻，排除名单暂时只读。"
+                } else if self.s.session_monitor_unavailable {
                     "锁屏检测不可用，排除名单暂时只读。"
                 } else if self.s.locked_credential {
                     "请先处理受锁凭据。"

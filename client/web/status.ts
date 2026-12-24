@@ -94,6 +94,10 @@ export function heading(s: Snapshot, now: number) {
     line = s.previous === 'running' ? '旧版或活动代理仍在运行'
       : s.previous === 'configured' ? '旧版自启仍然开启' : '无法确定旧版运行状态';
   }
+  if (s.storageBlocked && !live) {
+    title = '设置读取受阻';
+    line = s.previous !== 'clear' ? '本版本未分享，请检查旧版' : '本版本已停用配对与分享';
+  }
   if (s.sessionMonitorUnavailable && !live) {
     title = '无法检测锁屏';
     line = '已阻止分享，请退出后重开 Neko';
@@ -104,7 +108,7 @@ export function heading(s: Snapshot, now: number) {
     sent?.outcome === 'rejected' ? '本次被拒绝' :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
     sent && sent.screen !== 'off' ? imageResult(sent) : '';
-  return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: !!s.sessionMonitorUnavailable || overdue || offline || expiredAck || s.stage === 'denied',
+  return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: !!s.storageBlocked || !!s.sessionMonitorUnavailable || overdue || offline || expiredAck || s.stage === 'denied',
     uncertain: !!sent && (sent.outcome === 'unknown' || sent.outcome === 'rejected' || sent.imageResult === 'failed' ||
       (sent.imageResult === 'unknown' && sent.outcome !== 'pending')) };
 }

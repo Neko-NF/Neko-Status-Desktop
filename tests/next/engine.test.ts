@@ -1,15 +1,18 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setImmediate as idle } from 'node:timers/promises';
 import { Engine, trayLine, type Environment } from '../../client/host/engine';
 import { DEFAULTS, emptyScope, type ImageResult, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
 import { ReportTakeover } from '../../client/host/protocol';
-import type { Profile } from '../../client/host/store';
+import { Store, type Profile, type Vault } from '../../client/host/store';
 
 const seconds = 1000;
 const grant = { title: true, screen: true, excluded: ['PRIVATE.exe'] };
-function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean } = {}) {
+function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean; store?: Store } = {}) {
   const logs: string[] = [], shots: Snapshot[] = [];
   const clock = { wall: 1000 * 1000, mono: 2000, previous: 'clear' as Snapshot['previous'], open: true };
   const profile: Profile = { endpoint: 'https://demo.example', key: o.saved ? 'private-key' : null,
@@ -27,8 +30,10 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean } = {
       foreground: () => { logs.push('foreground'); return { title: 'A hidden caption', name: 'secret-editor.exe', id: 'win-1' }; },
       thumbnail: async () => { logs.push('thumbnail'); return { width: 64, height: 40, pixels: Buffer.alloc(64 * 40 * 4, 166) }; },
     },
-    store: {
-      read: () => ({ profile: structuredClone(profile), legacy: 'none', priorFeatures: [], warning: false, locked: !!o.locked }),
+    store: o.store ?? {
+      storageBlocked: false, checkPairing: () => {},
+      read: () => ({ profile: structuredClone(profile), legacy: 'none', priorFeatures: [], warning: false,
+        storageBlocked: false, locked: !!o.locked }),
       write: data => { logs.push('write'); Object.assign(profile, structuredClone(data)); },
       migration: () => { throw new Fault('legacy'); },
     },
@@ -133,6 +138,142 @@ test('cancelled pair or failed persistence never grants authority', async () => 
   assert.equal((await g.pair(true)).issue, 'secret');
   assert.deepEqual(g.logs, []);
   assert.equal((await g.edit('forget')).state.lockedCredential, false);
+});
+
+function localProfile(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), 'neko-pairing-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const primary = join(folder, 'profile.v1.json');
+  const backup = primary + '.bak';
+  const keys = new Map<string, string>();
+  const vault: Vault = {
+    encrypt: value => { const id = 'handle-' + keys.size; keys.set(id, value); return Buffer.from(id); },
+    decrypt: value => keys.get(value.toString()) ?? '',
+  };
+  const open = () => new Store(folder, [], vault);
+  const launch = () => fixture({ store: open() });
+  const profile: Profile = { prefs: { ...DEFAULTS }, migration: null, excluded: ['Private.exe'],
+    endpoint: 'https://initial.example', key: null };
+  return { folder, primary, backup, profile, open, launch };
+}
+
+test('incomplete startup never sends a password or key, even after the original file becomes readable', async t => {
+  for (const kind of ['directory', 'oversized', 'encoding', 'future', 'backup']) {
+    const { folder, primary, backup, profile, open, launch } = localProfile(t);
+    const target = kind === 'backup' ? backup : primary;
+    const original = kind === 'directory' ? null
+      : kind === 'oversized' ? Buffer.alloc(128 * 1024 + 1, 65)
+      : kind === 'encoding' ? Buffer.from([0xff, 0xfe, 0])
+      : Buffer.from('{"version":2,"extra":"unreadable-fixture"}');
+    if (original) writeFileSync(target, original);
+    else mkdirSync(target);
+    const f = launch();
+    const before = f.state();
+    assert.ok(before.storageWarning && before.storageBlocked && !before.lockedCredential && !before.paired);
+    for (const remember of [false, true]) {
+      for (const method of ['key', 'login']) {
+        const context = f.state().context;
+        const result = await f.send('pair', { method, context, remember, user: method === 'login' ? 'test-user' : '',
+          endpoint: remember ? 'https://other.example' : before.endpoint, secret: 'synthetic-secret' });
+        assert.equal(result.issue, 'storage');
+        assert.equal(result.state.context, context + 1);
+        assert.equal(result.state.endpoint, before.endpoint);
+        assert.equal((await f.send('acceptPair', { context })).issue, 'stale');
+      }
+    }
+    assert.deepEqual(f.logs, []);
+    assert.ok(f.shots.every(s => !s.connecting && !s.paired && s.storageBlocked && s.stage === 'local'));
+    assert.doesNotMatch(JSON.stringify(f.shots), /unreadable-fixture|synthetic-secret|test-user|other\.example/);
+    assert.deepEqual(readdirSync(folder), [kind === 'backup' ? 'profile.v1.json.bak' : 'profile.v1.json']);
+    if (original) assert.deepEqual(readFileSync(target), original);
+    else assert.deepEqual(readdirSync(target), []);
+
+    renameSync(target, join(folder, 'preserved'));
+    open().write(profile);
+    const repaired = readFileSync(primary);
+    assert.equal((await f.verify()).issue, 'storage');
+    assert.deepEqual(f.logs, []);
+    assert.deepEqual(readFileSync(primary), repaired);
+    const fresh = launch();
+    assert.equal(fresh.state().storageBlocked, false);
+    assert.equal(fresh.state().endpoint, profile.endpoint);
+    const result = await fresh.pair();
+    assert.equal(result.issue, undefined);
+    assert.equal(result.state.stage, 'ready');
+    assert.deepEqual(fresh.logs, ['pair']);
+    assert.deepEqual(open().read().profile.excluded, profile.excluded);
+  }
+});
+
+test('preflight checks both targets on every attempt without turning a temporary lock into a permanent block', async t => {
+  for (const file of ['primary', 'backup'] as const) {
+    const home = localProfile(t);
+    const { primary, profile, open, launch, folder } = home;
+    open().write(profile);
+    const original = readFileSync(primary);
+    const f = launch();
+    const block = () => {
+      if (file === 'primary') renameSync(primary, join(folder, 'preserved'));
+      mkdirSync(home[file]);
+    };
+    const unblock = () => {
+      rmdirSync(home[file]);
+      if (file === 'primary') renameSync(join(folder, 'preserved'), primary);
+    };
+    block();
+    const first = await f.verify();
+    assert.equal(first.issue, 'storage');
+    assert.ok(first.state.storageWarning && !first.state.storageBlocked);
+    assert.deepEqual(f.logs, []);
+    unblock();
+    assert.equal((await f.verify()).issue, undefined);
+    block();
+    const late = await f.edit('acceptPair');
+    assert.equal(late.issue, 'storage');
+    assert.ok(!late.state.paired && !late.state.connecting && !late.state.storageBlocked);
+    unblock();
+    assert.deepEqual(readFileSync(primary), original);
+    const retry = await f.pair();
+    assert.equal(retry.issue, undefined);
+    assert.ok(retry.state.paired && !retry.state.storageWarning && !retry.state.storageBlocked);
+    assert.deepEqual(f.logs, ['pair', 'pair']);
+  }
+});
+
+test('readable backup recovery allows pairing and preserves all exclusions', async t => {
+  const { primary, profile, open, launch } = localProfile(t);
+  open().write(profile);
+  open().write(profile);
+  writeFileSync(primary, '{');
+  const f = launch();
+  assert.ok(f.state().storageWarning && !f.state().storageBlocked);
+  const result = await f.pair();
+  assert.equal(result.issue, undefined);
+  assert.ok(result.state.paired && !result.state.storageWarning);
+  assert.deepEqual(open().read().profile.excluded, profile.excluded);
+});
+
+test('a newly incomplete migration blocks start with a saved key without interfering with revocation', async t => {
+  const { primary, profile, open, launch, folder } = localProfile(t);
+  open().write({ ...profile, key: 'synthetic-saved' });
+  const f = launch();
+  assert.ok(f.state().paired && f.state().saved && !f.state().storageBlocked);
+  const preserved = join(folder, 'preserved');
+  renameSync(primary, preserved);
+  mkdirSync(primary);
+  const failed = await f.send('migrate', { apply: false });
+  assert.equal(failed.issue, 'storage');
+  assert.ok(failed.state.storageBlocked && failed.state.storageWarning);
+  rmdirSync(primary);
+  renameSync(preserved, primary);
+  const original = readFileSync(primary);
+  assert.equal((await f.start(0, f.state().scope)).issue, 'storage');
+  assert.equal((await f.step(30_000)).stage, 'ready');
+  assert.deepEqual(f.logs, ['sample']);
+  const forget = await f.edit('forget');
+  assert.equal(forget.issue, 'storage');
+  assert.ok(!forget.state.paired && forget.state.lockedCredential && forget.state.storageBlocked);
+  assert.deepEqual(readFileSync(primary), original);
 });
 
 test('one sender. Late server success after pause is explicitly unknown, withdrawal stays paused', async () => {

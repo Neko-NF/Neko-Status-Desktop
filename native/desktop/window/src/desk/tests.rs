@@ -297,6 +297,14 @@ fn visual_states_use_the_real_rasterizer() {
     v.desk.reset();
     v.state.session_monitor_unavailable = false;
     v.state.samples = point_history;
+    v.state.storage_blocked = true;
+    v.state.storage_warning = true;
+    v.capture("settings-unreadable");
+    v.desk.enter(Preferences, &v.state);
+    v.capture("settings-recovery");
+    v.desk.reset();
+    v.state.storage_blocked = false;
+    v.state.storage_warning = false;
     v.size = [520, 716];
     v.desk.enter(Pair, &v.state);
     v.capture("pair");
@@ -797,6 +805,57 @@ fn failed_removal_preserves_disk_warning_and_a_safe_retry_path() {
     v.idle();
     assert_eq!(v.desk.place.page, Forget);
     assert!(v.at("移除本机配对").1);
+}
+
+#[test]
+fn recoverable_warning_never_prefills_a_fallback_destination() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.storage_warning = true;
+    assert!(!v.state.endpoint.is_empty());
+    v.desk.begin(&v.state);
+    v.idle();
+    assert_eq!(v.desk.place.page, Pair);
+    assert!(v.desk.pairing.address.is_empty());
+    v.desk.pairing.secret = Zeroizing::new("synthetic".into());
+    assert!(v.click("验证并配对").is_none());
+    v.desk.reset();
+    v.state.storage_warning = false;
+    v.desk.begin(&v.state);
+    assert_eq!(v.desk.pairing.address, v.state.endpoint);
+}
+
+#[test]
+fn unreadable_profile_dismisses_secrets_and_only_opens_read_only_recovery() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.scope = Scope::default();
+    v.desk.enter(Pair, &v.state);
+    v.desk.pairing.secret = Zeroizing::new("fixture".into());
+    v.state.storage_warning = true;
+    v.state.storage_blocked = true;
+    v.idle();
+    assert!(v.desk.pairing.secret.is_empty());
+    assert_eq!(v.desk.place.page, Home);
+    assert!(v.at("查看原因").1);
+    v.click("隐私试算");
+    v.idle();
+    assert_eq!(v.desk.place.page, Trial);
+    assert!(!v.desk.trial.can_edit);
+    v.click("完成");
+    v.idle();
+    v.key(Key::Enter, Modifiers::CTRL);
+    v.idle();
+    assert_eq!(v.desk.place.page, Preferences);
+    assert!(
+        !v.desk
+            .hits
+            .iter()
+            .any(|(name, _, _)| name == "连接服务" || name == "深色")
+    );
+    assert!(matches!(v.click("退出 Neko"), Some(Effect::Exit)));
 }
 
 #[test]

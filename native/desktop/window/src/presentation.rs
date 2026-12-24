@@ -180,6 +180,15 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         }
         line = legacy(s.previous).into();
     }
+    if s.storage_blocked && !live {
+        headline = "设置读取受阻";
+        line = if s.previous == Previous::Clear {
+            "本版本已停用配对与分享"
+        } else {
+            "本版本未分享，请检查旧版"
+        }
+        .into();
+    }
     if s.session_monitor_unavailable && !live {
         headline = "无法检测锁屏";
         line = "已阻止分享，请退出后重开 Neko".into();
@@ -209,7 +218,7 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
         line,
         ack,
         note,
-        warning: s.session_monitor_unavailable || overdue || lost || late,
+        warning: s.storage_blocked || s.session_monitor_unavailable || overdue || lost || late,
         attention: overdue || late || last.is_some_and(uncertain),
     }
 }

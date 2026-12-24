@@ -1,5 +1,7 @@
 [
   ["local-only","first","home","只在本机","连接服务"],
+  ["settings-unreadable","storage-blocked","home","设置读取受阻","本版本已停用配对与分享","查看原因"],
+  ["settings-recovery","storage-blocked","primary-action","原设置未完整读取","检查配置目录","退出 Neko"],
   ["paired-stopped","ready","home","等你选择分享内容","核对分享范围"],
   ["read-current","daily","home","正在分享","截图","上次确认 14:35:12"],
   ["image-allowed","protected","home","仅保护图","保护图已保存"],

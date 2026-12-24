@@ -99,7 +99,7 @@ impl View<'_> {
         }
         let next = if live {
             Target::new("暂停分享", "pause", Main)
-        } else if s.session_monitor_unavailable {
+        } else if s.session_monitor_unavailable || s.storage_blocked {
             Target::new("查看原因", "shield", Main)
         } else if s.locked_credential || s.stage == Stage::Denied {
             Target::new("处理配对", "link", Main)
@@ -186,7 +186,9 @@ impl View<'_> {
         let p = self.p;
         let h = area.height();
         let narrow = area.width() < 470.;
-        let warn = if s.locked_credential {
+        let warn = if s.storage_blocked {
+            Some(("查看本机设置的恢复步骤", Preferences))
+        } else if s.locked_credential {
             Some(("已保存的凭据被锁定", Forget))
         } else if s.previous != Previous::Clear {
             Some(("需先检查旧版和活动代理", Handoff))

@@ -60,6 +60,8 @@ export interface Snapshot {
   previous: 'clear' | 'running' | 'configured' | 'unknown';
   priorFeatures: ('activity' | 'screen' | 'stream' | 'diagnostics' | 'lab' | 'automatic')[];
   storageWarning: boolean;
+  /** Profile unreadable at startup. Retry only in a new process after repair. */
+  storageBlocked?: boolean;
   lockedCredential: boolean;
   paired: boolean;
   saved: boolean;

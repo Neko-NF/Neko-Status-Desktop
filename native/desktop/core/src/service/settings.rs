@@ -26,7 +26,11 @@ impl Actor<'_> {
 
     fn pair(&mut self, mut c: PairCommand, answer: &mut Option<Answer>) -> Result<(), Issue> {
         ready(self.session.auth.is_none() && !self.session.state.connecting)?;
-        if self.session.state.locked_credential || (c.remember && !self.session.state.can_save) {
+        if self.session.state.locked_credential {
+            return Err(Issue::Secret);
+        }
+        self.store.check_pairing(&self.session.profile)?;
+        if c.remember && !self.session.state.can_save {
             return Err(Issue::Secret);
         }
         c.endpoint = validate::endpoint(&c.endpoint)?;
@@ -103,7 +107,11 @@ impl Actor<'_> {
             key: link.remember.then(|| link.key.clone()),
             ..self.session.profile.clone()
         };
-        if let Err(issue) = self.save(profile, false) {
+        if let Err(issue) = self
+            .store
+            .check_pairing(&self.session.profile)
+            .and_then(|()| self.save(profile, false))
+        {
             self.session.state.context += 1;
             return Err(issue);
         }
@@ -128,6 +136,9 @@ impl Actor<'_> {
 
     fn start(&mut self, scope: Scope, minutes: u16) -> Result<(), Issue> {
         let state = &self.session.state;
+        if self.store.storage_blocked() {
+            return Err(Issue::Storage);
+        }
         if self.session.auth.is_none() || state.stage == Stage::Denied {
             return Err(Issue::Denied);
         }
@@ -406,6 +417,7 @@ impl Actor<'_> {
         let result = self.apply(command, &mut answer, interrupted);
         if matches!(result, Err(Issue::Storage | Issue::Secret)) {
             self.session.state.storage_warning = true;
+            self.session.state.storage_blocked = self.store.storage_blocked();
         }
         if !reading && !exit {
             self.publish();

@@ -74,7 +74,8 @@ impl View<'_> {
     fn footer(&mut self, ui: &mut Ui, row: Rect, page: Route) {
         let s = self.s;
         let active = s.stage.active();
-        let idle = !active && !s.locked_credential && !s.session_monitor_unavailable;
+        let idle =
+            !active && !s.locked_credential && !s.session_monitor_unavailable && !s.storage_blocked;
         let migrating = idle && matches!(s.legacy, Legacy::Available | Legacy::Damaged);
         let pair_busy = s.connecting || self.d.busy;
         let link = self.d.stack.last().is_some_and(|v| v.page == Consent);
@@ -277,6 +278,51 @@ impl View<'_> {
             );
             y + 27.
         };
+        if s.storage_blocked {
+            y = heading(ui, y, "原设置未完整读取");
+            y += paragraph(
+                ui,
+                lane(area, y, 100.),
+                "为避免连错服务或覆盖原设置，已停用配对与分享。仍可查看本机读数和试算示例。",
+                regular(14.),
+                p.ink,
+            ) + 12.;
+            y += paragraph(
+                ui,
+                lane(area, y, 120.),
+                "请保留原文件，检查配置目录的读写权限。若曾用较新版打开，改用原来的版本。修复后退出并重新打开 Neko。",
+                regular(14.),
+                p.soft,
+            ) + 16.;
+            if s.session_monitor_unavailable {
+                y += paragraph(
+                    ui,
+                    lane(area, y, 60.),
+                    "还需要恢复 Windows 锁屏检测。",
+                    regular(14.),
+                    p.alert,
+                ) + 12.;
+            }
+            if s.paired || s.locked_credential {
+                self.link(
+                    ui,
+                    lane(area, y, 64.),
+                    "管理配对",
+                    "若无法写入磁盘，移除只在本次运行生效",
+                    "link",
+                    Forget,
+                );
+                y += 68.;
+            }
+            if self.button(
+                ui,
+                lane(area, y, 42.),
+                Target::new("退出 Neko", "exit", Main),
+            ) {
+                self.d.action = Some(Effect::Exit);
+            }
+            return y + 55.;
+        }
         if s.session_monitor_unavailable {
             y = heading(ui, y, "无法检测锁屏");
             y += paragraph(

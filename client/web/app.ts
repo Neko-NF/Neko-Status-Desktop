@@ -35,7 +35,7 @@ const sheet = el('surface');
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const rail = matchMedia('(min-width: 860px)');
 const linkedTrial = () => stack.at(-1)?.page === 'scope';
-const editing = () => !active(s.stage) && !s.lockedCredential && !s.sessionMonitorUnavailable;
+const editing = () => !active(s.stage) && !s.lockedCredential && !s.sessionMonitorUnavailable && !s.storageBlocked;
 const now = () => s.now + Math.max(0, Date.now() - lastRead);
 
 function message(detail = '', temporary = false) {
@@ -123,7 +123,7 @@ function pause() {
 
 function begin() {
   if (active(s.stage)) return;
-  if (s.sessionMonitorUnavailable) move('preferences');
+  if (s.sessionMonitorUnavailable || s.storageBlocked) move('preferences');
   else if (s.lockedCredential || s.stage === 'denied') move('forget');
   else if (s.previous !== 'clear') move('import');
   else move(s.paired ? 'scope' : 'pair');
@@ -270,6 +270,11 @@ function receive(state: Snapshot) {
   if (s.sessionMonitorUnavailable && !before?.sessionMonitorUnavailable && page !== 'home') {
     move('home',false);
     message(issueText.sessionMonitor);
+    return;
+  }
+  if (s.storageBlocked && !before?.storageBlocked && page !== 'home') {
+    move('home',false);
+    message('原设置未完整读取，请先检查文件。');
     return;
   }
   if (page === 'forget' && s.paired && screenContext !== s.context) {
@@ -438,7 +443,8 @@ async function choose(action: string, sender: HTMLButtonElement) {
       break;
     }
     case 'quick-pause': case 'pause-now': pause(); break;
-    case 'resolve': move(s.lockedCredential ? 'forget' : s.previous !== 'clear' || s.legacy === 'available' || s.legacy === 'damaged' ? 'import' : 'preferences'); break;
+    case 'resolve': move(s.storageBlocked ? 'preferences' : s.lockedCredential ? 'forget' :
+      s.previous !== 'clear' || s.legacy === 'available' || s.legacy === 'damaged' ? 'import' : 'preferences'); break;
     case 'exit': case 'hide': case 'retry': case 'download': await dispatch({kind:action}); break;
     case 'check': await dispatch({kind:'checkUpdate'}); break;
     case 'cancel-update': await dispatch({kind:'cancel'}); break;

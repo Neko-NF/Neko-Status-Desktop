@@ -161,6 +161,10 @@ pub struct Snapshot {
     pub previous: Previous,
     pub prior_features: Vec<PriorFeature>,
     pub storage_warning: bool,
+    // The profile could not be read at startup. This is distinct from a
+    // recoverable save error or a key unavailable under another account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub storage_blocked: bool,
     pub locked_credential: bool,
     pub paired: bool,
     pub saved: bool,

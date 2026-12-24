@@ -176,7 +176,8 @@ export function paintHome(s: Snapshot, now: number) {
   show('retry', s.stage === 'waiting' && !h.overdue);
   metrics(s,now);
   const prior = s.previous !== 'clear';
-  const notice = s.lockedCredential ? '已保存的凭据被锁定'
+  const notice = s.storageBlocked ? '查看本机设置的恢复步骤'
+    : s.lockedCredential ? '已保存的凭据被锁定'
     : prior ? '需先检查旧版和活动代理'
     : s.storageWarning ? '本机设置未能正常读取或保存'
     : s.legacy === 'available' ? '检测到旧版偏好，可选择导入'
@@ -217,7 +218,7 @@ export function paintHome(s: Snapshot, now: number) {
   if (h.live) {
     setButton('secondary','查看与撤回','shield');
     setButton('primary-action','暂停分享','pause');
-  } else if (s.sessionMonitorUnavailable) {
+  } else if (s.sessionMonitorUnavailable || s.storageBlocked) {
     setButton('secondary',control ? '查看与撤回' : '隐私试算',control ? 'shield' : 'privacy');
     setButton('primary-action','查看原因','shield');
   } else if (s.lockedCredential || s.stage === 'denied') {

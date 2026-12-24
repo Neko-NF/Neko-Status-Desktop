@@ -1,8 +1,10 @@
 import {
-  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync,
+  accessSync, closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync,
+  statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_ENDPOINT, DEFAULTS, INTERVALS, type Legacy, type Preferences, type Snapshot } from '../shared/model';
 import { endpoint, Fault, record, validRule, validatePreferences, validateScope } from '../shared/validate';
 
@@ -18,6 +20,7 @@ export interface Readout {
   legacy: Legacy;
   priorFeatures: Snapshot['priorFeatures'];
   warning: boolean;
+  storageBlocked: boolean;
   locked: boolean;
 }
 export interface Vault {
@@ -43,7 +46,7 @@ const MAX_LEGACY = 4 * 1024 * 1024;
 const DEFAULT_PROFILE = (): Profile => ({
   prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, excluded: [], migration: null, key: null,
 });
-const fields = ['prefs', 'endpoint', 'excluded', 'migration'];
+const fields: (keyof Settings)[] = ['prefs', 'endpoint', 'excluded', 'migration'];
 const oldFields = [
   'themeMode', 'reportInterval', 'privacyRules', 'serverMode', 'serverUrlLocal', 'serverUrlProd',
   'enableActivityFeature', 'enableActivityPublishing', 'enableActivitySnapshots', 'enableActivityBackground',
@@ -300,9 +303,59 @@ export class Store {
 
   read(): Readout {
     const { profile, warning, locked } = this.current();
-    if (profile.migration) return { profile, warning, locked, legacy: profile.migration, priorFeatures: [] };
+    const storageBlocked = this.storageBlocked;
+    if (profile.migration) return { profile, warning, storageBlocked, locked, legacy: profile.migration, priorFeatures: [] };
     const old = legacySource(this.legacyFiles);
-    return { profile, locked, warning: warning || old.warning, legacy: old.legacy, priorFeatures: old.priorFeatures };
+    return { profile, locked, storageBlocked, warning: warning || old.warning, legacy: old.legacy, priorFeatures: old.priorFeatures };
+  }
+
+  get storageBlocked() { return this.incomplete; }
+
+  private checkTargets() {
+    const files = [this.file, this.file + '.bak'].map(file => resolve(file).toLowerCase());
+    if (this.legacyFiles.some(file => [file, file + '.bak'].some(f => files.includes(resolve(f).toLowerCase())))) {
+      throw new Fault('storage');
+    }
+  }
+
+  private writeSources() {
+    const primary = readFile(this.file, MAX_PROFILE);
+    const backup = readFile(this.file + '.bak', MAX_PROFILE);
+    if (blocked(primary) || blocked(backup)) throw new Fault('storage');
+    return { primary, backup };
+  }
+
+  // Even a session-only key needs a writable destination. A preflight
+  // cannot reserve a future rename. Repeat it at confirmation, without
+  // creating files, reading the vault or latching a temporary failure.
+  checkPairing(expected: Profile): void {
+    if (this.incomplete) throw new Fault('storage');
+    this.checkTargets();
+    const { primary, backup } = this.writeSources();
+    if (primary.state === 'ok' && record(primary.value) && primary.value.protectedKey != null) {
+      throw new Fault('storage');
+    }
+    const current = stored(primary) ?? stored(backup) ?? DEFAULT_PROFILE();
+    if (fields.some(k => !isDeepStrictEqual(current[k], expected[k]))) {
+      throw new Fault('storage');
+    }
+    try {
+      let path = dirname(resolve(this.file));
+      let entry = statSync(path, { throwIfNoEntry: false });
+      while (!entry) {
+        if (dirname(path) === path) throw new Fault('storage');
+        path = dirname(path);
+        entry = statSync(path, { throwIfNoEntry: false });
+      }
+      if (!entry.isDirectory()) throw new Fault('storage');
+      accessSync(path, constants.W_OK | constants.X_OK);
+      // On Unix replacement requires write access to the directory.
+      // Windows additionally rejects a read-only destination.
+      if (process.platform === 'win32') {
+        if (primary.state !== 'missing') accessSync(this.file, constants.W_OK);
+        if (backup.state !== 'missing') accessSync(this.file + '.bak', constants.W_OK);
+      }
+    } catch { throw new Fault('storage'); }
   }
 
   write(profile: Profile): void {
@@ -312,17 +365,9 @@ export class Store {
       const clean = settings(profile);
       const protectedKey = protect(this.vault, clean.endpoint, profile.key);
       const next: Stored = { version: 1, ...clean, protectedKey };
-      const backup = this.file + '.bak';
-      const files = [this.file, backup].map(file => resolve(file).toLowerCase());
-      if (this.legacyFiles.some(file => [file, file + '.bak'].some(f => files.includes(resolve(f).toLowerCase())))) {
-        throw new Fault('storage');
-      }
+      this.checkTargets();
       mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-      const primary = readFile(this.file, MAX_PROFILE);
-      const savedBackup = readFile(backup, MAX_PROFILE);
-      for (const source of [primary, savedBackup]) {
-        if (blocked(source)) throw new Fault('storage');
-      }
+      const { primary, backup: savedBackup } = this.writeSources();
       const previous = stored(primary) ?? stored(savedBackup) ?? (savedBackup.state === 'missing' ? undefined : {
         version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
       });

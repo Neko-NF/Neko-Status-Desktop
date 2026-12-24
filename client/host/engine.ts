@@ -25,7 +25,7 @@ export interface Environment {
   notify(state: Snapshot): void;
   hide(): void;
   quit(): void;
-  store: Pick<Store, 'read' | 'write' | 'migration'>;
+  store: Pick<Store, 'read' | 'write' | 'migration' | 'storageBlocked' | 'checkPairing'>;
   api: Pick<Protocol, 'pair' | 'authorize' | 'send' | 'exit'>;
   updater: Pick<Updater, 'run' | 'clear' | 'stop'>;
 }
@@ -96,13 +96,13 @@ export class Engine {
   private handedOff = false;
 
   constructor(private readonly host: Environment) {
-    const { profile, legacy, priorFeatures, warning, locked } = host.store.read();
+    const { profile, legacy, priorFeatures, warning, storageBlocked, locked } = host.store.read();
     this.profile = profile;
     this.auth = profile.key ? { key: profile.key, endpoint: profile.endpoint } : null;
     this.s = {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
       windows: host.windows, device: host.device, previous: this.previous(),
-      prefs: profile.prefs, startup: host.getStartup(), legacy, priorFeatures, storageWarning: warning,
+      prefs: profile.prefs, startup: host.getStartup(), legacy, priorFeatures, storageWarning: warning, storageBlocked,
       paired: !!this.auth, saved: !!this.auth || locked, canSave: host.canSave, connecting: false,
       lockedCredential: locked, endpoint: profile.endpoint, stage: this.auth ? 'ready' : 'local',
       scope: { screen: false, title: false, excluded: profile.excluded },
@@ -299,7 +299,9 @@ export class Engine {
     this.s.connecting = true;
     try {
       if (!this.canPair()) throw new Fault('cancelled');
-      if (this.s.lockedCredential || (remember && !this.s.canSave)) throw new Fault('secret');
+      if (this.s.lockedCredential) throw new Fault('secret');
+      this.host.store.checkPairing(this.profile);
+      if (remember && !this.s.canSave) throw new Fault('secret');
       this.notify();
       const origin = endpoint(cmd.endpoint);
       const key = await this.host.api.pair({ ...cmd, endpoint: origin }, op.controller.signal);
@@ -339,6 +341,7 @@ export class Engine {
       if (!this.canPair()) throw new Fault('cancelled');
       if (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until) throw new Fault('stale');
       const { auth, remember } = pending;
+      this.host.store.checkPairing(this.profile);
       this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null });
       this.grantedAt = undefined;
       this.auth = auth;
@@ -385,6 +388,7 @@ export class Engine {
   }
 
   private start(cmd: Extract<Command, { kind: 'start' }>) {
+    if (this.host.store.storageBlocked) throw new Fault('storage');
     if (!this.auth || this.s.stage === 'denied') throw new Fault('denied');
     requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
     this.s.previous = this.previous();
@@ -533,6 +537,7 @@ export class Engine {
       const issue = issueOf(error);
       if (issue === 'storage' || issue === 'secret') {
         this.s.storageWarning = true;
+        this.s.storageBlocked = this.host.store.storageBlocked;
         this.notify();
       }
       return { state: this.snapshot(), issue };

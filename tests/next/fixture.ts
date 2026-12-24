@@ -41,6 +41,10 @@ const state: Snapshot = {
 
 function scenario(kind: string) {
   switch (kind) {
+    case 'storage-blocked':
+      scenario('first');
+      Object.assign(state,{storageBlocked:true,storageWarning:true});
+      break;
     case 'monitor':
       scenario('ready');
       state.sessionMonitorUnavailable=true;

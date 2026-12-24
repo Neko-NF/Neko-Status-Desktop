@@ -31,6 +31,7 @@ fn linked() -> Session {
             legacy: Legacy::Imported,
             prior_features: vec![],
             warning: false,
+            storage_blocked: false,
             locked: false,
         },
     )

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULTS, DEFAULT_ENDPOINT, type Preferences, type Snapshot } from '../../client/shared/model';
@@ -52,7 +52,8 @@ const fixtures: {
 
 test('new installation has no deferred write, network destination override or remembered consent', t => {
   const { folder, store, secrets } = setup(t);
-  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: false, locked: false });
+  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: false, storageBlocked: false, locked: false });
+  store.checkPairing(initial());
   assert.throws(() => store.migration(true), issue('legacy'));
   assert.equal(secrets.size, 0);
   assert.throws(() => readdirSync(folder), { code: 'ENOENT' });
@@ -64,11 +65,11 @@ for (const fixture of fixtures) {
     const old = JSON.stringify(fixture.legacy);
     writeFileSync(legacy, old);
     assert.deepEqual(store.read(), {
-      profile: initial(), legacy: 'available', priorFeatures: fixture.priorFeatures, warning: false, locked: false,
+      profile: initial(), legacy: 'available', priorFeatures: fixture.priorFeatures, warning: false, storageBlocked: false, locked: false,
     });
     const migrated = { ...initial(), prefs: fixture.prefs, excluded: fixture.excluded, migration: 'imported' };
     assert.deepEqual(store.migration(true), migrated);
-    assert.deepEqual(store.read(), { profile: migrated, legacy: 'imported', priorFeatures: [], warning: false, locked: false });
+    assert.deepEqual(store.read(), { profile: migrated, legacy: 'imported', priorFeatures: [], warning: false, storageBlocked: false, locked: false });
     assert.deepEqual(store.migration(true), migrated);
     assert.equal(readFileSync(legacy, 'utf8'), old);
     assert.doesNotMatch(readFileSync(primary, 'utf8'), /synthetic|legacy\.example|localhost|sharing|enableActivity|enableAuto|diagnostic|pendingInstall/i);
@@ -241,7 +242,8 @@ test('damaged current and fallback files are left untouched by read', t => {
   mkdirSync(folder);
   writeFileSync(primary, '{"version":99,"secret":"synthetic"}');
   writeFileSync(backup, 'not JSON');
-  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: true, locked: false });
+  assert.deepEqual(store.read(), { profile: initial(), legacy: 'none', priorFeatures: [], warning: true, storageBlocked: true, locked: false });
+  assert.throws(() => store.checkPairing(initial()), issue('storage'));
   assert.equal(readFileSync(backup, 'utf8'), 'not JSON');
   assert.match(readFileSync(primary, 'utf8'), /"version":99/);
 });
@@ -291,12 +293,41 @@ test('a newer schema is never downgraded or replaced by a rollback client', t =>
   assert.equal(readFileSync(primary, 'utf8'), future);
 });
 
+test('preflight never adopts a different profile or decrypts a replacement key', t => {
+  const { store, folder, primary } = setup(t);
+  const expected = { ...paired, key: null };
+  store.write(expected);
+  assert.throws(() => store.checkPairing(initial()), issue('storage'));
+  store.checkPairing(expected);
+  store.write(paired);
+  const bytes = readFileSync(primary);
+  const forbidden = () => assert.fail('preflight must not open the vault');
+  const reader = new Store(folder, [], { encrypt: forbidden, decrypt: forbidden });
+  assert.throws(() => reader.checkPairing(expected), issue('storage'));
+  assert.deepEqual(readFileSync(primary), bytes);
+  assert.equal(reader.storageBlocked, false);
+});
+
+test('Windows read-only targets block preflight only while the attribute is set',
+  { skip: process.platform !== 'win32' }, t => {
+    const { store, primary, backup } = setup(t);
+    store.write(initial());
+    store.write(initial());
+    for (const target of [primary, backup]) {
+      chmodSync(target, 0o400);
+      try { assert.throws(() => store.checkPairing(initial()), issue('storage')); }
+      finally { chmodSync(target, 0o600); }
+      store.checkPairing(initial());
+    }
+  });
+
 test('a storage path collision cannot mutate a legacy file even on explicit dismissal', t => {
   const { folder, primary } = setup(t);
   mkdirSync(folder);
   const original = '{"themeMode":"dark"}';
   writeFileSync(primary, original);
   const store = new Store(folder, [primary], null);
+  assert.throws(() => store.checkPairing(initial()), issue('storage'));
   assert.throws(() => store.migration(false), issue('storage'));
   assert.equal(readFileSync(primary, 'utf8'), original);
 });
@@ -402,6 +433,8 @@ for (const fallback of [false,true]) {
     const view = store.read();
     fail.mock.restore();
     assert.equal(view.warning,true);
+    assert.equal(view.storageBlocked,true);
+    assert.throws(()=>store.checkPairing(view.profile),issue('storage'));
     assert.equal(view.profile.key,null);
     view.profile.prefs.theme='light';
     assert.throws(()=>store.write(view.profile),issue('storage'));
