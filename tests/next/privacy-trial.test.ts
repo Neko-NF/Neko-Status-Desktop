@@ -149,7 +149,12 @@ test('the preview callback mounts only the current decision and clears the old i
     toggle: (name: string, on: boolean) => on ? classes.add(name) : classes.delete(name),
   } };
   const verdict = { textContent: '' };
-  const elements = { 'example-image':image, 'output-example':output, verdict, 'example-note':{ textContent:'' } };
+  let busy = 'true';
+  const simulation = { setAttribute(name: string, value: string) {
+    assert.equal(name,'aria-busy');
+    busy = value;
+  } };
+  const elements = { simulation, 'example-image':image, 'output-example':output, verdict, 'example-note':{ textContent:'' } };
   for (const id of Object.keys(elements)) assert.ok(markup.includes('id="' + id + '"'));
   const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => {
@@ -163,7 +168,9 @@ test('the preview callback mounts only the current decision and clears the old i
     paintExample(d, example(d.scope, d.example));
     assert.match(image.innerHTML, /class="mosaic"/);
     assert.deepEqual([...classes], ['included']);
+    assert.equal(busy,'false');
     resetExample(failed);
+    assert.equal(busy,String(!failed));
     assert.deepEqual([...classes], ['indeterminate']);
     assert.equal(image.innerHTML, '');
     assert.match(verdict.textContent, failed ? /未能试算/ : /正在试算/);

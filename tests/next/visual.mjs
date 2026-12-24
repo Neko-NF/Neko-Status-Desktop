@@ -50,12 +50,17 @@ async function capture(id,scene,route,terms,opts={}) {
         noMotion:[...document.getAnimations()].every(a=>a.playState !== 'running'),
         scale:devicePixelRatio, stage:document.getElementById('scene')?.dataset.stage,
         contentScroll:n.scrollHeight-n.clientHeight,
+        ruleVisible: [...n.querySelectorAll('#app-rule,#append-rule')].every(control=>{
+          const r = control.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= top-1 && r.bottom <= bottom+1;
+        }),
       };
     });
     for (const value of terms) check(key,result.text.includes(value),'missing text ' + value);
     check(key,result.reach.length===0,'off-screen controls ' + result.reach.join(','));
     check(key,result.horizontal <= 1,'horizontal overflow ' + result.horizontal);
     check(key,result.controls,'primary action or receipt clipped');
+    if (id === 'trial-example') check(key,result.ruleVisible,'rule input clipped at normal size');
     check(key,result.statusVisible,'screenshot policy clipped');
     check(key,result.noMotion,'animation continued during reduced motion');
     check(key,result.scale === (opts.dpr ?? 1),'incorrect device scale');
@@ -198,22 +203,59 @@ async function verifyLoginItem() {
   } finally { await lab.context.close(); }
 }
 
+async function verifyShortTrial() {
+  for (const [width,height] of [[344,401],[610,401],[360,440],[520,560],[520,561],[520,716]]) {
+    const {page:p,context,errors} = await render('first',{width,height});
+    try {
+      await p.click('#secondary');
+      const trial = p.locator('#simulation[aria-atomic=true][aria-busy=false]');
+      for (const [kind,subject] of [['regular','Editor.exe'],['notes','Notes.exe'],['untitled','Reader.exe'],['unavailable','无法识别前台']]) {
+        await p.locator('[data-action=example][data-value='+kind+']').press('Space');
+        await trial.waitFor();
+        assert.ok((await trial.innerText()).includes(subject));
+        const geometry = await p.evaluate(()=>{
+          const clip = document.querySelector('#content').getBoundingClientRect();
+          return ['.segments','#verdict','#example-source','#example-image'].map(selector=>{
+            const {top,bottom} = document.querySelector(selector).getBoundingClientRect();
+            return top >= clip.top-1 && bottom <= clip.bottom+1;
+          });
+        });
+        assert.ok(geometry.every(Boolean), JSON.stringify({width,height,kind,geometry}));
+        if (kind==='notes' && height===401) await p.screenshot({path:resolve(dir,'trial-focus-'+width+'.png')});
+      }
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
+}
+
 async function verifyFailureAndFocus() {
   const {page,context,errors} = await render('first',{width:360,height:440});
   try {
     await page.click('#secondary');
     assert.equal(await page.locator('#output-example').getAttribute('class'),'included');
+    const commands = await page.evaluate(()=>window.scene.commands.length);
+    await page.click('[data-value="regular"]');
+    assert.equal(await page.evaluate(()=>window.scene.commands.length),commands);
     await page.evaluate(()=>{
       const real=window.neko.request;
-      window.neko.request=cmd=>cmd.kind!=='preview'?real(cmd):new Promise((_,fail)=>{window.failPreview=fail;});
+      window.neko.request=cmd=>cmd.kind!=='preview'?real(cmd):new Promise((_,fail)=>{
+        window.failPreview=fail;
+        window.neko.request=real;
+      });
     });
     await page.click('label[for="test-screen"]');
     assert.equal(await page.innerText('#verdict'),'正在试算…');
     assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    assert.equal(await page.getAttribute('#simulation','aria-busy'),'true');
+    await page.click('[data-value="regular"]');
+    assert.equal(await page.innerText('#verdict'),'正在试算…');
     await page.evaluate(()=>window.failPreview(new Error('synthetic')));
     await page.waitForFunction(()=>document.getElementById('verdict').textContent.includes('未能试算'));
     assert.equal(await page.locator('#message').isVisible(),false);
     assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    assert.equal(await page.getAttribute('#simulation','aria-busy'),'false');
+    await page.click('[data-value="regular"]');
+    assert.match(await page.innerText('#verdict'),/截图关闭/);
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
   const run = await render('offline',{width:360,height:440});
@@ -456,6 +498,7 @@ try {
   await pairingChecks(render);
   await latencyChecks(render);
   await verifyLoginItem();
+  await verifyShortTrial();
   await verifyFailureAndFocus();
   console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');
 } finally {

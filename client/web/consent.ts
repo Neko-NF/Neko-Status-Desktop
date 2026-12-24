@@ -132,13 +132,13 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
       ${(['regular','notes','untitled','unavailable'] as const).map((item,i) =>
         `<button type="button" data-action="example" data-value="${item}" aria-pressed="${item === d.example}">${['编辑器','便笺','无标题','未识别'][i]}</button>`).join('')}
     </div>
-    <div id="simulation">
-      <div class="sim-pair">
+    <div id="simulation" role="status" aria-live="polite" aria-atomic="true" aria-busy="true">
+      <div class="sim-pair" aria-hidden="true">
         <figure><div class="mockdesk" id="example-source">${deskImage(d.example)}</div><figcaption>点选合成窗口</figcaption></figure>
         <span>${icon('arrow',18)}</span>
         <figure id="output-example" class="indeterminate"><div class="mockdesk" id="example-image" aria-hidden="true"></div><figcaption>试算结果</figcaption></figure>
       </div>
-      <output id="verdict" aria-live="polite">正在试算…</output>
+      <span id="verdict">正在试算…</span>
       <p id="example-note" class="fine"></p>
     </div>
     <h2 class="section-name">排除应用</h2>
@@ -156,12 +156,14 @@ export function paintRules(scope: Scope, editable: boolean) {
 }
 
 export function resetExample(failed = false) {
+  el('simulation').setAttribute('aria-busy','true');
   const output = el('output-example');
   output.classList.remove('included');
   output.classList.add('indeterminate');
   el('example-image').replaceChildren();
   text('verdict',failed ? '未能试算，请切换示例重试。' : '正在试算…');
   text('example-note','');
+  if (failed) el('simulation').setAttribute('aria-busy','false');
 }
 
 export function trialResult(d: Draft, result: Selection) {
@@ -187,4 +189,5 @@ export function paintExample(d: Draft, result: Selection) {
   el('output-example').classList.toggle('included',view.included);
   text('verdict',view.verdict);
   text('example-note',view.note);
+  el('simulation').setAttribute('aria-busy','false');
 }

@@ -742,6 +742,7 @@ impl View<'_> {
     pub(super) fn trial(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = self.p;
         let mut y = area.top();
+        let short = area.height() < 430.;
         let status = if self.s.stage.active() {
             "分享任务照常继续，试算不改变授权。"
         } else {
@@ -754,7 +755,7 @@ impl View<'_> {
             "只用合成画面试算，示例不会上传。",
             regular(14.),
             p.ink,
-        ) + 12.;
+        ) + if short { 5. } else { 12. };
         let half = area.width() / 2.;
         for (i, (name, on)) in [
             ("模拟允许标题", self.d.trial.scope.title),
@@ -772,11 +773,13 @@ impl View<'_> {
                 }
             }
         }
-        y += 42.;
-        let w = (half - 18.).min(193.);
+        y += if short { 35. } else { 42. };
+        let image_top = y + if short { 78. } else { 59. };
+        let max_width = ((area.bottom() - image_top - 27.) * 1.6).clamp(120., 193.);
+        let w = (half - 18.).min(max_width);
         let h = w * 10. / 16.;
         let x = area.center().x;
-        let source_frame = rect(x - w - 18., y + 59., w, h);
+        let source_frame = rect(x - w - 18., image_top, w, h);
         if let Some(chosen) = scene::activate(ui, source_frame, self.d.trial.example) {
             self.d.trial.example = chosen;
         }
@@ -804,7 +807,8 @@ impl View<'_> {
         } else {
             None
         };
-        y += 59.;
+        let verdict_top = if short { y + 50. } else { image_top + h + 37. };
+        y = image_top;
         self.sample(ui, source_frame, source.as_ref(), "点选合成窗口");
         if source.is_some() {
             scene::mark(ui, source_frame, trial.example);
@@ -818,7 +822,6 @@ impl View<'_> {
             title(result.title),
             image(result.screen, ImageResult::None)
         );
-        y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 6.;
         let denied = result.title == Title::Excluded || result.screen == Frame::Excluded;
         let mut note = match example_subject(&trial.scope, trial.example) {
             None => "无法识别前台，跳过标题和整张图。".into(),
@@ -832,7 +835,22 @@ impl View<'_> {
         if output.is_some() {
             note.push_str("16 × 10 色块仍可能透露配色和布局。");
         }
-        y += paragraph(ui, lane(area, y, 42.), &note, regular(13.), p.soft) + 16.;
+        // One stable polite announcement includes the subject even when
+        // switching examples leaves the category labels identical.
+        let heading = ui.painter().layout(verdict.clone(), bold(15.), p.ink, area.width());
+        let bounds = Rect::from_min_size(pos2(area.left(), verdict_top), heading.size());
+        ui.painter().galley(bounds.min, heading, p.ink);
+        y = y.max(bounds.bottom() + 6.);
+        let detail = ui.painter().layout(note.clone(), regular(13.), p.soft, area.width());
+        ui.painter().galley(pos2(area.left(), y), detail.clone(), p.soft);
+        let id = Id::new(("trial-decision", self.d.generation));
+        ui.interact(bounds, id, Sense::hover()).widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Label, true, format!("{verdict}。{note}"))
+        });
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+        y += detail.size().y + 16.;
         line(ui, lane(area, y, 0.), p.rule);
         y += 15.;
         text(

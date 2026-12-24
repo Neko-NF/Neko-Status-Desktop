@@ -799,12 +799,14 @@ fn trial_radio_selection_is_visible_to_the_keyboard_and_accesskit() {
         assert!(node.supports_action(Action::Click) && node.supports_action(Action::Focus));
         (*id, node.toggled(), tree.focus == *id)
     };
-    let event = |target_node, action| Event::AccessKitActionRequest(ActionRequest {
-        action,
-        target_node,
-        target_tree: TreeId::ROOT,
-        data: None,
-    });
+    let event = |target_node, action| {
+        Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
     for size in [[344, 401], [520, 681], [520, 716]] {
         let mut v = Viewport::layout();
         v.size = size;
@@ -843,6 +845,51 @@ fn trial_radio_selection_is_visible_to_the_keyboard_and_accesskit() {
                     Toggled::False
                 };
                 assert_eq!(radio(&v, label).1, Some(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_trial_keeps_one_polite_result_visible_with_the_four_controls() {
+    use egui::accesskit::Live;
+    for size in [[344, 401], [610, 401], [360, 440], [520, 716]] {
+        let mut v = Viewport::new();
+        v.size = size;
+        v.ctx.enable_accesskit();
+        v.state.stage = Stage::Local;
+        v.state.paired = false;
+        v.state.scope = Scope::default();
+        v.desk.enter(Trial, &v.state);
+        let mut previous = None;
+        for (label, subject) in [
+            ("编辑器", "Editor.exe"),
+            ("便笺", "Notes.exe"),
+            ("无标题", "Reader.exe"),
+            ("未识别", "无法识别前台"),
+        ] {
+            assert!(v.click(label).is_none());
+            v.idle();
+            let tree = v.tree.as_ref().unwrap();
+            let mut updates = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.live() == Some(Live::Polite));
+            let (id, result) = updates.next().unwrap();
+            assert!(updates.next().is_none());
+            assert_eq!(previous.get_or_insert(*id), id);
+            let note = result.label().or_else(|| result.value()).unwrap_or("");
+            assert!(note.contains(subject), "{label}: {note}");
+            let bounds = result.bounds().unwrap();
+            assert!(bounds.y0 >= f64::from(v.at(label).0.bottom()));
+            assert!(bounds.y1 <= f64::from(v.at("完成").0.top() - 10.));
+            if label == "便笺" {
+                match size {
+                    [344, 401] => v.capture("trial-small"),
+                    [610, 401] => v.capture("trial-short"),
+                    [520, 716] => v.capture("trial-local"),
+                    _ => {}
+                }
             }
         }
     }

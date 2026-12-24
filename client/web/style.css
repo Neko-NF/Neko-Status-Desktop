@@ -389,10 +389,10 @@ section:first-child > .section-name:first-child { margin-top: 0; }
 .shortcuts > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 13px; border-top: 1px solid var(--rule); }
 .shortcuts + p { margin-top: 19px; }
 kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 6px; font-family: inherit; font-size: 13px; white-space: nowrap; }
-.test-options { display: flex; gap: 22px; margin: -8px 0 7px; }
-.test-options .option { border: 0; gap: 7px; }
+.test-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -8px 0 7px; }
+.test-options .option { padding-block: 9px; border: 0; gap: 7px; }
 .test-options .option b { font-size: 13px; font-weight: 520; }
-.sim-pair { display: grid; grid-template-columns: 1fr 18px 1fr; align-items: center; gap: 14px; margin-top: 17px; color: var(--soft); }
+.sim-pair { display: grid; grid-template-columns: minmax(0,193px) 18px minmax(0,193px); align-items: center; justify-content: center; gap: 9px; margin-top: 17px; color: var(--soft); }
 .sim-pair > span { padding-bottom: 25px; }
 .sim-pair figure { min-width: 0; }
 .sim-pair figcaption { text-align: center; font-size: 13px; margin-top: 6px; }
@@ -400,9 +400,10 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
 .mockdesk .fake-screen, .mockdesk .mosaic { width: 100%; height: 100%; }
 .fake-screen [data-window] { cursor: pointer; }
 .mockdesk .omitted { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: var(--accent); font-size: 13px; }
-#verdict { display: block; margin: 18px 0 4px; color: var(--accent); font-weight: 630; }
+#verdict { display: block; margin: 14px 0 4px; color: var(--accent); font-weight: 630; }
 #simulation { padding-bottom: 15px; border-bottom: 1px solid var(--edge); }
-.rule-edit { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin: 14px 0 5px; }
+#simulation + .section-name { margin: 15px 0 6px; }
+.rule-edit { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin: 10px 0 5px; }
 .rules li { display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 39px; font-size: 13px; color: var(--soft); }
 .rules bdi { overflow-wrap: anywhere; }
 .rules li + li { border-top: 1px solid var(--rule); }
@@ -482,7 +483,7 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   .actions > button { font-size: 13px; padding: 8px 5px; gap: 6px; }
   .segments button { font-size: 12px; gap: 3px; }
   .metric-grid { gap: 15px; }
-  .test-options { gap: 12px; flex-wrap: wrap; }
+  .test-options { gap: 6px; }
   .test-options .option { gap: 5px; }
   .figure { gap: 3px; }
   .figure span { font-size: 11px; }
@@ -514,6 +515,20 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   .metrics { padding-block: 8px; }
   .scope-line { min-height: 27px; }
   #destination { margin-bottom: 3px; }
+}
+/* Short windows put the decision beside its controls. The image,
+   buttons and verdict stay on screen even if the explanation scrolls. */
+@media (max-height: 560px) {
+  #simulation { display: flex; flex-direction: column; }
+  #verdict { order: -1; margin: 7px 0 0; }
+  .sim-pair {
+    --page-width: clamp(120px,calc((100vh - 320px) * 1.6),193px);
+    grid-template-columns: minmax(0,var(--page-width)) 18px minmax(0,var(--page-width));
+    margin: 7px 0 10px;
+  }
+  [data-page="simulate"] #panel .lead { line-height: 1.46; margin-bottom: 10px; }
+  .test-options .option { padding-block: 6px; }
+  .test-options { margin-bottom: 4px; }
 }
 @media (max-height: 488px) {
   [data-page="migration"] .question { margin: 0 0 5px; font-size: 18px; }

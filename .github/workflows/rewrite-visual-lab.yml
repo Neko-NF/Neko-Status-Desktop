@@ -45,7 +45,9 @@ jobs:
           node scripts/walkthrough/file-test.mjs
       - name: Inspect synthetic RGBA differences
         if: always()
-        run: python3 -B scripts/visual-review/lab-output.py web
+        run: |
+          python3 -B scripts/visual-review/lab-output.py web
+          python3 -B scripts/visual-review/lab-output.py web-small
       - uses: actions/upload-artifact@v4
         if: always()
         with:

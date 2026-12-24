@@ -28,6 +28,7 @@ interface Back { page: Page; offset: number; focus: string }
 let bridge: Bridge, shell: WindowControls | undefined, s: Snapshot;
 let page: Page = 'home', stack: Back[] = [];
 let grant: Draft, simulation: Draft;
+let previewFailed = false;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
 let credentials: PairingInput | undefined;
@@ -420,9 +421,11 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
 
 async function preview() {
   const id = ++exampleId;
+  previewFailed = false;
   resetExample();
   const reply = await dispatch({kind:'preview', example:simulation.example,scope:structuredClone(simulation.scope)});
   if (page !== 'simulate' || id !== exampleId) return;
+  previewFailed = !reply?.preview;
   if (!reply?.preview) resetExample(true);
   else paintExample(simulation,reply.preview);
 }
@@ -642,6 +645,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
     }
     case 'simulate': case 'try-scope': move('simulate'); break;
     case 'example':
+      if (simulation.example === sender.dataset.value && !previewFailed) break;
       simulation.example = sender.dataset.value as Example;
       el('example-source').innerHTML = deskImage(simulation.example);
       for (const b of document.querySelectorAll('[data-action="example"]')) b.setAttribute('aria-pressed',String(b === sender));
