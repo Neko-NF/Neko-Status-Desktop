@@ -101,10 +101,10 @@ impl AgentTray {
                 }
             } else if event.id == self.pause_id {
                 let next = !state.paused.load(Ordering::Relaxed);
-                state.paused.store(next, Ordering::Relaxed);
+                state.set_paused(next);
                 rebuild = true;
             } else if event.id == self.exit_id {
-                state.shutdown.store(true, Ordering::Relaxed);
+                crate::network::request_shutdown(state);
             }
         }
         rebuild

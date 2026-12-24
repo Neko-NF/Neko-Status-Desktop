@@ -36,7 +36,7 @@ fn mutex_wait_acquired(result: u32) -> bool {
 fn main() {
     use crate::{
         config::{clear_activity_identity, load_profile, save_profile},
-        detector::{ActivityDetector, Transition, SAMPLE_INTERVAL_MS},
+        detector::{ActivityDetector, SAMPLE_INTERVAL_MS},
         runtime::RuntimeState,
         tray::AgentTray,
         win32::ForegroundSampler,
@@ -181,47 +181,40 @@ fn main() {
         .store(launched_background, Ordering::Relaxed);
     let (transition_tx, transition_rx) = mpsc::channel();
 
-    {
+    let pipe_worker = {
         let state = state.clone();
-        thread::spawn(move || pipe::run_pipe_server(state));
-    }
-    {
+        thread::spawn(move || pipe::run_pipe_server(state))
+    };
+    let presence_worker = {
         let state = state.clone();
-        thread::spawn(move || network::run_presence_loop(state, transition_rx));
-    }
-    {
+        thread::spawn(move || network::run_presence_loop(state, transition_rx))
+    };
+    let event_worker = {
         let state = state.clone();
-        thread::spawn(move || network::run_event_loop(state));
-    }
-    {
+        thread::spawn(move || network::run_event_loop(state))
+    };
+    let detector_worker = {
         let state = state.clone();
         thread::spawn(move || {
             let mut sampler = ForegroundSampler::default();
             let mut detector = ActivityDetector::default();
-            let mut paused = false;
+            let mut revision = state.detection_revision();
             while state.should_run() {
-                let now_paused = state.paused.load(Ordering::Relaxed);
-                if now_paused {
-                    if !paused {
-                        let at_ms = win32::unix_ms();
-                        let transition = detector
-                            .force_idle(at_ms)
-                            .unwrap_or(Transition::Idle { at_ms });
-                        *state.latest_transition.lock().unwrap() = Some(transition.clone());
-                        let _ = transition_tx.send(transition);
-                    }
-                    paused = true;
-                } else {
-                    paused = false;
-                    if let Some(transition) = detector.push(sampler.sample()) {
-                        *state.latest_transition.lock().unwrap() = Some(transition.clone());
-                        let _ = transition_tx.send(transition);
-                    }
+                let next = state.detection_revision();
+                if revision != next {
+                    sampler = ForegroundSampler::default();
+                    detector = ActivityDetector::default();
+                    revision = next;
+                }
+                if let Some(transition) =
+                    state.sample_if_enabled(revision, || detector.push(sampler.sample()))
+                {
+                    let _ = transition_tx.send((revision, transition));
                 }
                 thread::sleep(Duration::from_millis(SAMPLE_INTERVAL_MS));
             }
-        });
-    }
+        })
+    };
 
     let started_at = Instant::now();
     let mut tray: Option<AgentTray> = None;
@@ -261,13 +254,19 @@ fn main() {
             && !state.client_connected.load(Ordering::Relaxed)
             && started_at.elapsed() > Duration::from_secs(15)
         {
-            state.shutdown.store(true, Ordering::Relaxed);
+            network::request_shutdown(&state);
         }
         thread::sleep(Duration::from_millis(100));
     }
     tray = None;
     state.tray_visible.store(false, Ordering::Relaxed);
     drop(tray);
+    pipe::finish_pipe_server(&state, pipe_worker);
+    for worker in [detector_worker, presence_worker, event_worker] {
+        let _ = worker.join();
+    }
+    // SAFETY: the creating thread still owns the named mutex. All workers have
+    // stopped touching the profile, cache and pipe before ownership transfers.
     unsafe {
         ReleaseMutex(mutex);
         CloseHandle(mutex);
