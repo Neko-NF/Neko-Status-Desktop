@@ -100,6 +100,7 @@ try {
     ['before-fix/expand-address', 'expand-address-light-344'],
     ['before-fix/data-stale-light', 'data-stale-light'],
     ['before-fix/migration-light', 'migration-light'],
+    ['before-fix/migration-before-network', 'migration-light'],
     ['before-fix/migration-other-dark-344', 'migration-other-dark-344'],
     ['before-fix/pause-by-key', 'pause-by-key-light-344'],
     ['before-fix/pause-at-breakpoint', 'pause-by-key-light-421'],

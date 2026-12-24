@@ -375,6 +375,7 @@ async function verifyFailureAndFocus() {
     assert.ok(await compactSummary(p));
     await p.getByRole('button',{name:'检查旧版'}).click();
     assert.equal(await p.innerText('.question'),'旧版或活动代理仍在运行');
+    assert.match(await p.innerText('#content'),/请先断网.*再联网/);
     assert.match(await p.innerText('#content'),/暂停上报/);
     assert.deepEqual(await p.evaluate(()=>window.scene.commands.filter(x=>['start','pair','migrate'].includes(x))),[]);
     assert.deepEqual(old.errors,[]);
