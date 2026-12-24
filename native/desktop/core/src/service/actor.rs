@@ -56,6 +56,10 @@ pub(super) struct Actor<'a> {
     pub store: Store,
     pub api: Result<Protocol, Issue>,
     pub power: Control,
+    pub signals: watch::Receiver<Control>,
+    // The inclusive context range separated solely by window dismissals.
+    // This permits pending privacy reductions, never a new grant.
+    pub dismissed: Option<(u64, u64)>,
     pub report: Option<Task<Progress>>,
     pub pairing: Option<Operation<Paired>>,
     pub confirmation: Option<Confirmation>,
@@ -149,6 +153,8 @@ pub(super) async fn run(
         sampler,
         state,
         power: Control::default(),
+        signals,
+        dismissed: None,
         report: None,
         pairing: None,
         confirmation: None,
@@ -167,7 +173,7 @@ pub(super) async fn run(
     {
         return false;
     }
-    owner.listen(rx, signals).await;
+    owner.listen(rx).await;
     marker(b'Q');
     true
 }
@@ -252,16 +258,43 @@ impl Actor<'_> {
         }
     }
 
-    async fn listen(
-        &mut self,
-        mut inbox: mpsc::Receiver<Request>,
-        mut signals: watch::Receiver<Control>,
-    ) {
+    fn observe_control(&mut self, current: Control, now: Moment) {
+        if self.power == current || current.quitting {
+            return;
+        }
+        let interrupted = self.power.interrupts != current.interrupts;
+        let dismissed = self.power.dismissals != current.dismissals;
+        self.observe_monitor(current);
+        // A tray dismissal alone must leave an authorized POST untouched.
+        // A coalesced lock/unlock, on the other hand, must drop the capture.
+        if interrupted || self.power.asleep != current.asleep || self.power.locked != current.locked
+        {
+            self.stop_report(now);
+        }
+        if interrupted || dismissed {
+            self.discard_drafts();
+        } else {
+            self.cancel_pair();
+        }
+        if interrupted {
+            (self.notify)(Event::Hide);
+        }
+        if self.power.resumes != current.resumes && !current.asleep {
+            self.sample_at = 0;
+            self.sampler = platform::Sampler::default();
+        }
+        self.power = current;
+        self.publish();
+    }
+
+    async fn listen(&mut self, mut inbox: mpsc::Receiver<Request>) {
         let source = loop {
             let now = self.now();
             self.tick(
                 now,
-                !self.power.asleep && inbox.is_empty() && !signals.has_changed().unwrap_or(true),
+                !self.power.asleep
+                    && inbox.is_empty()
+                    && !self.signals.has_changed().unwrap_or(true),
             );
             let now = self.now();
             let delay = self
@@ -277,7 +310,7 @@ impl Actor<'_> {
             // command order, and suspend/shutdown take precedence over IO.
             let event = tokio::select! {
                 biased;
-                signal=signals.changed()=>if signal.is_ok(){Wake::Control(*signals.borrow_and_update())}else{Wake::Disconnected},
+                signal=self.signals.changed()=>if signal.is_ok(){Wake::Control(*self.signals.borrow_and_update())}else{Wake::Disconnected},
                 item=inbox.recv()=>item.map_or(Wake::Disconnected,Wake::Request),
                 _=tokio::time::sleep(Duration::from_millis(delay)), if !self.power.asleep => Wake::Deadline,
                 item=report(&mut self.report), if !self.power.asleep => Wake::Report(item),
@@ -294,30 +327,15 @@ impl Actor<'_> {
                     if control.quitting {
                         break control.source;
                     }
-                    // The watch channel may coalesce lock/unlock. Even in
-                    // that case an in-flight capture must not survive.
-                    self.observe_monitor(control);
-                    self.stop_report(now);
-                    if self.power.interrupts != control.interrupts {
-                        self.invalidate_pair();
-                        // Do not rely on a spare command slot to hide drafts.
-                        // The interrupt generation survives a lock/unlock
-                        // or suspend/resume coalesced into one notification.
-                        (self.notify)(Event::Hide);
-                    } else {
-                        self.cancel_pair();
-                    }
-                    if self.power.resumes != control.resumes && !control.asleep {
-                        self.sample_at = 0;
-                        self.sampler = platform::Sampler::default();
-                    }
-                    self.power = control;
-                    self.publish();
+                    self.observe_control(control, now);
                 }
                 Wake::Request(input) => {
                     // Copy before publishing. An observer may submit a control
                     // signal synchronously from its notification callback.
-                    let current = *signals.borrow();
+                    let current = *self.signals.borrow();
+                    // A control change may race the selection of an inbox
+                    // item. Consume the boundary before validating its form.
+                    self.observe_control(current, now);
                     if self.request(input, current) {
                         break Some(ExitSource::WindowClose);
                     }
@@ -341,7 +359,7 @@ impl Actor<'_> {
         // A failed registration and quit can coalesce. Keep the old context
         // until accepted reductions have drained, and never send a lifecycle.
         self.session.state.session_monitor_unavailable =
-            signals.borrow().session_monitor_unavailable;
+            self.signals.borrow().session_monitor_unavailable;
         self.shutdown(source, &mut inbox).await;
     }
 
@@ -395,6 +413,8 @@ mod tests {
             store,
             api: Err(Issue::Unavailable),
             power: Control::default(),
+            signals: watch::channel(Control::default()).1,
+            dismissed: None,
             report: None,
             pairing: None,
             confirmation: None,
@@ -435,6 +455,230 @@ mod tests {
             current
         ));
         response.try_recv().unwrap()
+    }
+
+    fn inbox(owner: &mut Actor<'_>) -> (Client, mpsc::Receiver<Request>) {
+        let (inbox, rx) = mpsc::channel(40);
+        let (control, signals) = watch::channel(Control::default());
+        owner.signals = signals;
+        owner.publish();
+        (
+            Client {
+                inbox,
+                control,
+                state: owner.state.subscribe(),
+            },
+            rx,
+        )
+    }
+
+    fn paired(owner: &mut Actor<'_>) {
+        owner.session.state.windows = true;
+        owner.session.paired(
+            "https://example.invalid".into(),
+            Zeroizing::new("fixture".into()),
+            false,
+        );
+    }
+
+    fn grant(context: u64) -> Command {
+        Command::Start {
+            context,
+            scope: Scope {
+                title: true,
+                screen: true,
+                excluded: vec![],
+            },
+            minutes: 15,
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_queued_nor_late_grants_survive_dismissal_or_a_coalesced_lock() {
+        for boundary in ["hide", "minimize", "lock-unlock", "suspend-resume", "full"] {
+            for stage in [Stage::Ready, Stage::Paused] {
+                let (_home, mut owner) = idle();
+                paired(&mut owner);
+                if stage == Stage::Paused {
+                    owner.session.halt(stage);
+                }
+                let (c, rx) = inbox(&mut owner);
+                let intent = async {
+                    let context = c.latest().context;
+                    // One request is already enqueued. The other is still
+                    // in renderer IPC and will be submitted after reopening.
+                    let queued = c.submit(grant(context)).unwrap();
+                    match boundary {
+                        "hide" => drop(c.submit(Command::Hide {}).unwrap()),
+                        "minimize" => c.dismiss(),
+                        "lock-unlock" => {
+                            c.lock(true);
+                            c.lock(false);
+                        }
+                        "suspend-resume" => {
+                            c.suspend(true);
+                            c.suspend(false);
+                        }
+                        "full" => {
+                            for _ in 1..40 {
+                                drop(c.submit(Command::Cancel {}).unwrap());
+                            }
+                            assert!(matches!(c.submit(Command::Hide {}), Err(Issue::Busy)));
+                        }
+                        _ => unreachable!(),
+                    }
+                    let first = queued.await.unwrap();
+                    let late = c.request(grant(context)).await.unwrap();
+                    for reply in [first, late] {
+                        assert_eq!(reply.issue, Some(Issue::Stale), "{boundary}");
+                        assert_eq!(reply.state.stage, stage, "{boundary}");
+                        assert!(reply.state.paired && reply.state.context > context);
+                        assert!(!reply.state.scope.title && !reply.state.scope.screen);
+                    }
+                    c.quit(None);
+                };
+                tokio::join!(owner.listen(rx), intent);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_power_interrupt_drops_an_authorized_in_flight_report() {
+        let (_home, mut owner) = idle();
+        paired(&mut owner);
+        owner.session.start(Scope::default(), 15, owner.now());
+        let context = owner.session.state.context;
+        owner.report = Some(Box::pin(pending()));
+        let dismissed = Control {
+            dismissals: 1,
+            ..Default::default()
+        };
+        owner.observe_control(dismissed, owner.now());
+        assert!(owner.report.is_some() && owner.session.state.stage.active());
+        assert_eq!(owner.session.state.context, context);
+        owner.observe_control(
+            Control {
+                interrupts: 1,
+                ..dismissed
+            },
+            owner.now(),
+        );
+        assert!(owner.report.is_none());
+        let stop = dispatch(&mut owner, Command::Pause {}, None);
+        assert!(stop.issue.is_none() && stop.state.stage == Stage::Paused);
+    }
+
+    #[tokio::test]
+    async fn dismissals_allow_pending_reductions_only_for_the_same_device() {
+        for shutdown in [false, true] {
+            let (_home, mut owner) = idle();
+            paired(&mut owner);
+            let context = owner.session.state.context;
+            let (c, mut rx) = inbox(&mut owner);
+            for _ in 0..2 {
+                c.dismiss();
+                let latest = *c.control.borrow();
+                owner.observe_control(latest, owner.now());
+            }
+            let withdrawal = c
+                .submit(Command::Withdraw {
+                    item: Item::Screen,
+                    context,
+                })
+                .unwrap();
+            let forget = c.submit(Command::Forget { context }).unwrap();
+            if shutdown {
+                rx.close();
+                let current = owner.session.state.context;
+                assert!(owner.drain_privacy(&mut rx, current).await);
+            } else {
+                for _ in 0..2 {
+                    assert!(!owner.request(rx.try_recv().unwrap(), owner.power));
+                }
+            }
+            assert_eq!(withdrawal.await.unwrap().issue, None);
+            let forgotten = forget.await.unwrap();
+            assert!(forgotten.issue.is_none() && !forgotten.state.paired);
+            paired(&mut owner);
+            let stale = dispatch(&mut owner, Command::Forget { context }, Some(0));
+            assert!(stale.issue == Some(Issue::Stale) && stale.state.paired);
+        }
+    }
+
+    #[test]
+    fn a_validation_response_cannot_create_a_confirmation_after_dismissal() {
+        let (_home, mut owner) = idle();
+        let (c, _rx) = inbox(&mut owner);
+        let (answer, mut pending_reply) = oneshot::channel();
+        owner.session.state.connecting = true;
+        owner.pairing = Some(Operation {
+            work: Box::pin(pending()),
+            answer,
+        });
+        c.dismiss();
+        owner.finish_pair(Ok(Linked {
+            origin: "https://example.invalid".into(),
+            key: Zeroizing::new("fixture".into()),
+            remember: false,
+        }));
+        let reply = pending_reply.try_recv().unwrap();
+        assert_eq!(reply.issue, Some(Issue::Cancelled));
+        assert!(owner.confirmation.is_none() && !reply.state.connecting && !reply.state.paired);
+    }
+
+    #[test]
+    fn revocation_between_renames_keeps_both_copies_of_the_privacy_rules() {
+        use std::{cell::Cell, fs};
+        let (home, mut owner) = idle();
+        let (c, _rx) = inbox(&mut owner);
+        let mut profile = owner.session.profile.clone();
+        profile.excluded = vec!["Private.exe".into()];
+        owner.store.write(&profile).unwrap();
+        owner.store.write(&profile).unwrap();
+        let copies = || {
+            ["profile.v1.json", "profile.v1.json.bak"]
+                .map(|name| fs::read(home.path().join(name)).unwrap())
+        };
+        let before = copies();
+        profile.excluded.clear();
+        let checks = Cell::new(0);
+        let result = owner.store.write_if(&profile, || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                c.dismiss();
+            }
+            owner.signals.borrow().permits(owner.power)
+        });
+        assert_eq!(result, Err(Issue::Cancelled));
+        assert_eq!(checks.get(), 2);
+        assert_eq!(copies(), before);
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_dismissal_during_preflight_blocks_final_grant_and_staged_pair_save() {
+        for accepting in [false, true] {
+            let (home, mut owner) = idle();
+            let command = if accepting {
+                let now = owner.now();
+                hold(&mut owner, now);
+                owner.confirmation.as_mut().unwrap().link.remember = false;
+                Command::AcceptPair { context: 0 }
+            } else {
+                paired(&mut owner);
+                grant(owner.session.state.context)
+            };
+            let (c, _rx) = inbox(&mut owner);
+            c.dismiss();
+            // Simulate the signal arriving after request admission. The
+            // final check must read the live signal, not the copied one.
+            let reply = dispatch(&mut owner, command, Some(0));
+            assert_eq!(reply.issue, Some(Issue::Cancelled));
+            assert!(!reply.state.stage.active() && !reply.state.connecting);
+            assert_eq!(reply.state.paired, !accepting);
+            assert!(owner.confirmation.is_none());
+            assert!(!home.path().join("profile.v1.json").exists());
+        }
     }
 
     #[test]

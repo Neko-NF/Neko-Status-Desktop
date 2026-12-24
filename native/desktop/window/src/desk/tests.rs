@@ -903,6 +903,70 @@ fn missing_session_monitor_erases_credentials_and_explains_how_to_exit() {
 }
 
 #[test]
+fn delayed_accessibility_clicks_cannot_grant_a_reopened_consent_form() {
+    use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Ready;
+    v.state.scope = Scope::default();
+    v.ctx.enable_accesskit();
+    v.desk.enter(Consent, &v.state);
+    v.idle();
+    v.click("设备状态");
+    v.idle();
+    let target = |v: &Viewport, title: &str| {
+        v.tree
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(title) && n.supports_action(Action::Click))
+            .map(|(id, _)| *id)
+            .expect("No such consent button")
+    };
+    let event = |target_node: NodeId| {
+        Event::AccessKitActionRequest(ActionRequest {
+            target_node,
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
+    let old_generation = v.desk.generation;
+    let basic = target(&v, "设备状态");
+    let screen = target(&v, "屏幕截图");
+    let start = target(&v, "确认并开始");
+    assert!(v.desk.hidden().is_none());
+    v.idle();
+    // A real pause invalidates old commands, but a UI action resolves its
+    // command only after being delivered to the current page.
+    v.state.stage = Stage::Paused;
+    v.state.context += 1;
+    v.desk.enter(Consent, &v.state);
+    v.idle();
+    assert_ne!(old_generation, v.desk.generation);
+    assert_ne!(basic, target(&v, "设备状态"));
+    assert!(v.run(vec![event(basic)]).is_none());
+    assert!(!v.desk.grant.basic);
+    // Even after a new, deliberate selection enables the remaining
+    // controls, neither a stale optional scope nor a stale Start is valid.
+    let current = target(&v, "设备状态");
+    assert!(v.run(vec![event(current)]).is_none());
+    v.idle();
+    assert!(v.desk.grant.basic);
+    assert_ne!(screen, target(&v, "屏幕截图"));
+    assert_ne!(start, target(&v, "确认并开始"));
+    assert!(v.run(vec![event(screen)]).is_none());
+    assert!(!v.desk.grant.scope.screen);
+    assert!(v.run(vec![event(start)]).is_none());
+    let submit = target(&v, "确认并开始");
+    assert!(matches!(
+        v.run(vec![event(submit)]),
+        Some(Effect::Send(Command::Start { context, scope, .. }, _))
+            if context == v.state.context && !scope.title && !scope.screen
+    ));
+}
+
+#[test]
 fn assistive_text_replacement_is_write_only_scoped_and_cannot_submit() {
     use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
     let mut v = Viewport::layout();

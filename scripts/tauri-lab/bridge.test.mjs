@@ -89,6 +89,44 @@ test('out-of-order visibility cannot undo a more recent hide and disposal releas
   assert.equal(callbacks.size, 0);
 });
 
+test('dispatch binds the visible generation even when a fast reopen overtakes hide', async () => {
+  const { api, calls, callbacks } = context({ register: () => 7 });
+  const seen = [];
+  await api.event.listen('neko-visibility', e => seen.push(e.payload));
+  const emit = (index, payload, epoch) => callbacks.get(77)({
+    index, message: { event: 'neko-visibility', payload, epoch },
+  });
+  const send = kind => api.core.invoke('request', { command: { kind, context: 4 } });
+  const earlier = ['pair', 'acceptPair', 'start'].map(send);
+  emit(2, true, 9);
+  emit(1, false, 8);
+  assert.deepEqual(seen, [false, true]);
+  await Promise.all(earlier);
+  assert.deepEqual(calls.slice(1).map(c => c.args.epoch), [7, 7, 7]);
+  await send('start');
+  assert.equal(calls.at(-1).args.epoch, 9);
+  emit(3, false, 10);
+  await send('pause');
+  assert.equal(calls.at(-1).args.epoch, 10);
+  emit(4, true, 11);
+  await send('pair');
+  assert.deepEqual(seen, [false, true, false, true]);
+  assert.equal(calls.at(-1).args.epoch, 11);
+});
+
+test('a slow channel acknowledgement cannot replace a newer visibility generation', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { api, calls, callbacks } = context({ register: () => promise });
+  const observed = api.event.listen('neko-state', () => {});
+  callbacks.get(77)({ index: 0, message: { event: 'neko-visibility', payload: true, epoch: 12 } });
+  resolve(10);
+  await observed;
+  const command = { kind: 'acceptPair', context: 5 };
+  await api.core.invoke('request', { command });
+  assert.equal(calls.at(-1).args.epoch, 12);
+  assert.deepEqual(command, { kind: 'acceptPair', context: 5 });
+});
+
 test('failed registration releases the callback and never signals a usable window', async () => {
   const { api, calls, callbacks } = context({ register() { throw new Error('offline'); } });
   await assert.rejects(api.event.listen('neko-state', () => {}), /offline/);

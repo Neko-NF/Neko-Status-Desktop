@@ -130,7 +130,14 @@ impl View<'_> {
         enabled: bool,
         selected: Option<bool>,
     ) -> Response {
-        let id = ui.make_persistent_id((self.d.place.page, key));
+        // Keep the navigation anchor stable for Back, but never allow an
+        // old accessibility click to act on a reopened consent form.
+        let anchor = ui.make_persistent_id((self.d.place.page, key));
+        let id = if self.d.sensitive() {
+            anchor.with(self.d.generation)
+        } else {
+            anchor
+        };
         let mut accepted = ui.interact(
             area,
             id,
@@ -147,7 +154,7 @@ impl View<'_> {
         }
         if enabled {
             accepted = accepted.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if self.focus == Some(id) {
+            if self.focus == Some(anchor) {
                 accepted.request_focus();
             }
             if self.d.focus_back && key == "返回" {
@@ -158,7 +165,7 @@ impl View<'_> {
                 accepted.scroll_to_me(None);
             }
             if accepted.clicked() {
-                self.d.place.origin = Some(id);
+                self.d.place.origin = Some(anchor);
                 self.d.info = None;
             }
         }

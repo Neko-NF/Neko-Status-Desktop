@@ -320,6 +320,17 @@ impl Store {
     // The engine blocks changes to locked records except explicit forgetting.
     // That path must remain available even without access to the old vault.
     pub fn write(&self, profile: &Profile) -> Result<(), Issue> {
+        self.write_if(profile, || Ok(()))
+    }
+
+    // A grant may be withdrawn during vault protection, disk checks or
+    // staging. Recheck before making either staged file visible. No UI
+    // lock is held while waiting for the filesystem.
+    pub(crate) fn write_if(
+        &self,
+        profile: &Profile,
+        authorized: impl Fn() -> Result<(), Issue>,
+    ) -> Result<(), Issue> {
         if self.storage_blocked() {
             return Err(Issue::Storage);
         }
@@ -363,9 +374,11 @@ impl Store {
                 recovery = Some(previous.stage(&backup)?);
             }
             previous.excluded = next.excluded;
-            previous.stage(&backup)?.commit(&backup)?;
+            let safe = previous.stage(&backup)?;
+            authorized()?;
+            safe.commit(&backup)?;
         }
-        if let Err(error) = replacement.commit(&self.file) {
+        if let Err(error) = authorized().and_then(|()| replacement.commit(&self.file)) {
             if let Some(restore) = recovery {
                 restore.commit(&backup)?;
             }

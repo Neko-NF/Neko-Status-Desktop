@@ -6,9 +6,15 @@
   const listeners = new Map([['neko-state', new Set()], ['neko-visibility', new Set()]]);
   let channel;
   let lastVisibility = -1;
+  let epoch;
   const core = Object.freeze({
     async invoke(command, args) {
       if (!allowed.has(command)) throw 'denied';
+      // Bind intent at dispatch time. The same WebView can be reused after
+      // a quick hide/reopen, even while an earlier invocation is in flight.
+      if (command === 'request' && args?.command?.kind !== 'read') {
+        args = { ...args, epoch };
+      }
       // A rendered page without the live subscription is not ready.
       if (command === 'interactive') {
         if (!channel) throw 'denied';
@@ -30,13 +36,22 @@
       if (message.event === 'neko-visibility') {
         if (typeof message.payload !== 'boolean') return;
         if (index <= lastVisibility) return;
+        const next = Number.isSafeInteger(message.epoch) ? message.epoch : undefined;
+        if (next < epoch) return;
         lastVisibility = index;
+        // A fast reopen may reach us ahead of its hide. Retire the old
+        // form before allowing listeners to use the new visibility cycle.
+        if (message.payload && next > epoch + 1) {
+          for (const notify of listeners.get('neko-visibility')) notify({ payload: false });
+        }
+        epoch = next;
       }
       const target = listeners.get(message.event);
       if (target) for (const notify of target) notify({ payload: message.payload });
     });
     try {
-      await ipc.invoke('watch_view', { events: '__CHANNEL__:' + id });
+      const initial = await ipc.invoke('watch_view', { events: '__CHANNEL__:' + id });
+      if (lastVisibility < 0) epoch = initial;
     } catch (error) {
       ipc.unregisterCallback(id);
       throw error;

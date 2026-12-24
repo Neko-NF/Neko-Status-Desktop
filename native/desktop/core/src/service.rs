@@ -63,13 +63,14 @@ pub enum Event {
     Stopped,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Control {
     asleep: bool,
     resumes: u64,
     locked: bool,
     session_monitor_unavailable: bool,
     interrupts: u64,
+    dismissals: u64,
     quitting: bool,
     source: Option<ExitSource>,
 }
@@ -80,6 +81,17 @@ impl Control {
     fn admission(self) -> Option<u64> {
         (!self.asleep && !self.locked && !self.session_monitor_unavailable && !self.quitting)
             .then_some(self.interrupts)
+    }
+
+    fn permits(self, observed: Self) -> Result<(), Issue> {
+        if self != observed || self.admission().is_none() {
+            return Err(if self.session_monitor_unavailable {
+                Issue::SessionMonitor
+            } else {
+                Issue::Cancelled
+            });
+        }
+        Ok(())
     }
 }
 
@@ -106,6 +118,11 @@ impl Client {
     pub fn submit(&self, command: Command) -> Result<oneshot::Receiver<Reply>, Issue> {
         let admission = self.control.borrow().admission();
         validate::validate(&command)?;
+        if matches!(command, Command::Hide {}) {
+            // Fence grants immediately, even if the notification has to
+            // wait for older requests or there is no spare inbox slot.
+            self.dismiss();
+        }
         let priority = matches!(
             command,
             Command::Pause {}
@@ -136,6 +153,13 @@ impl Client {
 
     pub async fn request(&self, command: Command) -> Result<Reply, Issue> {
         self.submit(command)?.await.map_err(|_| Issue::Cancelled)
+    }
+
+    /// The native host is minimizing or hiding without a Hide request.
+    /// Retire open forms without pausing an already authorized session.
+    pub fn dismiss(&self) {
+        self.control
+            .send_modify(|c| c.dismissals = c.dismissals.wrapping_add(1));
     }
 
     pub fn suspend(&self, asleep: bool) {

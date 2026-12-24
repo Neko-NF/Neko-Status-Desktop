@@ -28,7 +28,7 @@ pub(crate) struct View {
     label: Option<String>,
     pub(crate) shown: bool,
     withdrawn: bool,
-    epoch: u64,
+    pub(crate) epoch: u64,
     painted: bool,
     pub(crate) channel: Option<Channel<Notice>>,
     pub(crate) place: Option<Place>,
@@ -230,35 +230,33 @@ pub(crate) fn publish(host: &Host, snapshot: &Snapshot) {
         state.channel.clone()
     };
     if let Some(channel) = channel {
-        let _ = channel.send(Notice::State(Box::new(snapshot.clone())));
+        let _ = channel.send(Notice::State {
+            payload: Box::new(snapshot.clone()),
+        });
     }
 }
 
 fn visibility(host: &Host, open: bool) {
-    let channel = {
+    let (channel, epoch) = {
         let mut state = host.view();
         if !state.visibility(open) {
             return;
         }
-        if !open {
-            // A Pair can already be in the inbox while the last published
-            // snapshot still says idle. This shares the IPC admission lock.
-            let context = host.client().latest().context;
-            if host
-                .client()
-                .submit(Command::CancelPair { context })
-                .is_err()
-            {
-                host.pause();
-            }
+        if !open && !state.withdrawn {
+            // Minimize has no preceding Hide request. Signal synchronously
+            // while sharing the admission lock with the IPC handler.
+            host.client().dismiss();
         }
-        state.channel.clone()
+        (state.channel.clone(), state.epoch)
     };
     if !open {
         service::interactive(false);
     }
     if let Some(channel) = channel {
-        let _ = channel.send(Notice::Visibility(open));
+        let _ = channel.send(Notice::Visibility {
+            payload: open,
+            epoch,
+        });
     }
 }
 
@@ -267,6 +265,10 @@ fn discard(app: &AppHandle, host: &Host, label: &str) {
         let mut state = host.view();
         if !state.matches(label) {
             return;
+        }
+        if state.available() {
+            // A renderer can also disappear without a native close event.
+            host.client().dismiss();
         }
         state.detach()
     };
@@ -577,6 +579,72 @@ mod tests {
             assert_eq!(reply.body().is_empty(), !accepted);
             assert_eq!(reply.headers()["cache-control"], "no-store");
             assert_eq!(reply.headers()["x-content-type-options"], "nosniff");
+        }
+    }
+
+    #[test]
+    fn an_old_webview_invocation_cannot_expand_access_on_a_fast_reopen() {
+        use neko_core::{model::Item, validate};
+        use serde_json::json;
+        let mut state = View::default();
+        let label = state.attach();
+        let old = Some(state.epoch);
+        let grants = [
+            Command::Start {
+                context: 1,
+                scope: Default::default(),
+                minutes: 15,
+            },
+            Command::AcceptPair { context: 1 },
+            validate::parse(json!({
+                "kind":"pair", "method":"key", "user":"", "secret":"fixture",
+                "endpoint":"https://example.invalid", "remember":false, "context":1
+            }))
+            .unwrap(),
+        ];
+        let reductions = [
+            Command::Pause {},
+            Command::CancelPair { context: 1 },
+            Command::Forget { context: 1 },
+            Command::Withdraw {
+                context: 1,
+                item: Item::All,
+            },
+        ];
+        for command in &grants {
+            assert!(bridge::admitted(&state, &label, old, command));
+            assert!(!bridge::admitted(&state, &label, None, command));
+        }
+        assert!(state.visibility(false));
+        for command in &grants {
+            assert!(!bridge::admitted(
+                &state,
+                &label,
+                Some(state.epoch),
+                command
+            ));
+        }
+        for command in &reductions {
+            assert!(bridge::admitted(&state, &label, old, command));
+        }
+        assert!(state.visibility(true));
+        for command in &grants {
+            assert!(!bridge::admitted(&state, &label, old, command));
+            assert!(bridge::admitted(&state, &label, Some(state.epoch), command));
+        }
+        for command in &reductions {
+            assert!(bridge::admitted(&state, &label, old, command));
+        }
+        state.detach();
+        let next = state.attach();
+        for command in grants.iter().chain(&reductions) {
+            assert!(!bridge::admitted(
+                &state,
+                &label,
+                Some(state.epoch),
+                command
+            ));
+            assert!(bridge::admitted(&state, &next, Some(state.epoch), command));
         }
     }
 

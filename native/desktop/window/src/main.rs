@@ -164,6 +164,13 @@ impl Host {
         self.redraw();
     }
     fn hide(&mut self, minimized: bool) {
+        if self.visible {
+            self.client.dismiss();
+            self.retire_view(minimized);
+        }
+    }
+
+    fn retire_view(&mut self, minimized: bool) {
         if !self.visible {
             return;
         }
@@ -340,7 +347,8 @@ impl ApplicationHandler<Signal> for Host {
                     v.access(*request, &mut self.desk, &self.snapshot);
                 }
             }
-            Signal::Service(Event::Hide) => self.hide(false),
+            // The service has already fenced the UI for a lock or Hide.
+            Signal::Service(Event::Hide) => self.retire_view(false),
             Signal::Service(Event::Changed(s)) => self.changed(s),
             Signal::Service(Event::Stopped) => unreachable!(),
         }

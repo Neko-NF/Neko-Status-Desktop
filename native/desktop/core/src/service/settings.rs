@@ -24,6 +24,25 @@ impl Actor<'_> {
         Ok(())
     }
 
+    fn save_grant(
+        &mut self,
+        profile: Profile,
+        pending: Option<&Confirmation>,
+    ) -> Result<(), Issue> {
+        if self.session.state.locked_credential {
+            return Err(Issue::Secret);
+        }
+        self.store.write_if(&profile, || {
+            self.signals.borrow().permits(self.power)?;
+            if pending.is_some_and(|held| held.remaining(self.now()) == 0) {
+                return Err(Issue::Stale);
+            }
+            Ok(())
+        })?;
+        self.session.set_profile(profile);
+        Ok(())
+    }
+
     fn pair(&mut self, mut c: PairCommand, answer: &mut Option<Answer>) -> Result<(), Issue> {
         ready(self.session.auth.is_none() && !self.session.state.connecting)?;
         if self.session.state.locked_credential {
@@ -34,6 +53,7 @@ impl Actor<'_> {
             return Err(Issue::Secret);
         }
         c.endpoint = validate::endpoint(&c.endpoint)?;
+        self.signals.borrow().permits(self.power)?;
         let api = self.api.clone()?;
         let work = Box::pin(async move {
             let key = api.pair(&c).await.map_err(|e| e.issue)?;
@@ -77,14 +97,39 @@ impl Actor<'_> {
         }
     }
 
+    fn reduction_floor(&self, context: u64) -> u64 {
+        self.dismissed
+            .filter(|&(_, end)| end == context)
+            .map_or(context, |(start, _)| start)
+    }
+
+    pub(super) fn discard_drafts(&mut self) {
+        if self.session.state.stage.active() {
+            return;
+        }
+        let floor = self.reduction_floor(self.session.state.context);
+        if self.session.auth.is_some() {
+            // The existing device key survives. A Start prepared for this
+            // device before hiding must not survive with it.
+            self.session.state.context += 1;
+        } else {
+            self.invalidate_pair();
+        }
+        self.dismissed = Some((floor, self.session.state.context));
+    }
+
     pub(super) fn finish_pair(&mut self, outcome: Result<Linked, Issue>) {
         let Some(Operation { answer, .. }) = self.pairing.take() else {
             return;
         };
-        let result = outcome.map(|link| {
+        let result = outcome.and_then(|link| {
+            // A native dismissal can race the final poll of the HTTP
+            // response. Never issue a new confirmation after that boundary.
+            let gate = self.signals.borrow();
+            gate.permits(self.power)?;
             // Do not expose the new destination or write a profile here.
             self.confirmation = Some(Confirmation::new(link, self.now()));
-            None
+            Ok(None)
         });
         if result.is_err() {
             self.session.state.connecting = false;
@@ -101,7 +146,7 @@ impl Actor<'_> {
             self.session.state.context += 1;
             return Err(Issue::Stale);
         }
-        let link = pending.link;
+        let link = &pending.link;
         let profile = Profile {
             endpoint: link.origin.clone(),
             key: link.remember.then(|| link.key.clone()),
@@ -110,11 +155,12 @@ impl Actor<'_> {
         if let Err(issue) = self
             .store
             .check_pairing(&self.session.profile)
-            .and_then(|()| self.save(profile, false))
+            .and_then(|()| self.save_grant(profile, Some(&pending)))
         {
             self.session.state.context += 1;
             return Err(issue);
         }
+        let link = pending.link;
         self.session.paired(link.origin, link.key, link.remember);
         Ok(())
     }
@@ -148,14 +194,18 @@ impl Actor<'_> {
         }
         self.session.check_previous(platform::previous())?;
         if self.session.profile.excluded != scope.excluded {
-            self.save(
+            self.save_grant(
                 Profile {
                     excluded: scope.excluded.clone(),
                     ..self.session.profile.clone()
                 },
-                false,
+                None,
             )?;
         }
+        // Serialize only the in-memory grant with lock/dismissal. The
+        // previous-client check and optional save can both take time.
+        let gate = self.signals.borrow();
+        gate.permits(self.power)?;
         self.session.start(scope, minutes, self.now());
         Ok(())
     }
@@ -265,10 +315,13 @@ impl Actor<'_> {
         interrupted: bool,
     ) -> Result<Option<Selection>, Issue> {
         let state = &self.session.state;
-        let floor = if matches!(cmd, Command::Withdraw { .. }) {
-            self.session.granted_at.unwrap_or(state.context)
-        } else {
-            state.context
+        let floor = match cmd {
+            Command::Withdraw { .. } => self
+                .session
+                .granted_at
+                .unwrap_or_else(|| self.reduction_floor(state.context)),
+            Command::Forget { .. } => self.reduction_floor(state.context),
+            _ => state.context,
         };
         if cmd
             .context()
@@ -306,7 +359,7 @@ impl Actor<'_> {
         match cmd {
             Command::Read {} | Command::Exit {} => {}
             Command::Hide {} => {
-                self.invalidate_pair();
+                // Client::submit has already signalled the form boundary.
                 (self.notify)(Event::Hide);
             }
             Command::Recheck {} => {
@@ -439,7 +492,8 @@ impl Actor<'_> {
     ) -> bool {
         let mut revoked = false;
         let mut forgotten = None;
-        let withdrawal_floor = self.session.granted_at.unwrap_or(context);
+        let forgetting_floor = self.reduction_floor(context);
+        let withdrawal_floor = self.session.granted_at.unwrap_or(forgetting_floor);
         // A submitter may have reserved a slot just as the inbox closed.
         // Account for it without waiting indefinitely for a stalled sender.
         let until = tokio::time::Instant::now() + Duration::from_millis(100);
@@ -457,10 +511,10 @@ impl Actor<'_> {
                 command,
                 Command::Pause {} | Command::Forget { .. } | Command::Withdraw { .. }
             );
-            let floor = if matches!(command, Command::Withdraw { .. }) {
-                withdrawal_floor
-            } else {
-                context
+            let floor = match command {
+                Command::Withdraw { .. } => withdrawal_floor,
+                Command::Forget { .. } => forgetting_floor,
+                _ => context,
             };
             let result = if command
                 .context()

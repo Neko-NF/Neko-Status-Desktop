@@ -10,12 +10,12 @@ use serde_json::Value;
 use tauri::{Manager, State, Url, WebviewWindow, ipc::Channel};
 
 #[derive(Serialize)]
-#[serde(tag = "event", content = "payload")]
+#[serde(tag = "event")]
 pub(crate) enum Notice {
     #[serde(rename = "neko-state")]
-    State(Box<Snapshot>),
+    State { payload: Box<Snapshot> },
     #[serde(rename = "neko-visibility")]
-    Visibility(bool),
+    Visibility { payload: bool, epoch: u64 },
 }
 
 pub(crate) fn local(url: &Url) -> bool {
@@ -57,11 +57,22 @@ fn when_hidden(command: &Command) -> bool {
     )
 }
 
+pub(crate) fn admitted(
+    state: &window::View,
+    label: &str,
+    epoch: Option<u64>,
+    command: &Command,
+) -> bool {
+    state.matches(label)
+        && (when_hidden(command) || (state.available() && epoch == Some(state.epoch)))
+}
+
 #[tauri::command]
 pub(crate) async fn request(
     view: WebviewWindow,
     host: State<'_, Host>,
     command: Value,
+    epoch: Option<u64>,
 ) -> Result<Reply, Issue> {
     trusted(&view, &host)?;
     let command = validate::parse(command)?;
@@ -69,12 +80,22 @@ pub(crate) async fn request(
     let client = host.client();
     let pending = {
         let state = host.view();
-        if !state.matches(view.label()) || (!state.available() && !when_hidden(&command)) {
+        if !state.matches(view.label()) {
             return Err(Issue::Cancelled);
         }
         // Keep the visibility decision and bounded, non-blocking enqueue
         // atomic with respect to a native hide. Never await under this lock.
-        client.submit(command)
+        if admitted(&state, view.label(), epoch, &command) {
+            client.submit(command)
+        } else {
+            // The retained WebView still has a working transport. Respond
+            // with a normal refusal so it never reports a lost connection.
+            Err(if state.available() {
+                Issue::Stale
+            } else {
+                Issue::Cancelled
+            })
+        }
     };
     if exiting {
         crate::watch_exit(view.app_handle());
@@ -103,18 +124,18 @@ pub(crate) async fn watch_view(
     view: WebviewWindow,
     host: State<'_, Host>,
     events: Channel<Notice>,
-) -> Result<(), Issue> {
+) -> Result<u64, Issue> {
     trusted(&view, &host)?;
-    let prior = {
+    let (prior, epoch) = {
         let mut state = host.view();
         if !state.matches(view.label()) {
             return Err(Issue::Denied);
         }
-        state.channel.replace(events)
+        (state.channel.replace(events), state.epoch)
     };
     // The last handle sends an end notification. Never hold our lock then.
     drop(prior);
-    Ok(())
+    Ok(epoch)
 }
 
 #[tauri::command]
@@ -226,6 +247,18 @@ mod tests {
         ] {
             assert_eq!(place(raw), Err(Issue::Invalid));
         }
+    }
+
+    #[test]
+    fn visibility_keeps_the_shared_boolean_payload_and_carries_a_private_epoch() {
+        let notice = Notice::Visibility {
+            payload: false,
+            epoch: 7,
+        };
+        assert_eq!(
+            serde_json::to_value(notice).unwrap(),
+            json!({ "event": "neko-visibility", "payload": false, "epoch": 7 })
+        );
     }
 
     #[test]
