@@ -157,6 +157,13 @@ impl Client {
         });
     }
 
+    // No session monitor was available at startup. Keep admission closed
+    // without inventing a lock transition that would hide the first window.
+    #[cfg(windows)]
+    pub(crate) fn no_session_monitor(&self) {
+        self.control.send_modify(|state| state.locked = true);
+    }
+
     pub fn quit(&self, source: Option<ExitSource>) {
         self.control.send_modify(|c| {
             if !c.quitting {

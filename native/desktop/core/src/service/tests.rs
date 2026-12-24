@@ -295,11 +295,13 @@ async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() 
     let (waiting, _) = receive(&listener, "POST /api/v2/status/report ").await;
     c.lock(true);
     let state = status(&c, Stage::Queued).await;
+    assert!(matches!(events.try_recv(), Ok(Event::Hide)));
     assert_eq!(state.receipts[0].outcome, Outcome::Unknown);
     confirm(waiting, OK).await;
     c.lock(false);
     c.suspend(true);
     run(&c, Command::Read {}).await;
+    assert!(matches!(events.try_recv(), Ok(Event::Hide)));
     let count = c.latest().samples.len();
     c.suspend(false);
     timeout(BUDGET, async {
@@ -406,6 +408,41 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
     }
     c.quit(None);
     assert!(signals.borrow().quitting);
+}
+
+#[tokio::test]
+async fn a_full_queue_cannot_preserve_a_draft_across_a_system_interrupt() {
+    let _guard = HOST.lock().await;
+    for sleep in [false, true] {
+        let dir = tempdir().unwrap();
+        let owner = Arc::new(OnceLock::<Client>::new());
+        let handle = owner.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let service = service(dir.path(), move |event| match event {
+            Event::Changed(s) if s.revision == 1 => {
+                let c = handle.get().unwrap();
+                for _ in 0..40 {
+                    drop(c.submit(Command::Cancel {}).unwrap());
+                }
+                assert!(matches!(c.submit(Command::Hide {}), Err(Issue::Busy)));
+                if sleep {
+                    c.suspend(true);
+                    c.suspend(false);
+                } else {
+                    c.lock(true);
+                    c.lock(false);
+                }
+            }
+            Event::Hide => {
+                let _ = tx.send(());
+            }
+            _ => {}
+        });
+        assert!(owner.set(service.client.clone()).is_ok());
+        run(&service.client, Command::Recheck {}).await;
+        assert_eq!(timeout(BUDGET, rx.recv()).await.unwrap(), Some(()));
+        service.close(None);
+    }
 }
 
 #[tokio::test]

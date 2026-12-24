@@ -1,9 +1,6 @@
 //! Session notifications stay live when neither desktop has a visible window.
 //! A non-activating top-level HWND also receives power broadcasts.
-use crate::{
-    model::{Command, Issue},
-    service::Client,
-};
+use crate::{model::Issue, service::Client};
 use std::{
     cell::{Cell, RefCell},
     ptr::{null, null_mut},
@@ -95,28 +92,16 @@ struct Observer {
 impl Observer {
     fn receive(&self, command: Transition) {
         match command {
-            Transition::Shutdown => {
-                self.client.quit(None);
-                return;
-            }
+            Transition::Shutdown => self.client.quit(None),
             Transition::Sleep(asleep) => {
-                if self.asleep.replace(asleep) == asleep {
-                    return;
-                }
-                self.client.suspend(asleep);
-                if !asleep {
-                    return;
+                if self.asleep.replace(asleep) != asleep {
+                    self.client.suspend(asleep);
                 }
             }
             Transition::Lock(locked) => {
                 self.client.lock(locked || !self.registered);
-                if !locked {
-                    return;
-                }
             }
         }
-        // Discard any password sheet and avoid exposing it on resume.
-        let _ = self.client.submit(Command::Hide {});
     }
 }
 
@@ -208,7 +193,7 @@ pub fn observe(client: Client, reveal: Option<Box<dyn Fn()>>) -> Result<(), Issu
         (module, hwnd, registered)
     };
     if !registered {
-        client.lock(true);
+        client.no_session_monitor();
     }
     OBSERVER.with(|slot| {
         slot.replace(Some(Observer {

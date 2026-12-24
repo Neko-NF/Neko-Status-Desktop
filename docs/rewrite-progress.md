@@ -167,3 +167,8 @@
 - [首轮 Windows 短测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51649469851)通过两份二进制的身份门禁，PDH 首次读取失败，没有可用数据。增加构建前自测，连续检查当前 PowerShell 的三次快照，错误仅允许固定阶段编号和计数器状态码。两组 PowerShell 合成测试各 32 与 31 项通过。
 - [第二轮预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51650886759)在首次读取时发现空名或重名。按[微软说明](https://learn.microsoft.com/windows/win32/perfctrs/handling-duplicate-instance-names)为支持的系统选用带 PID 的 Process V2，继续拒收重复或缺失行。老系统保留 Process，不更改系统计数器设置。新增外部浏览器、WebView2 和控制台带后缀回归。PowerShell 31 + 35、Node 7 项通过。部署端未结问题检查未完成。
 - [Process V2 预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51651484258)在第 0 列注册被系统拒绝，错误码 0xC0000BB9。改为同一次 PerfProc 原始枚举读取所有进程行，保留启动计数、百分比的 100 ns 分子、时钟和进程树口径。已替换原互操作编译测试并加入同名、重复、空字段与大整数精度检查，32 + 39 + 7 项通过。额外的 CIM 读取和汇总用时仍须看实际采样覆盖。部署端未结问题检查未完成。
+
+## 同时撤回与系统中断
+
+- 独立复核发现快速撤回两项、改主题后立即撤回可能被旧快照挡住。两套后台均已按[本次授权](rewrite/rust-service.md)限定可接受的连续撤回。跨授权、移除配对和未来编号仍会拒绝。另修复 Rust 命令队列占满时系统锁屏和休眠可能漏清草稿。
+- 106 项 Linux、112 项 Windows GNU 目标在 Wine 下、双目标严格 Clippy、124 项窗口及后台测试通过。新增锁屏隐藏事件后旧流程先失败，再补齐两次隐藏断言并保留退出验证。部署端未结问题检查未完成。

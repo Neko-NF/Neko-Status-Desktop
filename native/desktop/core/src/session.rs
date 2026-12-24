@@ -19,6 +19,9 @@ pub(crate) struct Session {
     pub state: Snapshot,
     pub profile: Profile,
     pub auth: Option<Auth>,
+    // An earlier view can only narrow this exact grant. Theme/interval
+    // edits and partial revocations can advance context before UI repaint.
+    pub granted_at: Option<u64>,
     next: Option<u64>,
     deadline: Option<u64>,
     attempts: u8,
@@ -88,6 +91,7 @@ impl Session {
             state,
             profile,
             auth,
+            granted_at: None,
             next: None,
             deadline: None,
             attempts: 0,
@@ -122,6 +126,7 @@ impl Session {
     }
 
     pub fn paired(&mut self, endpoint: String, key: Zeroizing<String>, remember: bool) {
+        self.granted_at = None;
         self.auth = Some(Auth {
             key,
             endpoint: endpoint.clone(),
@@ -140,6 +145,7 @@ impl Session {
 
     pub fn forget_local(&mut self) {
         self.halt(Stage::Local);
+        self.granted_at = None;
         self.auth = None;
         self.profile.key = None;
         self.state.paired = false;
@@ -178,6 +184,7 @@ impl Session {
         self.state.until = (span > 0).then(|| time.wall.saturating_add(span));
         self.state.scope = scope;
         self.state.context += 1;
+        self.granted_at = Some(self.state.context);
         self.state.stage = Stage::Queued;
         self.state.issue = None;
         self.queue(0, time);

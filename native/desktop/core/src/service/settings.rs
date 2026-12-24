@@ -254,7 +254,15 @@ impl Actor<'_> {
         interrupted: bool,
     ) -> Result<Option<Selection>, Issue> {
         let state = &self.session.state;
-        if cmd.context().is_some_and(|c| c != state.context) {
+        let floor = if matches!(cmd, Command::Withdraw { .. }) {
+            self.session.granted_at.unwrap_or(state.context)
+        } else {
+            state.context
+        };
+        if cmd
+            .context()
+            .is_some_and(|c| !(floor..=state.context).contains(&c))
+        {
             return Err(Issue::Stale);
         }
         let reducing = matches!(
@@ -411,6 +419,7 @@ impl Actor<'_> {
     ) -> bool {
         let mut revoked = false;
         let mut forgotten = None;
+        let withdrawal_floor = self.session.granted_at.unwrap_or(context);
         // A submitter may have reserved a slot just as the inbox closed.
         // Account for it without waiting indefinitely for a stalled sender.
         let until = tokio::time::Instant::now() + Duration::from_millis(100);
@@ -428,7 +437,15 @@ impl Actor<'_> {
                 command,
                 Command::Pause {} | Command::Forget { .. } | Command::Withdraw { .. }
             );
-            let result = if command.context().is_some_and(|shown| shown != context) {
+            let floor = if matches!(command, Command::Withdraw { .. }) {
+                withdrawal_floor
+            } else {
+                context
+            };
+            let result = if command
+                .context()
+                .is_some_and(|shown| !(floor..=context).contains(&shown))
+            {
                 Err(Issue::Stale)
             } else {
                 match command {

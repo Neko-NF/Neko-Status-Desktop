@@ -164,6 +164,32 @@ test('one sender. Late server success after pause is explicitly unknown, withdra
   assert.equal(f.state().scope.title, false);
 });
 
+test('one displayed grant permits consecutive reductions but cannot modify its successor', async () => {
+  for (const item of ['screen','all']) {
+    const f = fixture({ saved:true });
+    await f.start();
+    const context = f.state().context;
+    const change = await f.edit('settings', { prefs:{ ...DEFAULTS, theme:'dark' } });
+    assert.equal(change.issue, undefined);
+    assert.ok(change.state.context > context);
+    const one = await f.send('withdraw', { context, item:'title' });
+    assert.equal(one.issue, undefined);
+    assert.equal(one.state.scope.screen, true);
+    assert.equal((await f.send('forget', { context })).issue, 'stale');
+    const two = await f.send('withdraw', { context, item });
+    assert.equal(two.issue, undefined);
+    assert.equal(two.state.scope.title || two.state.scope.screen, false);
+    assert.equal(two.state.stage, item === 'all' ? 'paused' : 'queued');
+    assert.equal((await f.send('withdraw', { context, item:'all' })).state.stage, 'paused');
+    await f.start();
+    for (const old of [context, two.state.context, f.state().context + 1]) {
+      assert.equal((await f.send('withdraw', { context:old, item:'all' })).issue, 'stale');
+      assert.deepEqual(f.state().scope, grant);
+      assert.equal(f.state().stage, 'queued');
+    }
+  }
+});
+
 test('expiry is checked at every async boundary on either clock, even before a timer can run', async () => {
   for (const clock of ['wall', 'mono'] as const) {
     const f = fixture({ saved: true });

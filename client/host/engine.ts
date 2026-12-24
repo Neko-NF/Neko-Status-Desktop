@@ -67,6 +67,7 @@ export class Engine {
   private serial = 0;
   private sampleAt = 0;
   private deadline = Infinity;
+  private grantedAt?: number;
   private due = Infinity;
   private readonly retryByOrigin = new Map<string, number>();
   private get limitedUntil() { return this.retryByOrigin.get(this.s.endpoint) ?? 0; }
@@ -328,6 +329,7 @@ export class Engine {
       if (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until) throw new Fault('stale');
       const { auth, remember } = pending;
       this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null });
+      this.grantedAt = undefined;
       this.auth = auth;
       this.failures = 0;
       Object.assign(this.s, { paired: true, saved: remember, stage: 'ready', endpoint: auth.endpoint,
@@ -356,6 +358,7 @@ export class Engine {
   private forget() {
     this.dropPair();
     this.halt('paused');
+    this.grantedAt = undefined;
     this.auth = null;
     this.profile.key = null;
     Object.assign(this.s, { stage: 'local', paired: false, lastAck: null, receipts: [],
@@ -385,6 +388,7 @@ export class Engine {
     }
     this.s.scope = structuredClone(cmd.scope);
     this.s.context++;
+    this.grantedAt = this.s.context;
     this.s.stage = 'queued';
     this.s.issue = null;
     const ms = cmd.minutes * 60_000;
@@ -418,7 +422,12 @@ export class Engine {
       if (this.stopped) throw new Fault('cancelled');
       this.expirePair();
       this.expired();
-      if ('context' in c && c.context !== this.s.context) throw new Fault('stale');
+      if ('context' in c) {
+        // A partially revoked grant may share a frame with a theme change.
+        // Permit only narrowing the very same grant, even after a pause.
+        const first = c.kind === 'withdraw' ? this.grantedAt ?? this.s.context : this.s.context;
+        if (c.context < first || c.context > this.s.context) throw new Fault('stale');
+      }
       switch (c.kind) {
         case 'read': break;
         case 'recheck':
@@ -526,6 +535,7 @@ export class Engine {
     this.dropPair();
     this.halt('paused');
     this.host.updater.stop();
+    this.grantedAt = undefined;
     this.auth = null;
     this.quitting = Promise.resolve().then(async () => {
       if (auth && source) {

@@ -282,6 +282,10 @@ impl Actor<'_> {
                     self.stop_report(now);
                     if self.power.interrupts != control.interrupts {
                         self.invalidate_pair();
+                        // Do not rely on a spare command slot to hide drafts.
+                        // The interrupt generation survives a lock/unlock
+                        // or suspend/resume coalesced into one notification.
+                        (self.notify)(Event::Hide);
                     } else {
                         self.cancel_pair();
                     }
@@ -406,6 +410,83 @@ mod tests {
             current
         ));
         response.try_recv().unwrap()
+    }
+
+    #[test]
+    fn successive_withdrawals_from_one_frame_cannot_cross_another_grant() {
+        for second in [Item::Screen, Item::All] {
+            let (_dir, mut owner) = idle();
+            owner.session.paired(
+                "https://example.invalid".into(),
+                Zeroizing::new("fixture".into()),
+                false,
+            );
+            let full = Scope {
+                title: true,
+                screen: true,
+                excluded: vec![],
+            };
+            owner.session.start(full.clone(), 0, owner.now());
+            let context = owner.session.state.context;
+            let mut prefs = owner.session.state.prefs;
+            prefs.theme = Theme::Dark;
+            let change = dispatch(&mut owner, Command::Settings { prefs, context }, Some(0));
+            assert!(change.issue.is_none() && change.state.context > context);
+            let first = dispatch(
+                &mut owner,
+                Command::Withdraw {
+                    item: Item::Title,
+                    context,
+                },
+                Some(0),
+            );
+            assert!(first.issue.is_none() && !first.state.scope.title && first.state.scope.screen);
+            assert_eq!(
+                dispatch(&mut owner, Command::Forget { context }, Some(0)).issue,
+                Some(Issue::Stale)
+            );
+            let later = dispatch(
+                &mut owner,
+                Command::Withdraw {
+                    item: second,
+                    context,
+                },
+                Some(0),
+            );
+            assert_eq!(later.issue, None);
+            assert!(!later.state.scope.title && !later.state.scope.screen);
+            assert_eq!(later.state.stage.active(), second != Item::All);
+            let all = dispatch(
+                &mut owner,
+                Command::Withdraw {
+                    item: Item::All,
+                    context,
+                },
+                Some(0),
+            );
+            assert!(all.issue.is_none() && all.state.stage == Stage::Paused);
+            owner.session.start(full, 15, owner.now());
+            for old in [
+                context,
+                later.state.context,
+                owner.session.state.context + 1,
+            ] {
+                let stale = dispatch(
+                    &mut owner,
+                    Command::Withdraw {
+                        item: Item::All,
+                        context: old,
+                    },
+                    Some(0),
+                );
+                assert_eq!(stale.issue, Some(Issue::Stale));
+                assert!(
+                    stale.state.stage.active()
+                        && stale.state.scope.title
+                        && stale.state.scope.screen
+                );
+            }
+        }
     }
 
     #[test]
