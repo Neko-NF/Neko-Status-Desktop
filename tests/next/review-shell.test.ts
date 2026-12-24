@@ -5,6 +5,7 @@ import { Engine, type Environment } from '../../client/host/engine';
 import { collect, type CaptureSource } from '../../client/host/privacy';
 import { Protocol } from '../../client/host/protocol';
 import { windows } from '../../client/host/windows';
+import { loginItem } from '../../client/host/startup';
 import { DEFAULTS, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
 
@@ -316,4 +317,170 @@ test('an outstanding lifecycle acknowledgement cannot re-arm an overdue sampling
   assert.equal(f.engine.delay(), Infinity);
   pending.resolve();
   await stop;
+});
+
+test('login item conflicts and unreadable registrations stay distinct from a missing entry', async () => {
+  const { env } = local();
+  let current: ReturnType<Environment['getStartup']> = 'other';
+  let writes = 0;
+  env.getStartup = () => current;
+  env.setStartup = enabled => { writes++; return current = enabled; };
+  const engine = new Engine(env);
+  const recheck = async () => (await engine.request({kind:'recheck'})).state;
+  const change = (enabled: boolean) => engine.request({kind:'startup',enabled});
+  assert.equal(engine.snapshot().startupProblem, 'other');
+  assert.equal((await change(false)).issue, 'storage');
+  assert.equal(writes, 0);
+  current = 'unavailable';
+  assert.equal((await recheck()).startupProblem, 'unavailable');
+  assert.equal((await change(true)).issue, 'storage');
+  assert.equal(writes, 0);
+  current = false;
+  const available = await recheck();
+  assert.equal(available.startup, false);
+  assert.equal(available.storageWarning, false); // the local profile was healthy
+  assert.ok(!Object.hasOwn(available, 'startupProblem'));
+  assert.equal((await change(true)).state.startup, true);
+  assert.equal((await change(false)).state.startup, false);
+  assert.equal(writes, 2);
+
+  // Replacement during a write must be visible even when the setter fails.
+  env.setStartup = () => { current = 'other'; throw new Fault('storage'); };
+  const replaced = await change(true);
+  assert.equal(replaced.issue, 'storage');
+  assert.equal(replaced.state.startupProblem, 'other');
+  assert.equal(replaced.state.storageWarning, false);
+  env.getStartup = () => { throw new Error('synthetic path'); };
+  assert.equal(new Engine(env).snapshot().startupProblem, 'unavailable');
+  assert.doesNotMatch(JSON.stringify(await recheck()), /synthetic path/);
+});
+
+test('an isolated or non-Windows session never inspects or edits login settings', async () => {
+  const { env } = local();
+  for (const windows of [false, true]) {
+    let calls = 0;
+    const engine = new Engine({...env, windows, isolated:windows,
+      getStartup() { ++calls; return true; }, setStartup() { ++calls; return true; },
+    });
+    const { state } = await engine.request({ kind:'recheck' });
+    assert.equal(state.startup, false);
+    assert.ok(!Object.hasOwn(state,'startupProblem'));
+    assert.equal((await engine.request({kind:'startup',enabled:true})).issue,'unavailable');
+    assert.equal(calls, 0);
+  }
+});
+
+test('Win32 login values require the same complete REG_SZ before and after an edit', t => {
+  if (process.platform !== 'win32') t.mock.property(process, 'platform', 'win32');
+  if (process.arch !== 'x64') t.mock.property(process, 'arch', 'x64');
+  const exe = 'C:\\Neko 试用\\NekoNextElectron.exe';
+  const path = t.mock.property(process, 'execPath', exe);
+  const owned = Buffer.from('"' + exe + '" --background\0', 'utf16le');
+  const foreign = Buffer.from('"D:\\Other\\NekoNextElectron.exe" --background\0', 'utf16le');
+  const slot = { bytes: null as Buffer | null, type: 1, denied: false, key: false, linked: false,
+    raced: false, changed: false, replaced: false, writeError: 0, writes: 0, open: 0 };
+  const api = {load: () => ({func(_: string, call: string) {
+    return (...args: unknown[]) => {
+      const buffer = (i: number) => {
+        const b = args[i];
+        assert.ok(Buffer.isBuffer(b));
+        return b;
+      };
+      switch (call) {
+        case 'RegOpenKeyExW': case 'RegCreateKeyExW': {
+          if (slot.denied) return 5;
+          const creating = call === 'RegCreateKeyExW';
+          if (!creating) assert.equal(args[2], 8); // REG_OPTION_OPEN_LINK
+          const flags = Number(args[creating ? 5 : 3]);
+          assert.ok(flags & 0x100); // fixed 64-bit view
+          if (args[1] === 'Run') {
+            if (!slot.key && !creating) return 2;
+            if (slot.changed && (flags & 2)) slot.bytes = foreign;
+            slot.key = true;
+          }
+          if (creating) buffer(8).writeUInt32LE(slot.raced ? 2 : 1);
+          buffer(creating ? 7 : 4).writeBigUInt64LE(BigInt(++slot.open));
+          return 0;
+        }
+        case 'RegCloseKey': --slot.open; return 0;
+        case 'RegQueryValueExW': {
+          if (args[1] === 'SymbolicLinkValue') {
+            if (!slot.linked) return 2;
+            buffer(3).writeUInt32LE(6);
+            return 0;
+          }
+          assert.equal(args[1], 'NekoNextElectron');
+          if (!slot.bytes) return 2;
+          buffer(3).writeUInt32LE(slot.type);
+          buffer(5).writeUInt32LE(slot.bytes.length);
+          if (slot.bytes.length > buffer(4).length) return 234;
+          slot.bytes.copy(buffer(4));
+          return 0;
+        }
+        case 'RegSetValueExW': case 'RegDeleteValueW':
+          ++slot.writes;
+          assert.equal(args[1], 'NekoNextElectron');
+          if (slot.writeError) return slot.writeError;
+          if (call === 'RegSetValueExW') {
+            assert.equal(args[3], 1);
+            assert.equal(args[5], owned.length);
+            assert.deepEqual(buffer(4), owned);
+            slot.bytes = slot.replaced ? foreign : buffer(4);
+          } else slot.bytes = null;
+          return 0;
+        default: return assert.fail(call);
+      }
+    };
+  }})};
+  const ffi = api as unknown as Parameters<typeof loginItem>[0];
+  const env = t.mock.property(process, 'env', { NEKO_NEXT_HOME:'C:\\Fixture' });
+  assert.throws(() => loginItem(ffi), Fault);
+  env.mock.mockImplementation({});
+  const item = loginItem(ffi);
+  assert.equal(item.read(), false);
+  assert.equal(item.set(false), false);
+  assert.equal(slot.key, false);
+  assert.equal(item.set(true), true);
+  assert.equal(item.set(true), true);
+  assert.equal(item.read(), true);
+  assert.equal(item.set(false), false);
+  assert.equal(slot.writes, 2);
+  for (const [type, bytes] of [[1, foreign], [1, Buffer.from(exe + ' --background\0', 'utf16le')],
+      [1, owned.subarray(0, -2)], [1, Buffer.concat([owned, Buffer.alloc(2)])],
+      [1, Buffer.alloc(530)], [2, owned], [3, owned]] as const) {
+    Object.assign(slot, { type, bytes });
+    assert.equal(item.read(), 'other');
+    assert.throws(() => item.set(false), Fault);
+    assert.throws(() => item.set(true), Fault);
+  }
+  Object.assign(slot, { type:1, bytes:owned, changed:true });
+  assert.throws(() => item.set(false), Fault);
+  assert.equal(item.read(), 'other');
+  slot.linked = true;
+  assert.equal(item.read(), 'unavailable');
+  assert.throws(() => item.set(true), Fault);
+  slot.linked = false;
+  slot.denied = true;
+  assert.equal(item.read(), 'unavailable');
+  assert.throws(() => item.set(false), Fault);
+  assert.equal(slot.writes, 2);
+  Object.assign(slot, { changed:false, denied:false, bytes:null, writeError:5 });
+  assert.throws(() => item.set(true), Fault);
+  assert.equal(item.read(), false);
+  Object.assign(slot, { key:false, raced:true, writeError:0 });
+  assert.throws(() => item.set(true), Fault);
+  assert.equal(slot.writes, 3);
+  Object.assign(slot, { raced:false, replaced:true });
+  assert.throws(() => item.set(true), Fault);
+  assert.equal(item.read(), 'other');
+  assert.equal(slot.writes, 4);
+
+  const token = 'C:\\Neko\\NekoNextElectron.exe';
+  path.mock.mockImplementation(token);
+  slot.bytes = Buffer.from(token + ' --background\0', 'utf16le');
+  assert.equal(item.read(), 'other'); // current executable moved
+  const previous = loginItem(ffi);
+  assert.equal(previous.read(), true); // old Electron single-token command
+  assert.equal(previous.set(false), false);
+  assert.equal(slot.open, 0);
 });

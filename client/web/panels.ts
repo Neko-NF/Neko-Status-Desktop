@@ -22,6 +22,21 @@ const symbols = { system:'system', light:'sun', dark:'moon' } as const;
 const channels = { stable:'稳定版', beta:'测试版', nightly:'每日构建' };
 const engines = { electron: 'Electron', tauri: 'Rust · Tauri', native: 'Rust' };
 
+function startupOption(s: Snapshot) {
+  if (!s.windows || s.isolated) return '';
+  if (s.startupProblem) {
+    const reason = s.startupProblem === 'other'
+      ? '同名登录项已被占用。请先在原安装中关闭，或检查自定义启动项。'
+      : '无法读取登录项。请检查当前账户的权限后再试。';
+    return `<label class="option startup-locked" for="startup">
+      <input type="checkbox" id="startup" disabled hidden>
+      <span class="grow"><b>登录 Windows 时启动</b><small class="warning">${reason}</small></span>${icon('lock',17)}
+    </label>${button('recheck-startup','重新检查登录项','inline','retry',16)}`;
+  }
+  return callout('startup','登录 Windows 时启动',s.trayUnavailable ?
+    '托盘不可用时将显示窗口，不会自动分享。' : '进入托盘，不会自动分享。','switch',s.startup);
+}
+
 export function preferences(s: Snapshot) {
   if (s.storageBlocked) return `<section>
     <h2 class="section-name">原设置未完整读取</h2>
@@ -56,8 +71,7 @@ export function preferences(s: Snapshot) {
       ${THEMES.map(x => `<button id="theme-${x}" type="button" data-action="theme" data-value="${x}" aria-pressed="${x === s.prefs.theme}">${icon(symbols[x],16)}${themes[x]}</button>`).join('')}
     </div>
     ${callout('reduced','减少动态效果','同时尊重系统中的减少动态设置。','switch',s.prefs.reduced)}
-    ${s.windows && !s.isolated ? callout('startup','登录 Windows 时启动',s.trayUnavailable
-      ? '托盘不可用时将显示窗口，不会自动分享。' : '进入托盘，不会自动分享。','switch',s.startup) : ''}
+    ${startupOption(s)}
   </section>
   <section>
     <h2 class="section-name">Neko Next</h2>

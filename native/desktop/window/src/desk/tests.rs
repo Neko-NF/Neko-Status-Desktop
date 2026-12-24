@@ -279,6 +279,13 @@ fn visual_states_use_the_real_rasterizer() {
     v.capture("offline-small");
     v.desk.enter(Preferences, &v.state);
     v.capture("settings-small");
+    v.size = [520, 760];
+    v.state.windows = true;
+    v.state.storage_warning = false;
+    v.state.startup_problem = Some(StartupProblem::Other);
+    v.capture("startup-other");
+    v.state.startup_problem = Some(StartupProblem::Unavailable);
+    v.capture("startup-blocked");
     v.desk.reset();
     v.size = [520, 716];
     v.state = disconnected(192_000);
@@ -1412,4 +1419,63 @@ fn invisible_process_names_require_correction_before_leaving_the_trial() {
     assert!(v.click("添加").is_none());
     assert_eq!(v.desk.trial.scope.excluded, ["工作笔记.exe"]);
     assert!(v.desk.trial.rule.is_empty());
+}
+
+#[test]
+fn an_ambiguous_login_item_allows_rechecking_but_never_editing() {
+    let mut v = Viewport::layout();
+    v.ctx.enable_accesskit();
+    v.state.windows = true;
+    v.size = [420, 900];
+    v.desk.enter(Preferences, &v.state);
+    for (problem, reason) in [
+        (StartupProblem::Other, "同名登录项已被占用"),
+        (StartupProblem::Unavailable, "无法读取登录项"),
+    ] {
+        v.state.startup_problem = Some(problem);
+        v.idle();
+        assert!(!v.at("登录 Windows 时启动").1);
+        assert!(format!("{:?}", v.tree).contains(reason));
+        assert!(matches!(
+            v.click("重新检查登录项"),
+            Some(Effect::Send(Command::Recheck {}, Finish::Stay))
+        ));
+    }
+    v.desk.busy = true;
+    v.idle();
+    v.state.startup_problem = None;
+    v.state.startup = true;
+    v.desk
+        .complete(v.desk.generation, Finish::Stay, answer(&v.state));
+    v.idle();
+    let focused = |v: &Viewport| {
+        let tree = v.tree.as_ref().unwrap();
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label())
+            .map(str::to_owned)
+    };
+    assert_eq!(focused(&v).as_deref(), Some("登录 Windows 时启动"));
+    assert!(matches!(
+        v.click("登录 Windows 时启动"),
+        Some(Effect::Send(
+            Command::Startup { enabled: false },
+            Finish::LoginItem
+        ))
+    ));
+    v.desk.busy = true;
+    v.idle();
+    v.state.startup_problem = Some(StartupProblem::Other);
+    v.state.startup = false;
+    let mut rejected = answer(&v.state);
+    rejected.issue = Some(Issue::Storage);
+    v.desk
+        .complete(v.desk.generation, Finish::LoginItem, rejected);
+    v.idle();
+    assert!(v.desk.info.unwrap().0.contains("未能更改登录项"));
+    assert_eq!(focused(&v).as_deref(), Some("重新检查登录项"));
+    v.state.isolated = true;
+    v.idle();
+    assert!(!v.desk.hits.iter().any(|(name, _, _)| name.contains("登录")));
 }

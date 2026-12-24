@@ -97,6 +97,7 @@ impl Default for TrialData {
 #[derive(Clone, Copy)]
 pub enum Finish {
     Stay,
+    LoginItem,
     Verified,
     Linked,
     Installer,
@@ -339,8 +340,15 @@ impl Desk {
         self.accepting = false;
         // A saving row is briefly disabled. Return to it on either outcome
         // unless the user navigated away or has already focused another control.
-        self.recover_choice = matches!(after, Finish::Stay) && self.place.page == Preferences;
+        self.recover_choice =
+            matches!(after, Finish::Stay | Finish::LoginItem) && self.place.page == Preferences;
         if let Some(err) = reply.issue {
+            if matches!(after, Finish::LoginItem)
+                && matches!(err, Issue::Storage | Issue::Unavailable)
+            {
+                self.warn("未能更改登录项。请核对 Windows 启动应用设置和账户权限。");
+                return None;
+            }
             if self.place.page == Forget && matches!(err, Issue::Storage | Issue::Secret) {
                 // Forget revokes the in-memory context before attempting the
                 // disk write. Do not replace that failure with a stale notice.
@@ -361,7 +369,7 @@ impl Desk {
             return None;
         }
         match after {
-            Finish::Stay => {}
+            Finish::Stay | Finish::LoginItem => {}
             Finish::Verified => {
                 if self.place.page == Pair
                     && reply.state.connecting

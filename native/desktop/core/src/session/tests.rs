@@ -20,7 +20,7 @@ fn linked() -> Session {
         Runtime::Native,
         "Fixture".into(),
         true,
-        false,
+        Ok(false),
         Previous::Clear,
         Readout {
             profile: Profile {
@@ -329,4 +329,38 @@ fn a_new_grant_and_its_preflight_never_reuse_the_last_protected_receipt() {
     assert_eq!(s.state.last_ack, Some(after(5400).wall));
     s.forget_local();
     assert!(!s.state.before_report);
+}
+
+#[test]
+fn startup_refresh_clears_obsolete_ownership_and_read_errors() {
+    let mut session = linked();
+    for reading in [
+        Ok(true),
+        Err(StartupProblem::Other),
+        Err(StartupProblem::Unavailable),
+        Ok(false),
+        Ok(true),
+    ] {
+        session.set_startup(reading);
+        let snapshot = session.snapshot(START);
+        assert_eq!(snapshot.startup, reading == Ok(true));
+        assert_eq!(snapshot.startup_problem, reading.err());
+        assert!(!snapshot.storage_warning);
+    }
+}
+
+#[test]
+fn startup_problem_wire_is_optional_and_contains_only_a_category() {
+    let original = serde_json::to_value(linked().snapshot(START)).unwrap();
+    assert!(!original.as_object().unwrap().contains_key("startupProblem"));
+    for category in ["other", "unavailable"] {
+        let mut value = original.clone();
+        value["startupProblem"] = category.into();
+        let snapshot: Snapshot = serde_json::from_value(value.clone()).unwrap();
+        assert!(!snapshot.startup);
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), value);
+    }
+    let mut invalid = original;
+    invalid["startupProblem"] = "private path".into();
+    assert!(serde_json::from_value::<Snapshot>(invalid).is_err());
 }

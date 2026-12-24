@@ -1,6 +1,6 @@
 import {
   active, emptyUpdate, HISTORY, RECEIPTS, SAMPLE_MS, type Command, type PairCommand, type Receipt, type Reply,
-  type Sample, type Snapshot, type Update,
+  type Sample, type Snapshot, type StartupProblem, type Update,
 } from '../shared/model';
 import { endpoint, Fault, issueOf, parse } from '../shared/validate';
 import { collect, example, type CaptureSource } from './privacy';
@@ -22,7 +22,7 @@ export interface Environment {
   sample(at: number): Sample;
   power(): Power;
   previous(): Snapshot['previous'];
-  getStartup(): boolean;
+  getStartup(): boolean | StartupProblem;
   setStartup(value: boolean): boolean;
   notify(state: Snapshot): void;
   hide(): void;
@@ -107,12 +107,22 @@ export class Engine {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
       windows: host.windows, device: host.device, previous: this.previous(),
       ...(host.isolated ? {isolated:true} : {}),
-      prefs: profile.prefs, startup: host.getStartup(), legacy, priorFeatures, storageWarning: warning, storageBlocked,
+      prefs: profile.prefs, startup: false, legacy, priorFeatures, storageWarning: warning, storageBlocked,
       paired: !!this.auth, saved: !!this.auth || locked, canSave: host.canSave, connecting: false,
       lockedCredential: locked, endpoint: profile.endpoint, stage: this.auth ? 'ready' : 'local',
       scope: { screen: false, title: false, excluded: profile.excluded },
       until: null, nextAt: null, lastAck: null, issue: null, receipts: [], samples: [], update: emptyUpdate(),
     };
+    this.refreshStartup();
+  }
+
+  private refreshStartup() {
+    if (!this.s.windows || this.s.isolated) return;
+    let status: boolean | StartupProblem;
+    try { status = this.host.getStartup(); } catch { status = 'unavailable'; }
+    this.s.startup = status === true;
+    if (typeof status === 'boolean') delete this.s.startupProblem;
+    else this.s.startupProblem = status;
   }
 
   snapshot(): Snapshot {
@@ -500,6 +510,7 @@ export class Engine {
   // Never let the renderer select an arbitrary OS verb or target. The command
   // must survive validation in the trusted host even if preload was bypassed.
   async request(value: unknown): Promise<Reply> {
+    let loginEdit = false;
     try {
       const c = parse(value);
       if (this.stopped) throw new Fault('cancelled');
@@ -519,8 +530,10 @@ export class Engine {
           if (this.auth && !active(this.s.stage) && this.canPair()) this.formVisible = true;
           break;
         case 'recheck':
-          if (active(this.s.stage)) this.alone();
-          else {
+          this.refreshStartup();
+          if (active(this.s.stage)) {
+            if (this.alone()) this.notify();
+          } else {
             this.s.previous = this.previous();
             if (this.s.previous === 'clear' && this.s.issue === 'legacy') this.s.issue = null;
             this.notify();
@@ -587,9 +600,16 @@ export class Engine {
         }
         case 'startup':
           if (!this.s.windows || this.s.isolated) throw new Fault('unavailable');
-          this.s.startup = this.host.setStartup(c.enabled);
+          loginEdit = true;
+          this.refreshStartup();
+          if (this.s.startupProblem) throw new Fault('storage');
+          if (this.s.startup !== c.enabled) {
+            try {
+              if (this.host.setStartup(c.enabled) !== c.enabled) throw new Fault('storage');
+            } finally { this.refreshStartup(); }
+          }
+          if (this.s.startupProblem || this.s.startup !== c.enabled) throw new Fault('storage');
           this.notify();
-          if (this.s.startup !== c.enabled) throw new Fault('storage');
           break;
         case 'checkUpdate': case 'download': case 'install': case 'rollback': {
           if (!this.s.windows || this.s.isolated) throw new Fault('unavailable');
@@ -609,8 +629,11 @@ export class Engine {
     } catch (error) {
       const issue = issueOf(error);
       if (issue === 'storage' || issue === 'secret') {
-        this.s.storageWarning = true;
-        this.s.storageBlocked = this.host.store.storageBlocked;
+        // Run registration errors say nothing about local profile integrity.
+        if (!loginEdit) {
+          this.s.storageWarning = true;
+          this.s.storageBlocked = this.host.store.storageBlocked;
+        }
         this.notify();
       }
       return { state: this.snapshot(), issue };

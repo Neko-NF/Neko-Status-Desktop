@@ -124,7 +124,7 @@ pub(super) async fn run(
         runtime,
         identity.device.clone(),
         store.can_save(),
-        platform::startup(),
+        platform::startup_status(),
         platform::previous(),
         store.read(),
     );
@@ -403,7 +403,7 @@ mod tests {
             Runtime::Tauri,
             "Fixture".into(),
             false,
-            false,
+            Ok(false),
             Previous::Clear,
             store.read(),
         );

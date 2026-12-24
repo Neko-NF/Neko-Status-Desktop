@@ -304,6 +304,12 @@ function receive(state: Snapshot) {
     message('配对或分享状态已变，请重新打开管理配对。');
     return;
   }
+  if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous)) {
+    const prior = document.activeElement?.id ?? '';
+    const focus = ['recheck-startup','startup'].includes(prior) ? (s.startupProblem ? 'recheck-startup' : 'startup') : prior;
+    mount({page,offset:el('content').scrollTop,focus});
+    return;
+  }
   if ((page === 'preferences' || page === 'keys' || page === 'scope') && before?.trayUnavailable !== s.trayUnavailable) {
     mount({page,offset:el('content').scrollTop,focus:document.activeElement?.id ?? ''});
     return;
@@ -337,6 +343,10 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
     if (reply.issue) {
       rejected?.();
       if (command.kind !== 'preview' && id === generation && reply.issue !== 'cancelled') {
+        if (command.kind === 'startup' && ['storage','unavailable'].includes(reply.issue)) {
+          message('未能更改登录项。请核对 Windows 启动应用设置和账户权限。');
+          return;
+        }
         if (command.kind === 'forget' && ['secret','storage'].includes(reply.issue)) {
           move('home',false);
           message(reply.state.saved ? '已停止分享，密钥可能仍在本机。请检查写入权限，再重试移除。'
@@ -488,6 +498,9 @@ async function choose(action: string, sender: HTMLButtonElement) {
         paint();
       });
       break;
+    case 'recheck-startup':
+      if (page === 'preferences' && s.startupProblem) await dispatch({kind:'recheck'});
+      break;
     case 'recheck':
       await dispatch({kind:'recheck'});
       if (page === 'import') mount();
@@ -578,7 +591,9 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
     case 'interval': option({interval:Number(value('interval')) as Interval}); break;
     case 'reduced': option({reduced:checked('reduced')}); break;
     case 'channel': option({channel:value('channel') as Channel}); break;
-    case 'startup': void dispatch({kind:'startup',enabled:checked('startup')}); break;
+    case 'startup':
+      if (!s.startupProblem && s.windows && !s.isolated) void dispatch({kind:'startup',enabled:checked('startup')});
+      break;
   }
 }
 

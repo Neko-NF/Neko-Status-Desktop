@@ -63,3 +63,18 @@ python3 scripts/platform-lab/check.py
 |最终检查|等待 Wine 写回文件，检查两个测试值均未残留，销毁整个临时环境|
 
 五项均已通过。首次启动私有 Debian Wine 缺少解包后的 `zlib1.dll`，退出码为 53。只在全新临时目录补入本机 MinGW 的这项运行库并重试，记录 `local-mingw-zlib`。仅保存测试类别与结果至 `dist/platform-lab/verification.json`。仍待真实 Windows 验收包括登录后启动、任务管理器禁用、双用户交接、待机恢复、混合 DPI、切换桌面及长时间运行。终端测试和交叉编译不能证明这些场景已通过。
+
+## 两份安装怎样处理登录启动
+
+Windows 的“登录 Windows 时启动”只登记当前路径。两个 Rust 宿主和它们的安装、便携版本共用 `NekoNextRust`。独立的打包版 Electron 使用 `NekoNextElectron`。切换版本或移动便携目录之前，请从原安装的设置关闭此开关，再退出原安装。即使 Windows 已禁用启动应用，原命令也可能仍在。
+
+|读取当前用户 Run 固定项|设置里的操作|
+|---|---|
+|确认没有登记|可开启。写入带引号的完整路径和 `--background`。|
+|当前程序拥有的完整命令|可关闭。Electron 兼容先前未带引号且路径没有空白的单一程序名。|
+|指向另一份程序、自定义参数、错误值类型、过长或残缺数据|显示同名项被占用，停止写入。先从原位置核对后点“重新检查登录项”。|
+|无法读取、重定向或无法证明路径|显示无法读取和检查权限的提示。不把未知状态当作关闭。|
+
+[Rust](../../native/desktop/core/src/platform/windows/handoff.rs) 与 [Electron](../../client/host/startup.ts) 按组件打开当前用户 64 位视图，检查链接和原始字节，写入前在相同句柄复查，事后读回。普通 Win32 注册表操作不支持原子条件更新，仍存在其他进程在最后一次检查与写入之间修改该值的极短窗口。两端均不修改 Windows 的 `StartupApproved` 策略，不上报路径或注册表内容。快照只传本机登记与可选的 `startupProblem`（`other` 或 `unavailable`）。读写失败不会触发本机配置损坏的提示。使用隔离资料时不检查也不写入该项。
+
+[隔离开关验收](rust-package.md)和 `python3 scripts/platform-lab/check.py` 的覆盖不同。前者使用一次性托管 Windows，后者在独立 Wine 注册表里检查路径冲突、独立互斥和移除。两者都不替代真实注销、再登录或组织策略实测。

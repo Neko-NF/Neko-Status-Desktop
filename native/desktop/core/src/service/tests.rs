@@ -561,7 +561,7 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
         Runtime::Native,
         "Fixture".into(),
         false,
-        false,
+        Ok(false),
         Previous::Clear,
         crate::store::Readout {
             profile: crate::store::Profile::default(),

@@ -21,7 +21,8 @@ mod gdi;
 mod handoff;
 pub(super) use desktop::{foreground, locked};
 pub(super) use gdi::thumbnail;
-pub use handoff::{Claim, claim, previous, set_startup, startup};
+pub(crate) use handoff::startup_status;
+pub use handoff::{Claim, claim, previous, set_startup};
 
 /// A uniquely owned kernel object from OpenProcess, CreateMutexW or Toolhelp.
 /// Do not use for a borrowed handle, desktop, registry key, HWND or GDI object.

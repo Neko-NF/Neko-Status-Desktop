@@ -42,7 +42,9 @@ mod os {
 
 pub use os::{Claim, claim, power};
 #[cfg(windows)]
-pub use windows::{away, previous, set_startup, startup};
+pub(crate) use windows::startup_status;
+#[cfg(windows)]
+pub use windows::{away, previous, set_startup};
 
 #[cfg(not(windows))]
 pub fn previous() -> Previous {
@@ -54,8 +56,12 @@ pub fn away() -> bool {
     false
 }
 #[cfg(not(windows))]
+pub(crate) fn startup_status() -> Result<bool, crate::model::StartupProblem> {
+    Ok(false)
+}
+
 pub fn startup() -> bool {
-    false
+    startup_status().unwrap_or(false)
 }
 #[cfg(not(windows))]
 pub fn set_startup(_enabled: bool) -> Result<(), Issue> {

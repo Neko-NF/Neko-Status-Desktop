@@ -34,7 +34,7 @@ impl Session {
         runtime: Runtime,
         device: String,
         can_save: bool,
-        startup: bool,
+        startup: Result<bool, StartupProblem>,
         previous: Previous,
         initial: Readout,
     ) -> Self {
@@ -64,7 +64,8 @@ impl Session {
             device,
             previous,
             prefs: profile.prefs,
-            startup,
+            startup: startup == Ok(true),
+            startup_problem: startup.err(),
             legacy,
             prior_features,
             storage_warning: warning,
@@ -123,6 +124,11 @@ impl Session {
             self.state.samples.remove(0);
         }
         self.state.samples.push(sample);
+    }
+
+    pub fn set_startup(&mut self, reading: Result<bool, StartupProblem>) {
+        self.state.startup = reading == Ok(true);
+        self.state.startup_problem = reading.err();
     }
 
     pub fn set_profile(&mut self, profile: Profile) {

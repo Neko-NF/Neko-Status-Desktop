@@ -522,23 +522,53 @@ impl View<'_> {
         }
         y += 55.;
         if s.windows && !s.isolated {
+            // Focus follows the single available action when the Run value
+            // changes ownership. Do not move it from any unrelated control.
+            let toggle = ui.make_persistent_id((Preferences, "登录 Windows 时启动"));
+            let recheck = ui.make_persistent_id((Preferences, "重新检查登录项"));
+            let (from, to) = if s.startup_problem.is_some() {
+                (toggle, recheck)
+            } else {
+                (recheck, toggle)
+            };
+            if self.focus == Some(from) || ui.memory(|m| m.focused() == Some(from)) {
+                self.focus = Some(to);
+            }
+            let note = match s.startup_problem {
+                Some(StartupProblem::Other) => {
+                    "同名登录项已被占用。请先在原安装中关闭，或检查自定义启动项。"
+                }
+                Some(StartupProblem::Unavailable) => "无法读取登录项。请检查当前账户的权限后再试。",
+                None if self.d.tray_unavailable => "托盘不可用时将显示窗口，不会自动分享。",
+                None => "进入托盘，不会自动分享。",
+            };
+            let h = self.choice_height(ui, area.width(), note);
             if self.choice(
                 ui,
-                lane(area, y, 52.),
+                lane(area, y, h),
                 "登录 Windows 时启动",
-                if self.d.tray_unavailable {
-                    "托盘不可用时将显示窗口，不会自动分享。"
-                } else {
-                    "进入托盘，不会自动分享。"
-                },
+                note,
                 s.startup,
-                !self.d.busy,
+                !self.d.busy && s.startup_problem.is_none(),
             ) {
-                self.d.request(Command::Startup {
-                    enabled: !s.startup,
-                });
+                self.d.send(
+                    Command::Startup {
+                        enabled: !s.startup,
+                    },
+                    Finish::LoginItem,
+                );
             }
-            y += 56.;
+            y += h;
+            if s.startup_problem.is_some() {
+                if self.button(
+                    ui,
+                    rect(area.left() + 28., y, 155., 36.),
+                    Target::new("重新检查登录项", "retry", Plain).enabled(!self.d.busy),
+                ) {
+                    self.d.request(Command::Recheck {});
+                }
+                y += 43.;
+            }
         }
         y = heading(ui, y + 10., "Neko Next");
         self.link(

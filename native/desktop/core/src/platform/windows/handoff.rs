@@ -1,6 +1,7 @@
 //! Neko Next shares a session mutex across host implementations. Legacy
 //! clients do not know this mutex, so check their fixed names separately.
 use super::{Issue, Kernel, Previous, isolated};
+use crate::model::StartupProblem;
 use std::{
     mem::{size_of, size_of_val},
     os::windows::ffi::OsStrExt,
@@ -10,8 +11,8 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND,
-            ERROR_SUCCESS, GetLastError, INVALID_HANDLE_VALUE,
+            ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_FILES,
+            ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, INVALID_HANDLE_VALUE,
         },
         System::{
             Diagnostics::ToolHelp::{
@@ -19,8 +20,10 @@ use windows_sys::{
                 TH32CS_SNAPPROCESS,
             },
             Registry::{
-                HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_SZ,
-                RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
+                REG_CREATED_NEW_KEY, REG_LINK, REG_OPTION_OPEN_LINK, REG_SZ, RRF_NOEXPAND,
+                RRF_RT_ANY, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW,
+                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{CreateMutexW, ReleaseMutex},
         },
@@ -193,78 +196,188 @@ fn expected() -> Result<Vec<u16>, Issue> {
     command(&std::env::current_exe().map_err(|_| Issue::Unavailable)?)
 }
 
-fn configured(expected: &[u16]) -> Result<bool, Issue> {
-    let mut value = [0u16; COMMAND_LIMIT];
-    let mut size = size_of_val(&value) as u32;
-    // SAFETY: both fixed registry strings are nul-terminated. RegGetValueW
-    // can write at most the size in bytes of our bounded, aligned array.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN,
-            OWN,
-            RRF_RT_REG_SZ | RRF_NOEXPAND,
-            null_mut(),
-            value.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    matches_command(status, &value, size, expected)
-}
+// The Run key is scoped to this user and the same 64-bit view as the
+// uninstaller. Keep the inspected handle through the mutation. Opening each
+// component as a link prevents a redirected ancestor from changing our target.
+struct LoginKey(HKEY);
 
-fn matches_command(status: u32, value: &[u16], size: u32, expected: &[u16]) -> Result<bool, Issue> {
-    match exists(status) {
-        Some(false) => Ok(false),
-        Some(true) if size as usize == size_of_val(expected) && value.starts_with(expected) => {
-            Ok(true)
-        }
-        // A different installation or user-managed entry is not ours to edit.
-        _ => Err(Issue::Storage),
+impl Drop for LoginKey {
+    fn drop(&mut self) {
+        // SAFETY: only owned handles returned by open/create enter LoginKey.
+        unsafe { RegCloseKey(self.0) };
     }
 }
 
-pub fn startup() -> bool {
-    expected()
-        .and_then(|cmd| configured(&cmd))
-        .unwrap_or_default()
+impl LoginKey {
+    fn open(edit: Option<bool>) -> Result<Option<Self>, StartupProblem> {
+        const PATH: [PCWSTR; 5] = [
+            w!("Software"),
+            w!("Microsoft"),
+            w!("Windows"),
+            w!("CurrentVersion"),
+            w!("Run"),
+        ];
+        let mut key: Option<Self> = None;
+        for (depth, name) in PATH.iter().enumerate() {
+            let parent = key.as_ref().map_or(HKEY_CURRENT_USER, |k| k.0);
+            let mut handle = null_mut();
+            let mut flags = KEY_QUERY_VALUE | KEY_WOW64_64KEY;
+            if edit.is_some() && depth + 1 == PATH.len() {
+                flags |= KEY_SET_VALUE;
+            }
+            // SAFETY: parent remains live, name is a static terminated component.
+            let status =
+                unsafe { RegOpenKeyExW(parent, *name, REG_OPTION_OPEN_LINK, flags, &mut handle) };
+            let child = match exists(status) {
+                Some(true) => Self(handle),
+                Some(false) if edit == Some(true) => {
+                    let mut disposition = 0;
+                    // SAFETY: create only a missing component of our fixed path.
+                    // An intervening open of an existing key does not permit edits.
+                    let result = unsafe {
+                        RegCreateKeyExW(
+                            parent,
+                            *name,
+                            0,
+                            null(),
+                            0,
+                            flags,
+                            null(),
+                            &mut handle,
+                            &mut disposition,
+                        )
+                    };
+                    if result != ERROR_SUCCESS {
+                        return Err(StartupProblem::Unavailable);
+                    }
+                    let created = Self(handle);
+                    if disposition != REG_CREATED_NEW_KEY {
+                        return Err(StartupProblem::Unavailable);
+                    }
+                    created
+                }
+                Some(false) => return Ok(None),
+                None => return Err(StartupProblem::Unavailable),
+            };
+            let mut kind = 0;
+            // SAFETY: query only the type on the open key, never a link target.
+            let link = unsafe {
+                RegQueryValueExW(
+                    child.0,
+                    w!("SymbolicLinkValue"),
+                    null(),
+                    &mut kind,
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if exists(link).is_none() || kind == REG_LINK {
+                return Err(StartupProblem::Unavailable);
+            }
+            key = Some(child);
+        }
+        Ok(key)
+    }
+
+    fn configured(&self, expected: &[u16]) -> Result<bool, StartupProblem> {
+        let mut value = [0u16; COMMAND_LIMIT];
+        let mut size = size_of_val(&value) as u32;
+        let mut kind = 0;
+        // SAFETY: use raw bytes. RegGetValueW can supply a missing terminator
+        // and make a malformed value appear to be the command we wrote.
+        let status = unsafe {
+            RegQueryValueExW(
+                self.0,
+                OWN,
+                null(),
+                &mut kind,
+                value.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        matches_command(status, kind, &value, size, expected)
+    }
+}
+
+fn matches_command(
+    status: u32,
+    kind: u32,
+    value: &[u16],
+    size: u32,
+    expected: &[u16],
+) -> Result<bool, StartupProblem> {
+    match status {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        ERROR_SUCCESS
+            if kind == REG_SZ
+                && size as usize == size_of_val(expected)
+                && value.starts_with(expected) =>
+        {
+            Ok(true)
+        }
+        ERROR_SUCCESS | ERROR_MORE_DATA => Err(StartupProblem::Other),
+        _ => Err(StartupProblem::Unavailable),
+    }
+}
+
+fn configured(expected: &[u16]) -> Result<bool, StartupProblem> {
+    match LoginKey::open(None)? {
+        Some(key) => key.configured(expected),
+        None => Ok(false),
+    }
+}
+
+pub(crate) fn startup_status() -> Result<bool, StartupProblem> {
+    if isolated() {
+        return Ok(false);
+    }
+    configured(&expected().map_err(|_| StartupProblem::Unavailable)?)
 }
 
 pub fn set_startup(enabled: bool) -> Result<(), Issue> {
     let cmd = expected()?;
-    change(enabled, || configured(&cmd), || write(&cmd, enabled))
+    if configured(&cmd).map_err(|_| Issue::Storage)? == enabled {
+        return Ok(());
+    }
+    let Some(key) = LoginKey::open(Some(enabled)).map_err(|_| Issue::Storage)? else {
+        return if enabled { Err(Issue::Storage) } else { Ok(()) };
+    };
+    change(
+        enabled,
+        || key.configured(&cmd),
+        || {
+            // SAFETY: only a fixed value and an absolute, terminated executable
+            // command may be written on the same handle checked by change().
+            unsafe {
+                if enabled {
+                    RegSetValueExW(
+                        key.0,
+                        OWN,
+                        0,
+                        REG_SZ,
+                        cmd.as_ptr().cast(),
+                        size_of_val(cmd.as_slice()) as u32,
+                    )
+                } else {
+                    RegDeleteValueW(key.0, OWN)
+                }
+            }
+        },
+    )
 }
 
 fn change(
     enabled: bool,
-    read: impl Fn() -> Result<bool, Issue>,
+    read: impl Fn() -> Result<bool, StartupProblem>,
     write: impl FnOnce() -> u32,
 ) -> Result<(), Issue> {
-    if read()? == enabled {
+    if read().map_err(|_| Issue::Storage)? == enabled {
         return Ok(());
     }
-    if write() != ERROR_SUCCESS || read()? != enabled {
+    if write() != ERROR_SUCCESS || read() != Ok(enabled) {
         return Err(Issue::Storage);
     }
     Ok(())
-}
-
-fn write(cmd: &[u16], enabled: bool) -> u32 {
-    // SAFETY: neither the key, value name nor command is supplied by the
-    // renderer. REG_SZ includes its terminator. Delete only the owned value.
-    unsafe {
-        if enabled {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN,
-                OWN,
-                REG_SZ,
-                cmd.as_ptr().cast(),
-                size_of_val(cmd) as u32,
-            )
-        } else {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, OWN)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -334,16 +447,23 @@ mod tests {
         // then exercise the same state transition used by the real registry adapter.
         let cmd = command(Path::new(r"C:\Fixture\Neko.exe")).unwrap();
         let size = size_of_val(cmd.as_slice()) as u32;
-        let read = |status, bytes| matches_command(status, &cmd, bytes, &cmd);
+        let read = |status, bytes| matches_command(status, REG_SZ, &cmd, bytes, &cmd);
         assert_eq!(read(ERROR_FILE_NOT_FOUND, size), Ok(false));
         assert_eq!(read(ERROR_SUCCESS, size), Ok(true));
-        assert_eq!(read(ERROR_SUCCESS, size + 2), Err(Issue::Storage));
-        assert_eq!(read(ERROR_SUCCESS, size - 2), Err(Issue::Storage));
-        assert_eq!(read(5, size), Err(Issue::Storage));
+        assert_eq!(read(ERROR_SUCCESS, size + 2), Err(StartupProblem::Other));
+        assert_eq!(read(ERROR_SUCCESS, size - 2), Err(StartupProblem::Other));
+        assert_eq!(read(ERROR_MORE_DATA, size), Err(StartupProblem::Other));
+        assert_eq!(read(5, size), Err(StartupProblem::Unavailable));
+        for ty in [2, 3, 4] {
+            assert_eq!(
+                matches_command(ERROR_SUCCESS, ty, &cmd, size, &cmd),
+                Err(StartupProblem::Other)
+            );
+        }
         let other = command(Path::new(r"D:\Fixture\Neko.exe")).unwrap();
         assert_eq!(
-            matches_command(ERROR_SUCCESS, &other, size, &cmd),
-            Err(Issue::Storage)
+            matches_command(ERROR_SUCCESS, REG_SZ, &other, size, &cmd),
+            Err(StartupProblem::Other)
         );
 
         let enabled = std::cell::Cell::new(false);
@@ -363,9 +483,37 @@ mod tests {
             );
             assert_eq!(change(!target, query, || 5), Err(Issue::Storage));
             assert_eq!(
-                change(target, || Err(Issue::Storage), || panic!("unknown owner")),
+                change(
+                    target,
+                    || Err(StartupProblem::Other),
+                    || panic!("unknown owner")
+                ),
+                Err(Issue::Storage)
+            );
+            assert_eq!(
+                change(
+                    !target,
+                    || Err(StartupProblem::Unavailable),
+                    || panic!("read failed")
+                ),
                 Err(Issue::Storage)
             );
         }
+        let occupied = std::cell::Cell::new(false);
+        assert_eq!(
+            change(
+                true,
+                || if occupied.get() {
+                    Err(StartupProblem::Other)
+                } else {
+                    Ok(false)
+                },
+                || {
+                    occupied.set(true);
+                    ERROR_SUCCESS
+                }
+            ),
+            Err(Issue::Storage)
+        );
     }
 }

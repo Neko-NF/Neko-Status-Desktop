@@ -136,6 +136,38 @@ async function pathChecks() {
   } finally { await context.close(); }
 }
 
+async function verifyLoginItem() {
+  const lab = await render('startup-other',{width:344,height:401});
+  try {
+    const p = lab.page;
+    await p.click('#preferences');
+    assert.ok(await p.isDisabled('#startup'));
+    assert.match(await p.innerText('#content'),/同名登录项已被占用/);
+    // A normal click locator waits for the disabled label to become enabled.
+    // Use a real pointer on its visible text and verify no command was sent.
+    const label = p.locator('label[for="startup"] b');
+    await label.scrollIntoViewIfNeeded();
+    const bounds = await label.boundingBox();
+    assert.ok(bounds);
+    await p.mouse.click(bounds.x + bounds.width/2, bounds.y + bounds.height/2);
+    assert.deepEqual(await p.evaluate(()=>window.scene.commands),['read']);
+    await p.click('#recheck-startup');
+    await p.evaluate(()=>window.scene.replace({startupProblem:'unavailable'}));
+    assert.match(await p.innerText('#content'),/无法读取登录项/);
+    assert.ok(await p.isDisabled('#startup'));
+    assert.ok(await p.isVisible('#recheck-startup'));
+    assert.deepEqual(await p.evaluate(()=>window.scene.commands),['read','recheck']);
+    await p.evaluate(()=>window.scene.replace({startupProblem:undefined,startup:true}));
+    assert.equal(await p.locator('#recheck-startup').count(),0);
+    assert.ok(await p.isEnabled('#startup') && await p.isChecked('#startup'));
+    assert.equal(await p.evaluate(()=>document.activeElement?.id),'startup');
+    await p.keyboard.press('Space');
+    assert.deepEqual(await p.evaluate(()=>window.scene.commands),['read','recheck','startup']);
+    assert.equal(await p.isChecked('#startup'),false);
+    assert.deepEqual(lab.errors,[]);
+  } finally { await lab.context.close(); }
+}
+
 async function verifyFailureAndFocus() {
   const {page,context,errors} = await render('first',{width:360,height:440});
   try {
@@ -389,6 +421,7 @@ try {
   }
   await pathChecks();
   await latencyChecks(render);
+  await verifyLoginItem();
   await verifyFailureAndFocus();
   console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');
 } finally {

@@ -26,6 +26,7 @@ vocabulary! {
     Stage { Local, Ready, Queued, Sending, Confirmed, Waiting, Limited, Denied, Paused, Expired }
     Legacy { None, Available, Damaged, Imported, Dismissed }
     Previous { Clear, Running, Configured, Unknown }
+    StartupProblem { Other, Unavailable }
     PriorFeature { Activity, Screen, Stream, Diagnostics, Lab, Automatic }
     Issue {
         Offline, Timeout, Unconfirmed, Denied, Limited, Invalid, Storage, Secret,
@@ -162,6 +163,9 @@ pub struct Snapshot {
     pub device: String,
     pub prefs: Preferences,
     pub startup: bool,
+    // Presence of a problem means false cannot be treated as an empty slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_problem: Option<StartupProblem>,
     pub legacy: Legacy,
     pub previous: Previous,
     pub prior_features: Vec<PriorFeature>,

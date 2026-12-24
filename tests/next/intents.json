@@ -35,6 +35,8 @@
   ["trial-example","first","secondary","隐私试算","仅保护图"],
   ["withdraw-choice","protected","secondary","查看与撤回","撤回全部并停发"],
   ["settings","daily","preferences","排除应用与隐私试算","减少动态效果"],
+  ["startup-owned-elsewhere","startup-other","preferences","同名登录项已被占用","重新检查登录项"],
+  ["startup-unreadable","startup-blocked","preferences","无法读取登录项","重新检查登录项"],
   ["check-version","daily","preferences updates","更新通道","检查更新"],
   ["migration","legacy","resolve","旧版交接","导入偏好"],
   ["unpair","denied","primary-action","管理配对","移除本机配对"],

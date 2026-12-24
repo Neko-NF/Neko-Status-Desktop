@@ -12,6 +12,7 @@ import { Engine, trayLine } from './engine';
 import { deviceIdentity, Sampler, system, viewport } from './platform';
 import { Protocol } from './protocol';
 import { Store } from './store';
+import { loginItem } from './startup';
 import { Updater } from './update';
 import { windows, type Win } from './windows';
 
@@ -31,9 +32,6 @@ const index = pathToFileURL(join(__dirname, 'web', 'index.html')).href;
 const partition = 'neko-memory'; // never persist browser inputs
 const icon = join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 const background = '--background';
-const startup = { name: 'NekoNextElectron', path: process.execPath, args: [background] };
-const canStart = app.isPackaged && process.platform === 'win32' && !isolated;
-const readStartup = () => !!canStart && app.getLoginItemSettings(startup).openAtLogin;
 
 let main: BrowserWindow | undefined, tray: Tray | undefined;
 let engine: Engine, win: Win | undefined;
@@ -292,6 +290,7 @@ function bind() {
 }
 
 function start() {
+  let startup: ReturnType<typeof loginItem> | undefined;
   if (process.platform === 'win32') {
     try {
       const ffi = app.isPackaged ? require(join(process.resourcesPath, 'koffi', 'index.cjs')) : require('koffi');
@@ -300,6 +299,9 @@ function start() {
         dialog.showErrorBox('Neko 已在运行', '请从系统托盘打开已运行的版本，或先彻底退出它。');
         app.quit();
         return;
+      }
+      if (app.isPackaged && !isolated) {
+        try { startup = loginItem(ffi); } catch { /* login settings remain unavailable */ }
       }
     } catch {
       // Local readings still work. Never silently skip the old-agent check.
@@ -332,11 +334,10 @@ function start() {
     },
     power: () => ({ ...power(), away: asleep || locked ||
       powerMonitor.getSystemIdleState(300) === 'locked' || powerMonitor.getSystemIdleTime() >= 300 }),
-    previous, getStartup: readStartup,
+    previous, getStartup: () => startup?.read() ?? 'unavailable',
     setStartup(enabled) {
-      if (!canStart) throw new Fault('unavailable');
-      app.setLoginItemSettings({ ...startup, openAtLogin: enabled });
-      return readStartup();
+      if (!startup) throw new Fault('unavailable');
+      return startup.set(enabled);
     },
     source: {
       locked: () => !!isolated || !win || asleep || locked || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',

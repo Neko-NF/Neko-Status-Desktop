@@ -364,6 +364,7 @@ impl Actor<'_> {
                 (self.notify)(Event::Hide);
             }
             Command::Recheck {} => {
+                self.session.set_startup(platform::startup_status());
                 let previous = platform::previous();
                 if self.session.check_previous(previous).is_err() {
                     self.report = None;
@@ -439,9 +440,11 @@ impl Actor<'_> {
                     return Err(Issue::Unavailable);
                 }
                 let result = platform::set_startup(enabled);
-                self.session.state.startup = platform::startup();
+                self.session.set_startup(platform::startup_status());
                 result?;
-                if self.session.state.startup != enabled {
+                if self.session.state.startup_problem.is_some()
+                    || self.session.state.startup != enabled
+                {
                     return Err(Issue::Storage);
                 }
             }
@@ -463,13 +466,15 @@ impl Actor<'_> {
             admission,
         } = request;
         let reading = matches!(command, Command::Read {} | Command::Preview { .. });
+        let login_edit = matches!(command, Command::Startup { .. });
         let exit = matches!(command, Command::Exit {});
         let mut answer = Some(answer);
         let interrupted = admission.is_none()
             || admission != current.admission()
             || admission != self.power.admission();
         let result = self.apply(command, &mut answer, interrupted);
-        if matches!(result, Err(Issue::Storage | Issue::Secret)) {
+        // A failed login registration does not imply a damaged profile.
+        if !login_edit && matches!(result, Err(Issue::Storage | Issue::Secret)) {
             self.session.state.storage_warning = true;
             self.session.state.storage_blocked = self.store.storage_blocked();
         }

@@ -41,6 +41,11 @@ const state: Snapshot = {
 
 function scenario(kind: string) {
   switch (kind) {
+    case 'startup-other':
+    case 'startup-blocked':
+      scenario('first');
+      state.startupProblem = kind === 'startup-other' ? 'other' : 'unavailable';
+      break;
     case 'storage-blocked':
       scenario('first');
       Object.assign(state,{storageBlocked:true,storageWarning:true});

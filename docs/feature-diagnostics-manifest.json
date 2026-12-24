@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/host/startup.ts", "diagnostics": "none", "reason": "仅核对当前用户的固定登录项。归属、注册表内容、可执行文件路径和操作结果均不上传。" },
     { "source": "native/desktop/core/src/desktop/sni.rs", "diagnostics": "none", "reason": "在 Linux 会话总线上维护本机托盘菜单，失去入口时通知窗口，状态文字不写诊断。" },
     { "source": "native/desktop/core/src/store/structure.rs", "diagnostics": "none", "reason": "仅在内存中校验配置成员唯一性和结构上限，不记录键名、配置或路径。" },
     { "source": "native/desktop/window/build.rs", "diagnostics": "none", "reason": "编译期转换仓库内的插图、主题和图标，不处理用户数据。" },

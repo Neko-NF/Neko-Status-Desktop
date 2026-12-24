@@ -367,6 +367,7 @@ section:first-child > .section-name:first-child { margin-top: 0; }
 .settings section + section { border-top: 1px solid var(--edge); margin-top: 12px; }
 .settings .section-name { color: var(--soft); font-size: 13px; margin-bottom: 2px; font-weight: 500; }
 .settings .segments { margin: 10px 0 6px; }
+.settings .option.startup-locked { opacity: 1; align-items: center; padding-bottom: 3px; color: var(--soft); }
 .question { font-size: 20px; margin: 8px 0 12px; }
 #recheck { margin-top: 8px; }
 .version { display: flex; align-items: center; gap: 14px; padding: 8px 0 22px; }

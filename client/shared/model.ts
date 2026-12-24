@@ -3,6 +3,7 @@ export type Theme = 'system' | 'light' | 'dark';
 export type Channel = 'stable' | 'beta' | 'nightly';
 export type Stage = 'local' | 'ready' | 'queued' | 'sending' | 'confirmed' | 'waiting' | 'limited' | 'denied' | 'paused' | 'expired';
 export type Legacy = 'none' | 'available' | 'damaged' | 'imported' | 'dismissed';
+export type StartupProblem = 'other' | 'unavailable';
 export type Issue = 'offline' | 'timeout' | 'unconfirmed' | 'denied' | 'limited' | 'invalid'
   | 'storage' | 'secret' | 'legacy' | 'unavailable' | 'busy' | 'stale' | 'integrity' | 'cancelled' | 'sessionMonitor' | 'internal';
 export type Frame = 'off' | 'mosaic' | 'excluded' | 'unavailable' | 'retry' | 'locked';
@@ -60,6 +61,8 @@ export interface Snapshot {
   device: string;
   prefs: Preferences;
   startup: boolean;
+  /** Present when false cannot be treated as an empty login item. */
+  startupProblem?: StartupProblem;
   legacy: Legacy;
   previous: 'clear' | 'running' | 'configured' | 'unknown';
   priorFeatures: ('activity' | 'screen' | 'stream' | 'diagnostics' | 'lab' | 'automatic')[];
