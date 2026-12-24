@@ -231,3 +231,8 @@
 
 - 两套 Rust 窗口和 Electron 现在分辨仅设备状态、标题、保护图、标题与保护图。用授权范围说明可能外发的内容，实际结果仍以每条收据为准。旧客户端可能仍在运行时，哪怕本版已暂停、到期、验证异常或锁屏观察失效也提醒检查旧版。Windows 上 Tauri 更新提示失败时下次重新尝试。
 - 本机对照 135 项、Linux 核心 116 项、Wine 核心 122 项、Tauri Linux 8 项与 Wine 7 项、两端严格 Clippy 及诊断契约通过。部署端未结问题检查未完成。
+
+## Windows 构建与计数核验
+
+- [首轮预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51659696592)通过 UIA 编译、PerfProc、原版源码核对及隔离 ASAR 构建。新包构建直接调用 Node 时缺少 Windows 的 npm 启动路径，出现 `spawn npm ENOENT`。新增 `npm run compare:next:windows`，沿用 npm 提供的 CLI 路径。本机完成两个 Windows 目录交叉打包，比对 ASAR 只有收起函数不同，两者均无测量管道。
+- 加强对零进程残留计数、启动与退出时序、缺少转发、验证或退出回执的拒绝。PowerShell 221 + 138 + 171 + 67 项、Node 50 组通过，另通过 599 行模拟采集到汇总的流程验证。部署端未结问题检查未完成。

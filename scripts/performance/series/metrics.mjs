@@ -37,7 +37,11 @@ export function validateTick(t, phase, startMs, priorMs = -1) {
   fields(p, pointFields);
   requireValid(typeof p.owner === 'boolean' && counters.every(k => uint(p[k])));
   requireValid(p.missingRows === p.missingAppRows + p.missingWebRows && p.conflicts <= p.ambiguous);
-  requireValid(p.web <= p.processes && p.renderers <= p.processes && (!p.owner || p.processes > 0));
+  // The executable launched by the runner is neither a WebView2 child
+  // nor a renderer. A quiet tree sums counters over an empty set.
+  const children = p.processes - Number(p.owner);
+  requireValid(p.web <= children && p.renderers <= children);
+  if (!p.processes) requireValid(!p.privateWs && !p.privateBytes && !p.threads && !p.handles);
   requireValid(p.profileMatches + p.treeWeb + p.cachedWeb === p.web
     && p.profileHosts <= Math.min(p.profileMatches, p.webHosts)
     && p.webHosts + p.unknownWeb <= p.web);

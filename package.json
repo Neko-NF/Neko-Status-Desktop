@@ -39,6 +39,7 @@
     "build:next": "npm run check:next && node scripts/next.mjs build",
     "build:next:linux": "npm run check:next && node scripts/next.mjs linux",
     "build:next:zip": "npm run check:next && node scripts/next.mjs pack",
+    "compare:next:windows": "npm run check:next && node scripts/next.mjs compare-win && node scripts/next.mjs compare-release",
     "check:next": "tsc -p client/tsconfig.json",
     "test:next": "node scripts/next.mjs test",
     "test:smoke:next": "node scripts/next.mjs build && node tests/next/smoke.mjs",

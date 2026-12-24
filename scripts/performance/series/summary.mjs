@@ -116,7 +116,7 @@ function session(header, identity, rows, end) {
   const samples = table(phases, () => []);
   const markers = {}, timeline = [], tail = [], transitionsByName = {};
   const errors = new Set(), warnings = new Set();
-  let clock = 0, pending = null;
+  let clock = 0, lastCompleted = 0, pending = null;
   for (const item of rows) {
     check(uint(item.atMs) && item.atMs >= clock);
     if (item.kind === 'tick') {
@@ -145,17 +145,22 @@ function session(header, identity, rows, end) {
       }
       markers[item.name] = { ...item, counts: countsOf(item.counts) };
       timeline.push(item.name);
+      lastCompleted = item.atMs;
       pending = null;
     } else {
       fields(item, 'kind phase ms visibleMs atMs');
       check(item.kind === 'action' && actions.includes(item.phase) && uint(item.ms)
         && (item.visibleMs === -1 || uint(item.visibleMs)));
       if (pending) errors.add('unfinished-phase');
-      if (['launch', 'reopen'].includes(item.phase) && (item.visibleMs < 0 || item.visibleMs > item.ms)) {
+      // The action timer may overlap polling ticks, but it cannot predate
+      // completion of the preceding action or steady measurement.
+      if (item.ms > item.atMs - lastCompleted) errors.add('impossible-action-span');
+      if (item.visibleMs > item.ms || (['launch', 'reopen'].includes(item.phase) && item.visibleMs < 0)) {
         errors.add('visibility-unverified');
       }
       times[item.phase].push({ ms: item.ms, visibleMs: item.visibleMs, atMs: item.atMs });
       timeline.push(item.phase);
+      lastCompleted = item.atMs;
     }
     clock = item.atMs;
   }

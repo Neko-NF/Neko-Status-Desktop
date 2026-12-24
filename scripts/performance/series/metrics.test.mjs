@@ -301,7 +301,8 @@ test('closed schema rejects malformed data without echoing input or accepting le
     { processes: 0 }, { threads: 2 ** 54 }, { cpuPct: 101 }, { cpuPct: null },
     { cpuPct: NaN }, { cpuPct: Infinity }, { cpuSpan100ns: 0 }, { cpuSpan100ns: 1.5 },
     { profileHosts: 1 }, { profileMatches: 2 }, { missingRows: 1 }, { conflicts: 1 },
-    { renderers: 2 }, { note: 'synthetic-untrusted-text' },
+    { renderers: 1 }, { web: 1, treeWeb: 1 }, { note: 'synthetic-untrusted-text' },
+    { owner: false, processes: 0, cpuPct: null, cpuSpan100ns: null },
   ]) invalid(p => Object.assign(p, patch));
   for (const patch of [
     { variant: 'Other' }, { shown: 1 }, { durationMs: 0 }, { durationMs: 3_600_001 },

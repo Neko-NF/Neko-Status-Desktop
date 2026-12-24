@@ -82,10 +82,11 @@ jobs:
       - name: Assemble and validate the isolated original application
         run: node scripts/performance/baseline/prepare.mjs dist/reference
       - name: Compare Electron release directories with one window lifetime change
-        run: |
-          node scripts/next.mjs compare-win
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/next.mjs compare-release
+        # npm supplies npm_execpath to the child that verifies the pinned
+        # native binding. Direct exec of npm.cmd is not portable on Windows.
+        run: npm run compare:next:windows
+      - name: Confirm that the ASARs differ only in the hide policy
+        run: node scripts/performance/series/verify-pair.mjs
       - name: Select the stable MSVC toolchain
         run: |
           rustup toolchain install stable --profile minimal
