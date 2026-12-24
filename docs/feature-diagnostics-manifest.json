@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/core/src/store/lease.rs", "diagnostics": "none", "reason": "在读取前独占同一份本机配置，锁随用户会话释放，不记录路径、标识或诊断。" },
     { "source": "native/desktop/core/src/desktop.rs", "diagnostics": "none", "reason": "两套 Rust 界面共用的托盘提示，只读已有状态，不产生诊断数据。" },
     { "source": "native/desktop/core/src/desktop/windows.rs", "diagnostics": "none", "reason": "Windows 本机会话和电源消息观察，仅控制可见性和授权生命周期，无采集。" },
     { "source": "native/desktop/core/src/desktop/linux.rs", "diagnostics": "none", "reason": "Linux 实验窗口用单字节信号唤回已有进程，不接收命令、路径或凭据。" },

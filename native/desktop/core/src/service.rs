@@ -215,7 +215,15 @@ impl Service {
                 }
             })
             .map_err(|_| Issue::Unavailable)?;
-        let client = receiver.recv().map_err(|_| Issue::Unavailable)??;
+        let client = match receiver.recv().unwrap_or(Err(Issue::Unavailable)) {
+            Ok(client) => client,
+            Err(issue) => {
+                // The profile may be busy after the report lock was granted.
+                // Release both before a different host retries startup.
+                let _ = owner.join();
+                return Err(issue);
+            }
+        };
         Ok(Self {
             client,
             owner: Some(owner),

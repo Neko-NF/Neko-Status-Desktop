@@ -108,7 +108,13 @@ pub(super) async fn run(
     notify: &dyn Fn(Event),
 ) -> bool {
     let start = Instant::now();
-    let store = Store::new(paths.folder.clone(), paths.legacy);
+    let store = match Store::open(paths.folder.clone(), paths.legacy) {
+        Ok(store) => store,
+        Err(issue) => {
+            let _ = started.send(Err(issue));
+            return false;
+        }
+    };
     let identity = platform::identity();
     let mut session = Session::new(
         runtime,

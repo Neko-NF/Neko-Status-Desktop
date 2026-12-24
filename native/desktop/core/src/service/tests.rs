@@ -749,3 +749,121 @@ async fn quitting_with_a_queued_revocation_honors_it_without_any_new_request() {
         silent(&listener).await;
     }
 }
+
+/// Exercise the public, environment-derived startup route in different
+/// processes. Each child uses the test's private fixture, never a real
+/// account. The holder exits without running any Rust destructor.
+#[test]
+fn live_hosts_exclude_other_processes_and_recover_after_abrupt_exit() {
+    use std::{
+        fs,
+        io::{Read, Write},
+        process::{self, Stdio},
+        time::Instant,
+    };
+    const ROLE: &str = "NEKO_PROFILE_TEST_CHILD";
+    const TEST: &str =
+        "service::tests::live_hosts_exclude_other_processes_and_recover_after_abrupt_exit";
+    if let Ok(role) = env::var(ROLE) {
+        let root = env::current_dir().unwrap();
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("neko-profile-test-")
+        );
+        let folder = Paths::user().unwrap().folder;
+        let actual = root.join("profile");
+        if role == "hold" {
+            assert_eq!(folder, actual);
+            let service = Service::start(Runtime::Native, |_| {}).unwrap();
+            assert!(!folder.exists());
+            let reply = service
+                .client
+                .submit(Command::Settings {
+                    context: service.client.latest().context,
+                    prefs: Preferences {
+                        theme: Theme::Dark,
+                        ..Preferences::default()
+                    },
+                })
+                .unwrap()
+                .blocking_recv()
+                .unwrap();
+            assert_eq!(reply.issue, None);
+            fs::write(root.join("held"), []).unwrap();
+            let mut byte = [0];
+            std::io::stdin().read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [1]);
+            process::exit(0);
+        }
+        assert_eq!(
+            folder.canonicalize().unwrap(),
+            actual.canonicalize().unwrap()
+        );
+        let service = Service::start(Runtime::Tauri, |_| {});
+        if role == "compete" {
+            assert!(matches!(service, Err(Issue::Busy)));
+            // Verify the profile lock independently of the report mutex.
+            assert!(matches!(
+                crate::store::Store::open(folder, vec![]),
+                Err(Issue::Busy)
+            ));
+        } else {
+            assert_eq!(role, "recover");
+            let service = service.unwrap();
+            let snapshot = service.client.latest();
+            assert_eq!(snapshot.prefs.theme, Theme::Dark);
+            assert!(!snapshot.paired && !snapshot.stage.active());
+            service.close(None);
+            Service::start(Runtime::Native, |_| {}).unwrap().close(None);
+        }
+        return;
+    }
+
+    let _guard = HOST.blocking_lock();
+    let root = tempfile::Builder::new()
+        .prefix("neko-profile-test-")
+        .tempdir()
+        .unwrap();
+    let folder = root.path().join("profile");
+    fs::create_dir(root.path().join("alias")).unwrap();
+    let alias = root.path().join("alias/../profile");
+    // A failed profile acquisition must not leak the earlier report claim.
+    let held = crate::store::Store::open(folder.clone(), vec![]).unwrap();
+    let paths = Paths {
+        folder: alias.clone(),
+        legacy: vec![],
+    };
+    assert!(matches!(
+        Service::start_at(Runtime::Tauri, paths, |_| {}),
+        Err(Issue::Busy)
+    ));
+    assert!(platform::claim().is_ok());
+    drop(held);
+    let start = |role: &str, path: &Path| {
+        process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .current_dir(root.path())
+            .env(ROLE, role)
+            .env("NEKO_NEXT_HOME", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut holder = start("hold", &folder);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !root.path().join("held").exists() {
+        assert!(holder.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let profile = folder.join("profile.v1.json");
+    let first = fs::read(&profile).unwrap();
+    assert!(start("compete", &alias).wait().unwrap().success());
+    holder.stdin.take().unwrap().write_all(&[1]).unwrap();
+    assert!(holder.wait().unwrap().success());
+    assert!(start("recover", &alias).wait().unwrap().success());
+    assert_eq!(fs::read(profile).unwrap(), first);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+}

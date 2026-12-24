@@ -52,6 +52,7 @@ fn setup() -> Fixture {
     let store = Store {
         file: primary.clone(),
         legacy_files: vec![old.clone()],
+        lease: None,
         vault: Some(Box::<Memory>::default()),
         incomplete: AtomicBool::new(false),
     };
@@ -557,16 +558,21 @@ fn temporarily_unreadable_source_never_turns_defaults_into_a_replacement() {
         fs::rename(path, &saved).unwrap();
         fs::create_dir(path).unwrap();
         let mut view = f.store.read();
+        let live = Store::open(f.folder.clone(), vec![]).unwrap();
+        assert!(live.read().warning);
         assert!(view.warning && view.profile.key.is_none());
         fs::remove_dir(path).unwrap();
         fs::rename(&saved, path).unwrap();
         view.profile.prefs.theme = Theme::Light;
         assert_eq!(f.store.write(&view.profile), Err(Issue::Storage));
         assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(live.write(&view.profile), Err(Issue::Storage));
+        assert!(matches!(live.migration(false), Err(Issue::Storage)));
+        drop(live);
         assert!(f.store.read().warning);
         assert_eq!(fs::read(&f.primary).unwrap(), before);
         assert_eq!(fs::read(&f.backup).unwrap(), backup);
-        let fresh = Store::new(f.folder.clone(), Vec::new());
+        let fresh = Store::open(f.folder.clone(), Vec::new()).unwrap();
         assert_eq!(fresh.read().profile.excluded, paired().excluded);
         assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
     }
@@ -711,5 +717,96 @@ fn windows_locked_destination_keeps_previous_primary() {
         assert_eq!(json_from(&f.backup)["excluded"], json!(["Private.exe"]));
         assert!(json_from(&f.backup)["protectedKey"].is_null());
         assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn live_lease_covers_missing_aliases_and_both_profile_replacements() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Neko 共享 配置");
+    let alias = root.path().join("existing/../Neko 共享 配置");
+    fs::create_dir(root.path().join("existing")).unwrap();
+    let owner = Store::open(folder.clone(), vec![]).unwrap();
+    assert!(!owner.read().warning && !folder.exists());
+    assert!(matches!(
+        Store::open(alias.clone(), vec![]),
+        Err(Issue::Busy)
+    ));
+    let other = Store::open(root.path().join("separate"), vec![]).unwrap();
+    assert!(!other.read().warning && !root.path().join("separate").exists());
+
+    let mut profile = Profile::default();
+    owner.write(&profile).unwrap();
+    profile.excluded = vec!["Private.exe".into()];
+    owner.write(&profile).unwrap();
+    assert!(matches!(
+        Store::open(alias.clone(), vec![]),
+        Err(Issue::Busy)
+    ));
+    #[cfg(windows)]
+    assert!(matches!(
+        Store::open(root.path().join("NEKO 共享 配置"), vec![]),
+        Err(Issue::Busy)
+    ));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    drop(owner);
+    let restored = Store::open(alias, vec![]).unwrap().read();
+    assert!(!restored.warning && restored.profile.key.is_none());
+    assert_eq!(restored.profile.excluded, ["Private.exe"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn readonly_directory_is_exclusive_without_writes_and_cannot_be_swapped() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("owner");
+    let alias = root.path().join("alias");
+    fs::create_dir(&folder).unwrap();
+    symlink(&folder, &alias).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let owner = Store::open(alias, vec![]).unwrap();
+    assert!(matches!(
+        Store::open(folder.clone(), vec![]),
+        Err(Issue::Busy)
+    ));
+    assert!(matches!(
+        fs::File::open(&folder).unwrap().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    assert!(!owner.read().warning);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&folder, root.path().join("prior")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let unexpected = folder.join("profile.v1.json");
+    fs::write(&unexpected, b"not the leased profile").unwrap();
+    assert_eq!(owner.write(&Profile::default()), Err(Issue::Storage));
+    assert!(owner.read().warning);
+    assert_eq!(fs::read(&unexpected).unwrap(), b"not the leased profile");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn first_save_never_overwrites_a_profile_created_in_another_namespace() {
+    for file in ["profile.v1.json", "profile.v1.json.bak"] {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("next");
+        let owner = Store::open(folder.clone(), vec![]).unwrap();
+        assert!(!owner.read().warning && !folder.exists());
+        // A different network namespace has its own abstract names. Directly
+        // exercise its shared filesystem lock without requiring privileges.
+        fs::create_dir(&folder).unwrap();
+        let other = fs::File::open(&folder).unwrap();
+        other.try_lock().unwrap();
+        assert!(matches!(owner.write(&Profile::default()), Err(Issue::Busy)));
+        let prior = folder.join(file);
+        fs::write(&prior, b"newer contents").unwrap();
+        drop(other);
+        for _ in 0..2 {
+            assert_eq!(owner.write(&Profile::default()), Err(Issue::Storage));
+        }
+        assert_eq!(fs::read(&prior).unwrap(), b"newer contents");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     }
 }

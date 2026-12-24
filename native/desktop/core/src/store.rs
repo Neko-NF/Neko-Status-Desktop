@@ -13,6 +13,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod files;
+mod lease;
 mod legacy;
 #[cfg(test)]
 mod tests;
@@ -130,6 +131,7 @@ fn load(path: &Path) -> Loaded {
 pub struct Store {
     file: PathBuf,
     legacy_files: Vec<PathBuf>,
+    lease: Option<lease::Lease>,
     vault: Option<Box<dyn vault::Vault>>,
     // A later successful open cannot prove that the caller's in-memory
     // settings came from that file. Retry only with a fresh store/session.
@@ -143,9 +145,19 @@ impl Store {
         Self {
             file: folder.join("profile.v1.json"),
             legacy_files,
+            lease: None,
             vault: vault::system(),
             incomplete: AtomicBool::new(false),
         }
+    }
+
+    /// A live host must acquire the profile before inspecting either copy.
+    /// Standalone inspection via new() leaves the directory untouched.
+    pub(crate) fn open(folder: PathBuf, legacy_files: Vec<PathBuf>) -> Result<Self, Issue> {
+        let guard = lease::Lease::acquire(&folder)?;
+        let mut store = Self::new(folder, legacy_files);
+        store.lease = Some(guard);
+        Ok(store)
     }
 
     pub fn can_save(&self) -> bool {
@@ -153,7 +165,20 @@ impl Store {
     }
 
     fn current(&self) -> Readout {
-        let main = load(&self.file);
+        let covered = self
+            .lease
+            .as_ref()
+            .map_or(Ok(true), |guard| guard.covers(&self.file));
+        let inspect = |path: &Path| match covered {
+            Ok(true) => load(path),
+            Ok(false) => Loaded::default(),
+            Err(_) => Loaded {
+                present: true,
+                write_blocked: true,
+                ..Loaded::default()
+            },
+        };
+        let main = inspect(&self.file);
         if main.write_blocked {
             self.incomplete.store(true, Ordering::Release);
         }
@@ -168,7 +193,7 @@ impl Store {
         let data = if let Some(data) = main.stored {
             data
         } else {
-            let backup = load(&files::backup(&self.file));
+            let backup = inspect(&files::backup(&self.file));
             if backup.write_blocked {
                 self.incomplete.store(true, Ordering::Release);
             }
@@ -226,6 +251,9 @@ impl Store {
         }
 
         files::prepare_folder(&self.file, &self.legacy_files)?;
+        if let Some(guard) = &self.lease {
+            guard.before_write(&self.file)?;
+        }
         let backup = files::backup(&self.file);
         let main = load(&self.file);
         let saved = load(&backup);

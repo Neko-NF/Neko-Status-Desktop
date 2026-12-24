@@ -158,3 +158,8 @@
 ## Windows 同机短测工具
 
 - [独立工作流](../.github/workflows/desktop-comparison.yml)只在本开发分支的同机脚本或其工作流变化时触发。先在一次性机器上用相同版本测 Electron 与 WebView2，后续加入 Native。无凭据、未配对、新建配置目录。仅对自己的窗口发送关闭和退出消息。19:04 UTC [测量规则](rewrite/performance-hosted.md)的 PowerShell 合成检查 31 项、Node 测试 7 组通过，实测待核。专用工作集和 Private Bytes 单独统计。窗口可见耗时只能代表显示，输入就绪时间另测。部署端未结问题检查未完成。
+
+## 保护两个 Rust 候选共用的配置
+
+- 在[读取前取得目录互斥](rewrite/rust-store.md)，同时保留单实例唤回和同一会话的上报互斥。目录不同写法、文件被原子替换、另一进程异常退出、跨 Linux 网络命名空间、首次写入时发现其他进程已保存设置，均有回归。锁本身不创建持久文件。
+- 独立复制已提交的工作区清单再加入本次改动，Linux 104 项、Windows GNU 在 Wine 下 110 项、Linux 和 MSVC 严格 Clippy 通过。86 个源完成诊断声明，无新增收集。尚未验证 Windows 跨登录会话，部署端未结问题检查未完成。
