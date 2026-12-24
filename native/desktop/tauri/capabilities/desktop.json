@@ -1,0 +1,13 @@
+{
+  "identifier": "desktop-view",
+  "description": "本地窗台页面只能请求设备操作、订阅当前状态、恢复位置并确认窗口就绪。",
+  "local": true,
+  "windows": ["neko-*"],
+  "permissions": [
+    "allow-request",
+    "allow-watch-view",
+    "allow-resume-view",
+    "allow-remember-view",
+    "allow-interactive"
+  ]
+}

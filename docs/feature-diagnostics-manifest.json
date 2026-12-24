@@ -1,6 +1,14 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/tauri/build.rs", "diagnostics": "none", "reason": "只校验构建中的应用资源与允许的命令，不接触用户数据。" },
+    { "source": "native/desktop/tauri/src/bridge.js", "diagnostics": "none", "reason": "只在本地窗口订阅状态和调用受限桌面命令，无诊断能力。" },
+    { "source": "native/desktop/tauri/src/bridge.rs", "diagnostics": "none", "reason": "限定本机窗口、命令和传输方向，不记录载荷或新增数据类别。" },
+    { "source": "native/desktop/tauri/src/main.rs", "diagnostics": "none", "reason": "调度托盘、后台与界面生命周期，无主动诊断或日志传输。" },
+    { "source": "native/desktop/tauri/src/tray.rs", "diagnostics": "none", "reason": "本地托盘只控制当前实例，不保存用户操作。" },
+    { "source": "native/desktop/tauri/src/window.rs", "diagnostics": "none", "reason": "按需创建与释放本地视图，仅保存可恢复页面位置。" },
+    { "source": "native/desktop/tauri/src/linux.rs", "diagnostics": "none", "reason": "隔离 Linux 实例和临时 WebKit 上下文，不记录访问内容。" },
+    { "source": "native/desktop/tauri/src/windows.rs", "diagnostics": "none", "reason": "处理本机电源、会话和 WebView2 故障，不向第三方转发。" },
     { "source": "native/desktop/core/src/session.rs", "diagnostics": "none", "reason": "在内存中管理定时授权、重试和有界无内容回执，不保存或贡献诊断历史。" },
     { "source": "native/desktop/core/src/session/tests.rs", "diagnostics": "none", "reason": "使用合成时钟验证授权截止、退避、停发、权限隔离及历史上限。" },
     { "source": "native/desktop/core/src/service.rs", "diagnostics": "none", "reason": "隔离后台运行时和有界指令通道。仅在 Linux 实验构建输出匿名的单字节计时标记。" },

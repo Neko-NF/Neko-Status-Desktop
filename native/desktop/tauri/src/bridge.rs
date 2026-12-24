@@ -1,0 +1,234 @@
+//! Only local top-level documents in the current window may request a command.
+//! No WebView plugin, file, shell or arbitrary event permissions are granted.
+use crate::{Host, window};
+use neko_core::{
+    model::{Command, ExitSource, Issue, Place, Reply, Snapshot},
+    service, validate,
+};
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{Manager, State, Url, WebviewWindow, ipc::Channel};
+
+#[derive(Serialize)]
+#[serde(tag = "event", content = "payload")]
+pub(crate) enum Notice {
+    #[serde(rename = "neko-state")]
+    State(Box<Snapshot>),
+    #[serde(rename = "neko-visibility")]
+    Visibility(bool),
+}
+
+pub(crate) fn local(url: &Url) -> bool {
+    if cfg!(windows) {
+        matches!(
+            url.as_str(),
+            "http://tauri.localhost/" | "http://tauri.localhost/index.html"
+        )
+    } else {
+        matches!(
+            url.as_str(),
+            "tauri://localhost/" | "tauri://localhost/index.html"
+        )
+    }
+}
+
+fn trusted(view: &WebviewWindow, host: &Host) -> Result<(), Issue> {
+    if view.url().is_ok_and(|url| local(&url))
+        && host.view().matches(view.label())
+        && !host.closing()
+    {
+        Ok(())
+    } else {
+        Err(Issue::Denied)
+    }
+}
+
+fn when_hidden(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Read {}
+            | Command::Pause {}
+            | Command::Cancel {}
+            | Command::Hide {}
+            | Command::Exit {}
+            | Command::Withdraw { .. }
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn request(
+    view: WebviewWindow,
+    host: State<'_, Host>,
+    command: Value,
+) -> Result<Reply, Issue> {
+    trusted(&view, &host)?;
+    let command = validate::parse(command)?;
+    let exiting = matches!(command, Command::Exit {});
+    let client = host.client();
+    {
+        let state = host.view();
+        if !state.matches(view.label()) || (!state.shown && !when_hidden(&command)) {
+            return Err(Issue::Cancelled);
+        }
+    }
+    if exiting {
+        crate::watch_exit(view.app_handle());
+    }
+    match client.request(command).await {
+        Ok(reply) => Ok(reply),
+        Err(issue) => {
+            if exiting {
+                client.quit(Some(ExitSource::WindowClose));
+            }
+            Ok(Reply {
+                state: (*client.latest()).clone(),
+                issue: Some(issue),
+                preview: None,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn watch_view(
+    view: WebviewWindow,
+    host: State<'_, Host>,
+    events: Channel<Notice>,
+) -> Result<(), Issue> {
+    trusted(&view, &host)?;
+    let prior = {
+        let mut state = host.view();
+        if !state.matches(view.label()) {
+            return Err(Issue::Denied);
+        }
+        state.channel.replace(events)
+    };
+    // The last handle sends an end notification. Never hold our lock then.
+    drop(prior);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn resume_view(
+    view: WebviewWindow,
+    host: State<'_, Host>,
+) -> Result<Option<Place>, Issue> {
+    trusted(&view, &host)?;
+    Ok(host.view().place)
+}
+
+fn place(raw: Value) -> Result<Place, Issue> {
+    if !raw.is_object() {
+        return Err(Issue::Invalid);
+    }
+    let value: Place = serde_json::from_value(raw).map_err(|_| Issue::Invalid)?;
+    (value.scroll <= 100_000)
+        .then_some(value)
+        .ok_or(Issue::Invalid)
+}
+
+#[tauri::command]
+pub(crate) async fn remember_view(
+    window: WebviewWindow,
+    host: State<'_, Host>,
+    view: Value,
+) -> Result<(), Issue> {
+    trusted(&window, &host)?;
+    let saved = place(view)?;
+    let mut state = host.view();
+    if !state.matches(window.label()) {
+        return Err(Issue::Denied);
+    }
+    state.place = Some(saved);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn interactive(view: WebviewWindow, host: State<'_, Host>) -> Result<(), Issue> {
+    trusted(&view, &host)?;
+    let ready = {
+        let mut state = host.view();
+        if state.channel.is_none() {
+            return Err(Issue::Denied);
+        }
+        state.ready(view.label())
+    };
+    if ready {
+        service::interactive(true);
+        window::publish(&host, &host.client().latest());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neko_core::model::Page;
+    use serde_json::json;
+
+    #[test]
+    fn admits_only_a_packed_top_level_resource_without_parameters() {
+        let origin = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        let allowed = |raw: &str| local(&Url::parse(raw).unwrap());
+        for path in ["/", "/index.html"] {
+            assert!(allowed(&format!("{origin}{path}")));
+        }
+        for path in [
+            "/?mode=preview",
+            "/#x",
+            "/index.html?q=1",
+            "/other",
+            "/app.js",
+            "/index%2ehtml",
+        ] {
+            assert!(!allowed(&format!("{origin}{path}")));
+        }
+        for raw in [
+            "file:///index.html",
+            "http://tauri.localhost.example/",
+            "http://user@tauri.localhost/",
+            "tauri://localhost:90/",
+            "http://ipc.localhost/",
+            "data:text/html,test",
+            "about:blank",
+        ] {
+            assert!(!allowed(raw));
+        }
+    }
+
+    #[test]
+    fn restore_contains_no_draft_or_private_page() {
+        assert_eq!(
+            place(json!({"page":"history","scroll":100000})),
+            Ok(Place {
+                page: Page::History,
+                scroll: 100000
+            })
+        );
+        for raw in [
+            json!({"page":"home","scroll":100001}),
+            json!({"page":"pair","scroll":0}),
+            json!({"page":"preferences","scroll":5,"draft":"placeholder"}),
+            json!(["history", 42]),
+        ] {
+            assert_eq!(place(raw), Err(Issue::Invalid));
+        }
+    }
+
+    #[test]
+    fn hidden_windows_can_reduce_but_never_expand_permissions() {
+        assert!(when_hidden(&Command::Pause {}));
+        assert!(when_hidden(&Command::Cancel {}));
+        assert!(!when_hidden(&Command::Download {}));
+        assert!(!when_hidden(&Command::Startup { enabled: true }));
+        assert!(!when_hidden(&Command::Start {
+            scope: Default::default(),
+            minutes: 30,
+            context: 1
+        }));
+    }
+}

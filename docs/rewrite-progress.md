@@ -126,3 +126,9 @@
 - 独立复跑三种宽度下 401 到 700 的每个整数高度。1,800 组旧版冲突与移除配对结果都能完整显示，900 组合成桌面暂停前后的回执、按钮、图表没有移位。最小余量分别 2.86、4.72、9.19 个逻辑像素。另复测 108 个单测、桌面冒烟与 109 个意图画面。
 
 - [视觉基准、9 组历史复拍与独立意见](rewrite/visual-review.md)已归档。26 张现行图逐张核对，旧版与本轮历史图标明采集条件。新图不覆盖原有参考和跨日回归。复验命令为 `node scripts/visual-review/check.mjs` 和 `node scripts/visual-review/check-permission-rows.mjs`。
+
+## Tauri 2 窗口
+
+- [Rust 宿主和验证方法](rewrite/tauri.md)共用 `neko-core` 和独立打包的 Web 视图。窗口隐藏后 20 秒释放渲染器，保留可恢复页面，不传递输入内容。异常退出时主动停发。解决 WebKit 临时上下文重建丢失协议处理器和过期计时器误关新窗口的问题。
+- 独立重编 release 实验版，再次验证真实 WebKitGTK 与回环服务器，4 次可交互、2 次收窗、3/3 次确认、1 次会话退出、后台重启不分享。完整读数 8 次，两次新会话的首个读数尚缺 CPU。隔离 Xvfb 缺会话总线，不验证真实托盘外观。其余故障、Wine、Linux、MSVC 和桥接测试见宿主报告。诊断门禁扩展至 82 个源，部署端未结问题检查未完成。
+- 新增独立 [Windows 工作流](../.github/workflows/desktop-webview.yml)在临时目录检查实际 WebView2 构建、收起和二次唤回。窗口消息只发给本次进程的专用窗口。PowerShell 与 C# 本地解析通过，真实 Windows 结果待核。

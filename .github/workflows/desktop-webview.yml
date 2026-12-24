@@ -1,0 +1,74 @@
+name: Desktop WebView
+
+on:
+  pull_request:
+    paths:
+      - 'native/desktop/**'
+      - 'client/**'
+      - 'scripts/native/**'
+      - 'scripts/next.mjs'
+      - 'scripts/tauri-lab/**'
+      - 'package*.json'
+      - '.github/workflows/desktop-webview.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    name: Windows · Tauri and WebView2
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build only the production web assets
+        run: |
+          npm ci --ignore-scripts
+          node scripts/next.mjs web
+          node --test scripts/tauri-lab/bridge.test.mjs
+      - name: Prepare native toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup override set stable
+          rustc --version --verbose
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: win-tauri-v1-${{ hashFiles('native/desktop/tauri/Cargo.lock') }}
+          restore-keys: win-tauri-v1-
+      - name: Verify the Windows host and build without release or deployment
+        working-directory: native/desktop/tauri
+        run: |
+          cargo fmt -p neko-webview -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release
+      - name: Exercise a temporary profile on this disposable runner
+        run: ./scripts/native/window-smoke.ps1 -Runtime Tauri -Binary native/desktop/tauri/target/release/NekoNextTauri.exe -Isolated
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neko-tauri-win-x64
+          path: native/desktop/tauri/target/release/NekoNextTauri.exe
+          if-no-files-found: error
+          retention-days: 7
