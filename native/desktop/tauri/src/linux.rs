@@ -2,18 +2,8 @@
 //! socket accepts exactly one signal: reveal the existing window. A second
 //! process never forwards arguments, paths, or a command to the service.
 use crate::{dispatch, window};
-use neko_core::{model::Issue, service::Paths};
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    io::{self, ErrorKind},
-    os::{
-        linux::net::SocketAddrExt,
-        unix::{
-            fs::{MetadataExt, PermissionsExt},
-            net::{SocketAddr, UnixDatagram},
-        },
-    },
-};
+use neko_core::model::Issue;
+use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use webkit2gtk::{
     CacheModel, CookieAcceptPolicy, CookieManagerExt, SettingsExt, WebContextExt, WebViewExt,
@@ -33,32 +23,9 @@ pub(crate) fn profile() -> Result<tempfile::TempDir, Issue> {
 }
 
 pub(crate) struct Incoming(UnixDatagram);
-
-fn bind(addr: &SocketAddr) -> io::Result<Option<Incoming>> {
-    match UnixDatagram::bind_addr(addr) {
-        Ok(socket) => {
-            socket.set_nonblocking(true)?;
-            Ok(Some(Incoming(socket)))
-        }
-        Err(error) if error.kind() == ErrorKind::AddrInUse => {
-            let second = UnixDatagram::unbound()?;
-            second.set_nonblocking(true)?;
-            second.send_to_addr(b"V", addr)?;
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 pub(crate) fn instance() -> Result<Option<Incoming>, Issue> {
-    let uid = std::fs::metadata("/proc/self")
-        .map_err(|_| Issue::Unavailable)?
-        .uid();
-    let mut id = DefaultHasher::new();
-    Paths::user()?.folder.hash(&mut id);
-    let name = format!("neko-tauri-{uid}-{:016x}", id.finish());
-    let addr = SocketAddr::from_abstract_name(name).map_err(|_| Issue::Unavailable)?;
-    bind(&addr).map_err(|_| Issue::Unavailable)
+    neko_core::desktop::linux::instance(neko_core::model::Runtime::Tauri)
+        .map(|socket| socket.map(Incoming))
 }
 
 impl Incoming {
@@ -118,23 +85,11 @@ mod tests {
 
     #[test]
     fn web_context_uses_a_private_directory_removed_on_drop() {
+        use std::os::unix::fs::MetadataExt;
         let profile = profile().unwrap();
         let path = profile.path().to_owned();
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o700);
         drop(profile);
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn second_launch_only_signals_reopen_and_exiting_releases_the_name() {
-        let addr =
-            SocketAddr::from_abstract_name(format!("neko-test-{}", std::process::id())).unwrap();
-        let first = bind(&addr).unwrap().unwrap();
-        assert!(bind(&addr).unwrap().is_none());
-        let mut buf = [0; 2];
-        assert_eq!(first.0.recv(&mut buf).unwrap(), 1);
-        assert_eq!(buf[0], b'V');
-        drop(first);
-        assert!(bind(&addr).unwrap().is_some());
     }
 }

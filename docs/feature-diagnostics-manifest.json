@@ -1,6 +1,9 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/core/src/desktop.rs", "diagnostics": "none", "reason": "两套 Rust 界面共用的托盘提示，只读已有状态，不产生诊断数据。" },
+    { "source": "native/desktop/core/src/desktop/windows.rs", "diagnostics": "none", "reason": "Windows 本机会话和电源消息观察，仅控制可见性和授权生命周期，无采集。" },
+    { "source": "native/desktop/core/src/desktop/linux.rs", "diagnostics": "none", "reason": "Linux 实验窗口用单字节信号唤回已有进程，不接收命令、路径或凭据。" },
     { "source": "native/desktop/tauri/build.rs", "diagnostics": "none", "reason": "只校验构建中的应用资源与允许的命令，不接触用户数据。" },
     { "source": "native/desktop/tauri/src/bridge.js", "diagnostics": "none", "reason": "只在本地窗口订阅状态和调用受限桌面命令，无诊断能力。" },
     { "source": "native/desktop/tauri/src/bridge.rs", "diagnostics": "none", "reason": "限定本机窗口、命令和传输方向，不记录载荷或新增数据类别。" },

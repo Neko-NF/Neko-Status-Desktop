@@ -130,11 +130,11 @@ fn setup(
         closing: AtomicBool::new(false),
         finished: AtomicBool::new(false),
     });
+    let host = app.state::<Host>();
     #[cfg(windows)]
-    windows::observe(app)?;
+    neko_core::desktop::windows::observe(host.client().clone(), None)?;
     #[cfg(target_os = "linux")]
     incoming.listen(app)?;
-    let host = app.state::<Host>();
     if let Some(menu) = &host.tray {
         menu.refresh(&host.client().latest());
     }
@@ -154,7 +154,7 @@ fn startup_issue(issue: Issue) {
     };
     #[cfg(windows)]
     if std::env::var_os("NEKO_NEXT_HOME").is_none() {
-        windows::message(note);
+        neko_core::desktop::windows::message(note);
         return;
     }
     eprintln!("{note}");
@@ -239,7 +239,7 @@ fn run() -> Result<i32, Issue> {
         }
         RunEvent::Exit => {
             #[cfg(windows)]
-            windows::stop();
+            neko_core::desktop::windows::stop();
             if let Some(host) = app.try_state::<Host>() {
                 host.client().quit(None);
             }

@@ -149,3 +149,8 @@
 
 - [Windows 任务](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51647268651)已通过，覆盖 MSVC release、真实 WebView2 启动、收起、定向会话及电源消息、22 秒后唤回和清理，不等同于实际锁屏或睡眠。
 - [WebKitGTK 实验适配器及预检](rewrite/performance-webkit.md)复用 Linux 驱动，在独立网络和文件环境运行。按进程身份加入网络、沙箱和会话支持进程，保留独立实验设施列。已有探测、短测、重连各一轮和 4 项自动检查。只用于检查数据完整性。正式对照另计。部署端未结问题检查未完成。
+
+## 两个 Rust 窗口的共用入口
+
+- 托盘用语、Windows 会话与电源观察、Linux 唤回移入[桌面策略](../native/desktop/core/src/desktop.rs)。托盘只读类别，不传递服务地址和私密内容。Windows 隐藏窗口按宿主分开，通知在界面释放后仍有效。Linux 唤醒只传一个字符，和跨候选上报互斥分开。
+- 原 Tauri 的 3 项单测随策略移入内核，Linux 核心 100 项、Tauri 8 项，Windows GNU 在 Wine 下核心 108 项、Tauri 7 项。首次 Wine 直接测试找不到 WebView2 加载器，加入 Cargo 产出的同架构加载器目录后通过。Linux 与 MSVC 严格 Clippy、release、独立 Wine 虚拟注册表和 WebKit 竞态复测通过。挂起验证后撤回不发报告，正常重试后未重新打开分享。新增 3 个源登记为不采集诊断，部署端未结问题检查未完成。
