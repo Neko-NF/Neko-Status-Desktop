@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 在一次性 Windows 运行器增加真实窗口分享验收，覆盖明确授权、丢回执、重试、撤回后静默和退出通知。
+
 - 在 Windows 读取标题长度前先确认授权和应用排除规则，截图后仅重读同一窗口。路径截断、身份变化或文本损坏时放弃本次采集。
 
 - 排除名单保存期间锁定编辑。Esc 离开后，回执不再跳转新打开的页面。范围确认页标明将保存或清空的名单，试算开关始终临时有效。

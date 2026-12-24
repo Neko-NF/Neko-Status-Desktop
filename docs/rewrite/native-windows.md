@@ -59,3 +59,20 @@ winit 0.30.13 通过窗口线程的 `GetKeyState` 判断 Ctrl。单独投递 Ctr
 |520 × 716|520 × 716|536 × 755|顶部记录入口及同一操作路径通过|
 
 后两档客户区全部落在工作区内，外框高出 35 像素。该次不能证明标题栏能完整显示，也不能证明物理多屏混合缩放。
+
+## 从真实窗口验收分享
+
+[桌面工作流](../../.github/workflows/desktop-native.yml) 使用同一个无实验开关的 Windows x64 发行构建。先执行 `node --test scripts/native/sharing-fixture.test.mjs`，再在一次性 Windows 运行器中执行
+
+```powershell
+pwsh -NoProfile -NonInteractive -MTA -File scripts/native/sharing-check.ps1 -Binary native/desktop/target/release/NekoNextNative.exe
+```
+
+[脚本](../../scripts/native/sharing-check.ps1) 为每次启动创建临时目录，通过 UI Automation 操作生产窗口，独立的 [环回服务](../../scripts/native/sharing-fixture.mjs) 只允许预定次序、固定测试口令和设备字段。测试程序不能选择真实服务器，不存储凭据，不采集真实标题或屏幕。它检查隔离试用中这两项都不可勾选。结果只输出汇总计数，失败时只输出阶段。
+
+- 拒绝错误绑定，再成功配对。勾选后等 11 秒，不会发出报告。取消再进入，必须重新勾选。
+- 首份报告成功。下一次收到请求后服务端故意断开，窗口必须允许重试，记录保留“结果未知”。手动操作要早于自动重试下限 4.5 秒。
+- 撤回全部，等 11 秒。重新核对并分享，暂停，再等 11 秒。两段均不得新增请求。暂停退出不发离线事件。
+- 从全新配置连接、授权、确认并退出，核对仅一次退出事件、会话一致和进程清理。
+
+此处的服务只模拟协议。真实服务兼容性、外部网络、真实用户授权下的图像采集、物理锁屏和休眠需要独立证据。

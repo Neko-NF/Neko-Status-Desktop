@@ -90,6 +90,18 @@ jobs:
       - name: Test Windows accessibility, theme and keyboard return
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-release.outcome == 'success' }}
         run: pwsh -NoProfile -NonInteractive -MTA -File scripts/native/ui-check.ps1 -Binary native/desktop/target/release/NekoNextNative.exe
+      - uses: actions/setup-node@v6
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-release.outcome == 'success' }}
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Exercise explicit consent, a missing receipt and revocation through UI Automation
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-release.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          node --test scripts/native/sharing-fixture.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh -NoProfile -NonInteractive -MTA -File scripts/native/sharing-check.ps1 -Binary native/desktop/target/release/NekoNextNative.exe
       - uses: actions/upload-artifact@v4
         with:
           name: neko-native-${{ runner.os }}-x64

@@ -400,3 +400,9 @@
 - 先确认前台窗口、PID、线程与映像名，未授权标题、排除命中和损坏名单都不调用标题 API。读图后重新匹配初始窗口，防止第二次读到新程序。原生 Rust 与 Electron 共用各自试算的判断，未增加诊断类别。详见 [Windows 适配](rewrite/rust-platform.md)。
 - 独立实现后复核两端调用方。`cargo test --locked -p neko-core` Linux 147、Wine 154，原生窗口两端各 35，双目标 Clippy 通过。TS 177 项通过，1 项待 Windows，电子版冒烟和 139 幅视觉测试通过。伪 Win32 接口验证标题长度与正文调用次数，未读取真实桌面。`python3 -B scripts/performance/privacy/run.py --target <缓存目录> --check` 与六项统计校验通过。
 - `306f3a6` 的 [Windows 安装与登录项验收](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51674243210) 成功。下一步在托管环境运行 `scripts/native/sharing-check.ps1`，回退点 `467844c`。部署端未结问题检查未完成。
+
+## Windows 原生分享验收
+
+- 独立编写 [UI Automation 与本地协议联测](rewrite/native-windows.md)，严格核对授权和回执顺序。每次使用全新临时目录，进程仅连接合成环回服务，不操作真实配置或受保护内容。
+- `node --test scripts/native/sharing-fixture.test.mjs` 12 项通过。PowerShell 语法、两条离线模拟流程与异常处理通过。工作流解析通过。托管 Windows 交互待推送验证，不能用模拟代替。
+- 下一步 `gh pr checks 5` 检查托管结果，回退点 `fd610c9`。部署端未结问题检查未完成。
