@@ -78,10 +78,11 @@ export interface Snapshot {
 
 export type Example = 'regular' | 'private' | 'unavailable';
 export type Command =
-  | { kind: 'read' | 'pause' | 'retry' | 'cancel' | 'hide' | 'exit' | 'checkUpdate' | 'download' | 'install' | 'rollback' }
+  | { kind: 'read' | 'recheck' | 'pause' | 'retry' | 'cancel' | 'hide' | 'exit' | 'checkUpdate' | 'download' | 'install' | 'rollback' }
   | { kind: 'pair'; endpoint: string; method: 'key' | 'login'; user: string; secret: string; remember: boolean; context: number }
   | { kind: 'start'; scope: Scope; minutes: Limit; context: number }
   | { kind: 'preview'; scope: Scope; example: Example }
+  | { kind: 'rules'; excluded: string[]; context: number }
   | { kind: 'withdraw'; item: 'title' | 'screen' | 'all'; context: number }
   | { kind: 'forget'; context: number }
   | { kind: 'settings'; prefs: Preferences; context: number }

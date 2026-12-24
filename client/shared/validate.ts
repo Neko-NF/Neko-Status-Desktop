@@ -58,7 +58,7 @@ export function parse(input: unknown): Command {
     requireValid(typeof input.context === 'number' && Number.isSafeInteger(input.context) && input.context >= 0);
   }
   switch (input.kind) {
-    case 'read': case 'pause': case 'retry': case 'cancel': case 'hide': case 'exit':
+    case 'read': case 'recheck': case 'pause': case 'retry': case 'cancel': case 'hide': case 'exit':
     case 'checkUpdate': case 'download': case 'install': case 'rollback':
       check(); break;
     case 'pair':
@@ -77,6 +77,9 @@ export function parse(input: unknown): Command {
       check('scope', 'example');
       validateScope(input.scope);
       requireValid(input.example === 'regular' || input.example === 'private' || input.example === 'unavailable'); break;
+    case 'rules':
+      check('excluded', 'context');
+      validateScope({ title: false, screen: false, excluded: input.excluded }); break;
     case 'withdraw':
       check('item', 'context');
       requireValid(input.item === 'screen' || input.item === 'title' || input.item === 'all'); break;

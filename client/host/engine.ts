@@ -350,6 +350,22 @@ export class Engine {
       if ('context' in c && c.context !== this.s.context) throw new Fault('stale');
       switch (c.kind) {
         case 'read': break;
+        case 'recheck':
+          if (active(this.s.stage)) this.alone();
+          else {
+            this.s.previous = this.previous();
+            if (this.s.previous === 'clear' && this.s.issue === 'legacy') this.s.issue = null;
+            this.notify();
+          }
+          break;
+        case 'rules':
+          // Editing the filter never grants consent or resumes the last session.
+          requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
+          this.save({ excluded: [...c.excluded] });
+          this.s.scope.excluded = [...c.excluded];
+          this.s.context++;
+          this.notify();
+          break;
         case 'preview': return { state: this.snapshot(), preview: example(c.scope, c.example) };
         case 'pair': await this.pair(c); break;
         case 'cancel':

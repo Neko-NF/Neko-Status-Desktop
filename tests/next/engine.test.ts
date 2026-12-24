@@ -274,3 +274,39 @@ test('exit is idempotent and only an active sharing session emits an explicit li
     assert.equal((await f.start()).issue, 'cancelled');
   }
 });
+
+test('saving exclusions is independent of authorization and cannot change a running grant', async () => {
+  const f = fixture();
+  const draft = ['Private.exe'];
+  const saved = await f.edit('rules',{ excluded: draft });
+  assert.equal(saved.issue, undefined);
+  draft.length = 0;
+  assert.deepEqual(f.profile.excluded, ['Private.exe']);
+  assert.deepEqual(f.state().scope, { title:false, screen:false, excluded:['Private.exe'] });
+  assert.deepEqual(f.logs, ['write']);
+  await f.pair();
+  await f.start();
+  assert.equal((await f.edit('rules',{ excluded: [] })).issue, 'busy');
+  assert.deepEqual(f.state().scope, grant);
+  const stale = f.state().context;
+  await f.send('pause');
+  assert.equal((await f.send('rules',{ context: stale, excluded: [] })).issue, 'stale');
+  f.env.store.write = () => { throw new Fault('storage'); };
+  assert.equal((await f.edit('rules',{ excluded: [] })).issue, 'storage');
+  assert.deepEqual(f.profile.excluded,grant.excluded);
+  assert.equal(f.state().stage,'paused');
+});
+
+test('checking legacy processes is local and cannot silently restart a stopped session', async () => {
+  const f = fixture({ saved: true });
+  await f.start();
+  f.clock.previous = 'configured';
+  assert.equal((await f.send('recheck')).state.stage,'paused');
+  assert.equal(f.state().previous,'configured');
+  f.clock.previous = 'clear';
+  const s = (await f.send('recheck')).state;
+  assert.equal(s.stage,'paused');
+  assert.equal(s.previous,'clear');
+  assert.equal(s.issue,null);
+  assert.deepEqual(f.logs,['write']);
+});

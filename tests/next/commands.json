@@ -1,5 +1,7 @@
 {
   "valid": [
+    {"kind":"recheck"},
+    {"kind":"rules","context":1,"excluded":["Editor.exe"]},
     {"kind":"read"}, {"kind":"pause"}, {"kind":"retry"}, {"kind":"cancel"}, {"kind":"hide"}, {"kind":"exit"},
     {"kind":"checkUpdate"}, {"kind":"download"}, {"kind":"install"}, {"kind":"rollback"},
     {"kind":"pair","method":"key","endpoint":"https://demo.example","user":"","secret":"test-only","remember":false,"context":0},
@@ -11,6 +13,9 @@
     {"kind":"startup","enabled":false}, {"kind":"migrate","apply":true}
   ],
   "invalid": [
+    {"kind":"recheck","context":0},
+    {"kind":"rules","context":0,"excluded":["notes.exe","Notes.EXE"]},
+    {"kind":"rules","context":0,"excluded":["notes.exe"],"title":true},
     {"kind":"read","extra":1}, {"kind":"exec","path":"unused"}, {"kind":"pause","context":10},
     {"kind":"pair","method":"key","endpoint":"http://demo.example","user":"","secret":"example","context":1,"remember":true},
     {"kind":"pair","method":"login","endpoint":"https://demo.example","user":"","secret":"sample","context":2,"remember":false},
