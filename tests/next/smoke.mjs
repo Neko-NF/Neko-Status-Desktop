@@ -262,7 +262,7 @@ try {
   assert.ok(!JSON.stringify(imported).includes('synthetic-old'));
   await click(w,'secondary');
   await panel(w,'simulate');
-  await w.locator('[data-value="private"]').click();
+  await w.locator('[data-value="notes"]').click();
   await w.waitForFunction(() => document.getElementById('verdict').textContent.includes('截图已排除'));
   for (const name of ['Notes\u200b.exe','\ufeffPrivate.exe','F\u202eiles.exe']) {
     await w.fill('#app-rule',name);

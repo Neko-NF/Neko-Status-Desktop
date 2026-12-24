@@ -398,6 +398,7 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
 .sim-pair figcaption { text-align: center; font-size: 13px; margin-top: 6px; }
 .mockdesk { background: var(--wash); position: relative; border-radius: 5px; overflow: hidden; aspect-ratio: 16/10; outline: 1px solid var(--edge); outline-offset: -1px; }
 .mockdesk .fake-screen, .mockdesk .mosaic { width: 100%; height: 100%; }
+.fake-screen [data-window] { cursor: pointer; }
 .mockdesk .omitted { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: var(--accent); font-size: 13px; }
 #verdict { display: block; margin: 18px 0 4px; color: var(--accent); font-weight: 630; }
 #simulation { padding-bottom: 15px; border-bottom: 1px solid var(--edge); }

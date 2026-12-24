@@ -824,11 +824,7 @@ impl View<'_> {
                     },
                 );
                 if s.previous != Previous::Clear {
-                    y = body(
-                        ui,
-                        y,
-                        "确认无冲突前，本版本不会开始分享。旧版需单独停止。",
-                    );
+                    y = body(ui, y, "确认无冲突前，本版本不会开始分享。旧版需单独停止。");
                 }
                 if self.button(
                     ui,

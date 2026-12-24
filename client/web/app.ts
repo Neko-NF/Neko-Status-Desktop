@@ -6,6 +6,7 @@ import {
 import { endpoint, parse, validRule } from '../shared/validate';
 import { place, type Place, type WindowControls } from '../shared/view';
 import { desktop } from './bridge';
+import { deskImage } from './trial';
 import { PairingInput } from './credentials';
 import {
   accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
@@ -642,6 +643,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'simulate': case 'try-scope': move('simulate'); break;
     case 'example':
       simulation.example = sender.dataset.value as Example;
+      el('example-source').innerHTML = deskImage(simulation.example);
       for (const b of document.querySelectorAll('[data-action="example"]')) b.setAttribute('aria-pressed',String(b === sender));
       await preview();
       break;
@@ -717,7 +719,13 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
 
 function bindings() {
   sheet.addEventListener('click',e => {
-    const sender = (e.target as Element).closest<HTMLButtonElement>('button[data-action]');
+    const target = e.target as Element;
+    const windowId = page === 'simulate' && target.closest<SVGElement>('#example-source [data-window]')?.dataset.window;
+    // The image is an alternate pointer target for the keyboard-accessible
+    // group. Do not steal focus or scroll a short window to the top.
+    const sender = windowId
+      ? [...sheet.querySelectorAll<HTMLButtonElement>('button[data-action="example"]')].find(b => b.dataset.value === windowId)
+      : target.closest<HTMLButtonElement>('button[data-action]');
     if (!sender || sender.disabled || (e.detail > 1 && ['apply','dismiss'].includes(sender.id))) return;
     void choose(sender.dataset.action!,sender).catch(disconnected);
   });

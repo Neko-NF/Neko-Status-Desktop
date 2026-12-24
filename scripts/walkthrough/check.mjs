@@ -86,7 +86,7 @@ async function keyboard() {
   assert.equal(await view.locator('#start').isDisabled(),true);
   await click('label[for=basic]'); await click('#try-scope');
   await click('label[for=test-title]'); await click('label[for=test-screen]');
-  await click('[data-value=private]');
+  await click('[data-value=notes]');
   assert.equal(await view.locator('#app-rule').isEditable(),false);
   await click('#append-rule');
   assert.match(await view.locator('#verdict').innerText(),/标题已排除.*截图已排除/);
@@ -134,7 +134,7 @@ async function journeys() {
   assert.match(await view.locator('#verdict').innerText(),/仅保护图/);
   await page.waitForFunction(()=>document.getElementById('headline').textContent==='试一次排除');
   assert.doesNotMatch(await page.innerText('#hint'),/添加/);
-  await click('[data-value=private]');
+  await click('[data-value=notes]');
   assert.match(await view.locator('#verdict').innerText(),/标题已排除.*截图已排除/);
   await shot(page,'excluded');
   await click('[data-value=unavailable]');

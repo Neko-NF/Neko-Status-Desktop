@@ -6,8 +6,8 @@ import sys
 
 selection = {
     "fonts": ("native/desktop/window/assets", ["regular.otf", "bold.otf", "chars.txt"]),
-    "native": ("dist/native", ["old-running.png", "old-configured.png", "old-unknown.png"]),
-    "web": ("dist/visual-review/run-*", ["migration-light.png", "review.json"]),
+    "native": ("dist/native", ["trial.png", "excluded.png", "untitled.png", "unknown-foreground.png"]),
+    "web": ("dist/visual-review/run-*", ["trial-example-light.png", "review.json"]),
 }
 folder, names = selection[sys.argv[1]]
 source, = Path(".").glob(folder)

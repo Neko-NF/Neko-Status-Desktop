@@ -36,6 +36,13 @@ jobs:
           node scripts/next.mjs web
       - name: Render every reference including changed views
         run: node scripts/visual-review/check.mjs
+      - name: Exercise preview controls, accessibility and the offline walkthrough
+        if: always()
+        run: |
+          node tests/next/visual.mjs
+          node scripts/walkthrough/build.mjs
+          node scripts/walkthrough/check.mjs
+          node scripts/walkthrough/file-test.mjs
       - name: Inspect synthetic RGBA differences
         if: always()
         run: python3 -B scripts/visual-review/lab-output.py web

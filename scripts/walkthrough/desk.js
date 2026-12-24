@@ -66,11 +66,11 @@
     if (page === 'access' && screen) return ['随时收回选择','点「隐私试算」预览保护效果。回来后可单独撤回屏幕截图，其他项继续分享。'];
     if (page === 'access' && title) return ['截图已关闭','设备状态和标题仍在分享。点「撤回全部并停发」清除选择。'];
     if (page === 'access') return ['只剩设备状态','确认不再需要分享后，选择「撤回全部并停发」。'];
-    if (page === 'simulate' && trial === 'private' && !data.hasRules) return ['先加一个例外','名单里还没有应用。请在停发时点「添加」，演示会放入示例笔记程序。'];
-    if (page === 'simulate' && trial === 'private') return ['看看排除结果','命中排除名单时，标题和整张保护图都不会发送。这里的勾选只用于试算。'];
+    if (page === 'simulate' && trial === 'notes' && !data.hasRules) return ['先加一个例外','名单里还没有应用。请在停发时点「添加」，演示会放入示例笔记程序。'];
+    if (page === 'simulate' && trial === 'notes') return ['看看排除结果','命中排除名单时，标题和整张保护图都不会发送。这里的勾选只用于试算。'];
     if (page === 'simulate' && trial === 'unavailable') return ['识别失败就跳过','即使已授权，无法识别前台应用时也会跳过标题和保护图。'];
-    if (page === 'simulate' && !data.hasRules) return ['试一次排除','请在停发时点「添加」加入示例程序，再选「排除示例」比较结果。'];
-    if (page === 'simulate') return ['试一次排除','切到「排除示例」，看右侧的保护图是否消失。试算不会更改授权。'];
+    if (page === 'simulate' && !data.hasRules) return ['试一次排除','请在停发时点「添加」加入示例程序，再选「便笺」比较结果。'];
+    if (page === 'simulate') return ['试一次排除','切到「便笺」，看右侧的保护图是否消失。试算不会更改授权。'];
     if (page === 'history') return ['确认到哪一步','最近 12 条记录只留时间和类型。状态确认与图像保存分开显示。'];
     if (page === 'keys') return ['这里使用浏览器','部分组合键由浏览器保留。演示中可用 Esc 返回或收起，用 F2 回到场景选择。'];
     if (page === 'preferences') return ['试试不同的外观','切换深浅色或减少动态效果。所有设置都只在本次离线演示中生效。'];

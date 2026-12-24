@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
-use neko_core::privacy::example;
+use neko_core::privacy::{example, example_subject};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -706,71 +706,6 @@ impl View<'_> {
         )
     }
 
-    // This asset is an array expression in both JSON and Rust. Including
-    // the integer data at compile time avoids a file read or a JSON parser.
-    pub(super) fn trial_pixels() -> Option<neko_core::privacy::Thumbnail> {
-        const LAYERS: &[[u8; 7]] = &include!("../../../../../client/assets/trial.json");
-        let mut pixels = Zeroizing::new(vec![0; 160 * 100 * 4]);
-        for &[x, y, w, h, r, g, b] in LAYERS {
-            let [x, y, w, h] = [x, y, w, h].map(usize::from);
-            if w == 0 || h == 0 || x + w > 160 || y + h > 100 {
-                return None;
-            }
-            for row in y..y + h {
-                let start = (row * 160 + x) * 4;
-                pixels[start..start + w * 4]
-                    .as_chunks_mut::<4>()
-                    .0
-                    .fill([b, g, r, 255]);
-            }
-        }
-        Some(neko_core::privacy::Thumbnail {
-            width: 160,
-            height: 100,
-            pixels,
-        })
-    }
-
-    // Display the actual RGB cells from the production encoder. Any error
-    // suppresses the image. There is no fallback to the unprotected source.
-    pub(super) fn trial_mosaic(source: &neko_core::privacy::Thumbnail) -> Option<egui::ColorImage> {
-        let protected = neko_core::privacy::protect(source).ok()?;
-        let decoder = png::Decoder::new(std::io::Cursor::new(protected.bytes()));
-        let mut reader = decoder.read_info().ok()?;
-        let mut rgb = [0; 16 * 10 * 3];
-        let info = reader.next_frame(&mut rgb).ok()?;
-        if (info.width, info.height) != (16, 10)
-            || info.color_type != png::ColorType::Rgb
-            || info.bit_depth != png::BitDepth::Eight
-        {
-            return None;
-        }
-        Some(egui::ColorImage::from_rgb([16, 10], &rgb))
-    }
-
-    // Cache only the two fixed, synthetic textures. Never cache permissions,
-    // decisions, foreground names or any data from a user's desktop.
-    fn trial_texture(ui: &Ui, mosaic: bool) -> Option<egui::TextureHandle> {
-        let id = Id::new(("trial-art", mosaic));
-        if let Some(texture) = ui.data_mut(|data| data.get_temp(id)) {
-            return Some(texture);
-        }
-        let mut source = Self::trial_pixels()?;
-        let image = if mosaic {
-            Self::trial_mosaic(&source)?
-        } else {
-            for pixel in source.pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            egui::ColorImage::from_rgba_unmultiplied([160, 100], &source.pixels)
-        };
-        let texture = ui
-            .ctx()
-            .load_texture("trial", image, egui::TextureOptions::NEAREST);
-        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
-        Some(texture)
-    }
-
     fn sample(&self, ui: &mut Ui, frame: Rect, texture: Option<&egui::TextureHandle>, label: &str) {
         let p = self.p;
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(frame));
@@ -838,10 +773,18 @@ impl View<'_> {
             }
         }
         y += 42.;
+        let w = (half - 18.).min(193.);
+        let h = w * 10. / 16.;
+        let x = area.center().x;
+        let source_frame = rect(x - w - 18., y + 59., w, h);
+        if let Some(chosen) = scene::activate(ui, source_frame, self.d.trial.example) {
+            self.d.trial.example = chosen;
+        }
         let values = [
             (Example::Regular, "编辑器"),
-            (Example::Private, "排除示例"),
-            (Example::Unavailable, "无法识别"),
+            (Example::Notes, "便笺"),
+            (Example::Untitled, "无标题"),
+            (Example::Unavailable, "未识别"),
         ];
         if let Some(chosen) = self.tabs(ui, lane(area, y, 42.), &values, self.d.trial.example, true)
         {
@@ -849,9 +792,11 @@ impl View<'_> {
         }
         let trial = &self.d.trial;
         let mut result = example(&trial.scope, trial.example);
-        let source = Self::trial_texture(ui, false);
+        let source = scene::texture(ui, trial.example, false);
         let output = if result.screen == Frame::Mosaic {
-            let image = source.as_ref().and_then(|_| Self::trial_texture(ui, true));
+            let image = source
+                .as_ref()
+                .and_then(|_| scene::texture(ui, trial.example, true));
             if image.is_none() {
                 result.screen = Frame::Unavailable;
             }
@@ -860,10 +805,10 @@ impl View<'_> {
             None
         };
         y += 59.;
-        let w = (half - 18.).min(193.);
-        let h = w * 10. / 16.;
-        let x = area.center().x;
-        self.sample(ui, rect(x - w - 18., y, w, h), source.as_ref(), "合成桌面");
+        self.sample(ui, source_frame, source.as_ref(), "点选合成窗口");
+        if source.is_some() {
+            scene::mark(ui, source_frame, trial.example);
+        }
         self.art
             .glyph(ui.painter(), pos2(x, y + h / 2.), 17., "arrow", p.quiet);
         self.sample(ui, rect(x + 18., y, w, h), output.as_ref(), "试算结果");
@@ -874,15 +819,15 @@ impl View<'_> {
             image(result.screen, ImageResult::None)
         );
         y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 6.;
-        let mut note = match trial.example {
-            Example::Regular => "模拟前台为 Editor.exe。".into(),
-            Example::Notes => "模拟前台为 Notes.exe。".into(),
-            Example::Untitled => "Reader.exe 没有窗口标题。".into(),
-            Example::Unavailable => "无法识别前台，跳过标题和整张图。".into(),
-            Example::Private => match trial.scope.excluded.first() {
-                Some(name) => format!("模拟前台为 {name}。"),
-                None => "Notes.exe 未被排除，按上方勾选项试算。".into(),
-            },
+        let denied = result.title == Title::Excluded || result.screen == Frame::Excluded;
+        let mut note = match example_subject(&trial.scope, trial.example) {
+            None => "无法识别前台，跳过标题和整张图。".into(),
+            Some((name, _)) if denied => format!("{name} 命中排除名单。"),
+            Some((name, caption)) if result.title == Title::Shared => {
+                format!("{name} · {caption}。")
+            }
+            Some((name, "")) => format!("{name} 没有窗口标题。"),
+            Some((name, _)) => format!("模拟前台为 {name}。"),
         };
         if output.is_some() {
             note.push_str("16 × 10 色块仍可能透露配色和布局。");
@@ -902,7 +847,7 @@ impl View<'_> {
         y += paragraph(
             ui,
             lane(area, y, 50.),
-            "只检查前台程序。命中时跳过标题和整张保护图，设备状态仍可发送。无法遮挡后台或并排窗口。",
+            "按前台程序文件名排除，同名程序一起生效。命中时跳过标题和整张保护图，设备状态仍可发送。前台在副屏时也只取主屏，后台或并排窗口仍可能入图。",
             regular(13.),
             p.soft,
         ) + 11.;
