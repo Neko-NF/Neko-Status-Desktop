@@ -8,7 +8,7 @@ selection = {
     "fonts": ("native/desktop/window/assets", ["regular.otf", "bold.otf", "chars.txt"]),
     "native": ("dist/native", ["trial.png", "excluded.png", "untitled.png", "unknown-foreground.png", "trial-small.png", "trial-short.png", "trial-local.png"]),
     "web": ("dist/visual-review/run-*", ["trial-example-light.png", "review.json"]),
-    "web-small": ("dist/next-evidence/review", ["trial-focus-344.png", "trial-focus-610.png"]),
+    "web-small": ("dist/visual-review/run-*", ["trial-focus-344.png", "trial-focus-610.png"]),
 }
 folder, names = selection[sys.argv[1]]
 source, = Path(".").glob(folder)
