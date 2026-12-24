@@ -870,20 +870,46 @@ async function captureCriticalStates(win, theme, initialSection) {
     await captureBaseline(win, name);
   }
 
-  await win.webContents.executeJavaScript(`
-    (() => {
+  // Both reference sets show the completed first load. Check the pending
+  // state separately so compositor speed cannot select an animation frame.
+  const cold = await win.webContents.executeJavaScript(`
+    (async () => {
       const page = window._nekoModules?.pages?.AnnouncementPage;
       page._hasLoadedManagement = false;
       page._items = [];
       page._selectedId = '';
       window.__nekoVisual.setScenario('announcement-cold');
       window._nekoModules?.router?.navigateTo?.('page-announcement');
-      page.loadAnnouncements();
+      const list = document.getElementById('announcementList');
+      const request = page.loadAnnouncements();
+      const loading = {
+        busy: list.getAttribute('aria-busy'),
+        skeletons: list.querySelectorAll('.announcement-skeleton-card').length,
+        status: document.getElementById('announcementLoadStatus')?.textContent,
+      };
+      await request;
+      return { loading, busy: list.getAttribute('aria-busy') };
     })()
   `, true);
-  await sleep(70);
+  assertVisual(cold.loading.busy === 'true' && cold.loading.skeletons === 4 && cold.loading.status === '正在刷新公告',
+    `announcement-cold-${theme} exposes initial loading state`, cold);
+  assertVisual(cold.busy === 'false', `announcement-cold-${theme} completes initial request`, cold);
+  await waitFor(win, `Array.from(document.querySelectorAll('#announcementList [data-announcement-id]'))
+    .every(card => card.getAnimations().every(animation => animation.playState === 'finished'))`,
+    `announcement-cold-${theme} card entrance`);
+  const loaded = await win.webContents.executeJavaScript(`
+    (() => {
+      const cards = Array.from(document.querySelectorAll('#announcementList [data-announcement-id]'));
+      return {
+        count: cards.length,
+        visible: cards.every(card => getComputedStyle(card).opacity === '1' && card.getClientRects().length),
+        selected: cards.find(card => card.classList.contains('selected'))?.dataset.announcementId,
+      };
+    })()
+  `, true);
+  assertVisual(loaded.count === 6 && loaded.visible && loaded.selected === '1',
+    `announcement-cold-${theme} displays the initial list and selection`, loaded);
   await captureBaseline(win, `announcement-cold-${theme}`);
-  await sleep(300);
 
   await preparePage(win, 'page-announcement', 'announcement-empty');
   await captureBaseline(win, `announcement-empty-${theme}`);
