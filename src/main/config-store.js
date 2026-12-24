@@ -106,8 +106,14 @@ class ConfigStore {
     }
   }
 
-  _storeSecret(next, label, raw) {
+  isSecretLocked(label) {
+    this._load();
+    return Boolean(this._data._secure?.values?.[label]) && !this._secret(label);
+  }
+
+  _storeSecret(next, label, raw, allowRevocation = false) {
     const value = String(raw || '');
+    if (!(allowRevocation && !value) && this.isSecretLocked(label)) throw storageError();
     if (!value) {
       delete next._secure.values[label];
       return;
@@ -214,7 +220,8 @@ class ConfigStore {
     for (const [key, value] of Object.entries(values)) {
       if (INTERNAL_KEYS.has(key)) throw new Error('保留的配置字段');
       if (SENSITIVE_KEYS.has(key)) {
-        this._storeSecret(next, key, value);
+        const revoking = revokeOnFailure && ['deviceKey', 'authToken', 'authRefreshToken'].includes(key);
+        this._storeSecret(next, key, value, revoking);
         next[key] = '';
       } else if (key === 'streamConfig') {
         next.streamConfig = { ...DEFAULTS.streamConfig, ...(value || {}), streamKey: '' };
@@ -238,6 +245,8 @@ class ConfigStore {
     if (this._hasLegacySecrets(next)) throw storageError();
     const changed = name => next[name] !== this._data[name];
     const previousToken = Object.hasOwn(values, 'authToken') ? this.get('authToken') : undefined;
+    const refreshChanged = Object.hasOwn(values, 'authRefreshToken')
+      && values.authRefreshToken !== this.get('authRefreshToken');
     const identityChanged = changed('serverMode') || changed(next.serverMode === 'local' ? 'serverUrlLocal' : 'serverUrlProd')
       || changed('deviceId') || next.authUser?.id !== this._data.authUser?.id
       || (Object.hasOwn(values, 'deviceKey') && values.deviceKey !== this.get('deviceKey'))
@@ -259,7 +268,7 @@ class ConfigStore {
       throw Object.assign(new Error('无法保存配置，请检查磁盘空间和写入权限'), { code: 'CONFIG_WRITE_FAILED' });
     }
     this._data = next;
-    if (identityChanged || (previousToken !== undefined && previousToken !== values.authToken)) this._generation += 1;
+    if (identityChanged || refreshChanged || (previousToken !== undefined && previousToken !== values.authToken)) this._generation += 1;
   }
 
   getAll() {

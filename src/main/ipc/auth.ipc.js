@@ -316,10 +316,27 @@ function registerAuthIpc(services) {
     }
   });
 
-  handle(IPC_CHANNELS.AUTH_ME, async () => {
+  // The startup UI and profile view may request /me concurrently. Share the
+  // entire verification (including any one-use refresh and its commit) only
+  // while the original session and credentials are still current.
+  let profileRead = null;
+  handle(IPC_CHANNELS.AUTH_ME, () => {
     const token = configStore.get('authToken');
     if (!token) return authFail('未登录');
     if (isLocalAuthSession()) return authOk({ user: configStore.get('authUser'), isLocal: true });
+    const refresh = configStore.get('authRefreshToken');
+    if (profileRead?.token === token && profileRead.refresh === refresh && profileRead.current()) {
+      return profileRead.promise;
+    }
+    const active = { token, refresh, current: captureSession(configStore) };
+    profileRead = active;
+    active.promise = readCurrentUser(token).finally(() => {
+      if (profileRead === active) profileRead = null;
+    });
+    return active.promise;
+  });
+
+  async function readCurrentUser(token) {
     try {
       const result = await request(() => apiService.authGetMe(token));
       if (result.success && result.user) {
@@ -362,7 +379,7 @@ function registerAuthIpc(services) {
       configStore.set('authSessionState', 'offline_cached');
       return authOk({ user: configStore.get('authUser'), sessionState: 'offline_cached', cached: true });
     }
-  });
+  }
 
   handle(IPC_CHANNELS.AUTH_UPDATE_PROFILE, async (_, data = {}) => {
     const validation = validateAuthUpdateProfilePayload(data);

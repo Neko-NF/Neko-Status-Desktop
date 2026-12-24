@@ -135,12 +135,43 @@ class ActivityAgentController {
     this.revoking = false;
     this.revokeInFlight = null;
     this.activitySessionCacheResetHandler = null;
-    this.sessionIdentityKey = this.currentSessionIdentityKey();
+    this.sessionIdentityKey = null;
     this.identityRevision = 1;
     this.statusChanged = null;
     this.activityInstallationIdWasReplaced = false;
-    this.activityInstallationId = this.ensureActivityInstallationId();
-    if (Number(this.configStore.get('activityDeviceId')) > 0) this.markActivityOnboardingSeen();
+    this.activityInstallationId = null;
+    this.identityIssue = null;
+    this.identityPending = app.isReady?.() === false;
+    // Electron safeStorage may not be usable before ready. Even reading the
+    // first setting can initiate a legacy migration.
+    if (this.identityPending) {
+      app.whenReady().then(() => this.initializeIdentity()).catch(() => this.identityUnavailable());
+    } else {
+      this.initializeIdentity();
+    }
+  }
+
+  initializeIdentity() {
+    try {
+      this.sessionIdentityKey = this.currentSessionIdentityKey();
+      const installationId = this.ensureActivityInstallationId();
+      if (Number(this.configStore.get('activityDeviceId')) > 0) this.markActivityOnboardingSeen();
+      this.activityInstallationId = installationId;
+      this.identityPending = false;
+    } catch {
+      this.identityUnavailable();
+    }
+  }
+
+  identityUnavailable() {
+    this.activityInstallationId = null;
+    this.identityPending = false;
+    this.identityIssue = {
+      code: 'AGENT_STORAGE_UNAVAILABLE',
+      message: '无法保存活动提醒的安装身份，请检查凭据存储和目录权限后重启应用',
+    };
+    this.lastStatus = { ...this.lastStatus, ...this.identityIssue, state: 'error', connection: 'offline' };
+    this.logger.warn?.('[ActivityAgent]', this.identityIssue.message);
   }
 
   setStatusChangedCallback(callback) {
@@ -199,6 +230,12 @@ class ActivityAgentController {
       this.configStore.set('activityInstallationId', installationId);
     } else if (typeof this.configStore.setMany === 'function') {
       this.configStore.setMany({ activityInstallationId: installationId });
+    }
+    // A store without a persistent identity cannot authorize any remote
+    // enrollment or deletion. Do not associate a temporary UUID with old IDs.
+    if (this.configStore.get('activityInstallationId') !== installationId) {
+      if (this.configStore.set || this.configStore.setMany) throw new Error('Activity identity was not persisted');
+      return null;
     }
     return installationId;
   }
@@ -431,6 +468,7 @@ class ActivityAgentController {
   }
 
   provisionIdentity() {
+    if (!this.activityInstallationId) return null;
     const user = this.configStore.get('authUser') || {};
     const serverUrl = String(this.configStore.getServerUrl?.() || '').replace(/\/+$/, '');
     const authToken = this.configStore.get('authToken') || '';
@@ -500,7 +538,7 @@ class ActivityAgentController {
     const now = Date.now();
     this.refreshSessionIdentityRevision();
     const settings = this.getSettings();
-    const enabled = settings.enabled && this.configStore.get('enableExperimentalFeatures') === true;
+    const enabled = this.isEnabled();
     const user = this.configStore.get('authUser') || null;
     const authenticated = !!this.configStore.get('authToken') && !!user?.id;
     const raw = isObject(agent) ? agent : {};
@@ -598,7 +636,8 @@ class ActivityAgentController {
       lastError: publicActivityError(nativePublisher.lastError) || apiError,
     };
     let overall = 'healthy';
-    if (!enabled) overall = 'disabled';
+    if (this.identityIssue && settings.enabled) overall = 'needs_action';
+    else if (!enabled) overall = 'disabled';
     else if (!authenticated) overall = 'needs_login';
     else if (provision.state === 'needs_login') overall = 'needs_login';
     else if (lifecycle === 'paused') overall = 'paused';
@@ -696,31 +735,47 @@ class ActivityAgentController {
   }
 
   isEnabled() {
-    return this.configStore.get('enableExperimentalFeatures') === true
+    return !this.identityPending && !this.identityIssue
+      && this.configStore.get('enableExperimentalFeatures') === true
       && this.configStore.get('enableActivityFeature') === true;
   }
 
   snapshotProfileFields() {
-    const incognitoScope = this.configStore.get('incognitoScope') || 'screenshot';
-    const screenshotPrivacyActive = this.configStore.get('enableIncognito') === true
-      && (incognitoScope === 'screenshot' || incognitoScope === 'both');
-    const blockedProcesses = screenshotPrivacyActive
-      ? (Array.isArray(this.configStore.get('privacyRules')) ? this.configStore.get('privacyRules') : [])
-          .map(activityProcessName)
-          .filter(Boolean)
-      : [];
+    const incognito = this.configStore.get('enableIncognito');
+    const scope = this.configStore.get('incognitoScope');
+    const blurAll = this.configStore.get('blurAllScreenshots');
+    const rules = this.configStore.get('privacyRules');
+    const active = incognito === true && (scope === 'screenshot' || scope === 'both');
+    const blockedProcesses = new Set();
+    let malformed = typeof incognito !== 'boolean' || typeof blurAll !== 'boolean'
+      || !['screenshot', 'title', 'both'].includes(scope) || !Array.isArray(rules);
+    if (!malformed) {
+      for (const rule of rules) {
+        // Legacy profiles also used win32:KeePass.exe. Paths, wildcards and
+        // values that only become names through String() are not valid rules.
+        const name = typeof rule === 'string' ? rule.replace(/^win32:/i, '') : '';
+        if (!name || name !== name.trim() || name.length > 255
+          || /[\\/:*?"<>|\u0000-\u001f\u007f]/u.test(name) || /^\.exe$/i.test(name)) {
+          malformed = true;
+          break;
+        }
+        if (active) blockedProcesses.add(activityProcessName(name));
+      }
+      if (Buffer.byteLength(JSON.stringify([...blockedProcesses])) > MAX_FRAME / 2) malformed = true;
+    }
     return {
       snapshotEnabled: this.configStore.get('enableActivitySnapshots') === true,
       snapshotMaxBytes: 512 * 1024,
       snapshotMaxWidth: 640,
       snapshotMaxHeight: 360,
       snapshotCacheDir: path.join(this.app.getPath('userData'), 'activity-snapshots'),
-      snapshotPrivacyBlockAll: screenshotPrivacyActive && this.configStore.get('blurAllScreenshots') === true,
-      snapshotBlockedProcesses: [...new Set(blockedProcesses)],
+      snapshotPrivacyBlockAll: malformed || (active && blurAll),
+      snapshotBlockedProcesses: malformed ? [] : [...blockedProcesses],
     };
   }
 
   async ensureRunning({ allowAfterShutdown = false } = {}) {
+    if (this.identityIssue) return { ok: false, ...this.identityIssue };
     if (!this.isEnabled()) return { ok: false, code: 'ACTIVITY_DISABLED' };
     // allowAfterShutdown is used for an explicit post-login/user action. It must
     // never cancel a credential revocation that is still in progress.
@@ -1192,6 +1247,7 @@ class ActivityAgentController {
   }
 
   provision() {
+    if (this.identityIssue) return Promise.resolve({ ok: false, ...this.identityIssue });
     if (this.revoking) {
       return Promise.resolve({ ok: false, code: 'ACTIVITY_REVOKING', message: '正在撤销旧的提醒凭据，请稍候' });
     }
@@ -1382,6 +1438,7 @@ class ActivityAgentController {
   }
 
   async getStatus() {
+    if (this.identityIssue) return this.createSnapshot(this.lastStatus);
     if (!this.isEnabled()) {
       return this.createSnapshot({
         ...this.lastStatus,
@@ -1562,6 +1619,16 @@ class ActivityAgentController {
   }
 
   revoke(reason = 'disable') {
+    if (!this.activityInstallationId) {
+      // Explicit logout/disable must still stop this channel's local publisher.
+      // There is no reliable identity for a remote DELETE or a binding lookup.
+      this.shuttingDown = true;
+      this.cancelReconnect();
+      if (!this.identityPending) {
+        try { this.clearActivityIdentitySync(); } catch {}
+      }
+      return Promise.resolve({ ok: false, code: 'AGENT_IDENTITY_UNAVAILABLE', ...this.identityIssue });
+    }
     if (this.revokeInFlight) return this.revokeInFlight;
     this.revoking = true;
     this.shuttingDown = true;

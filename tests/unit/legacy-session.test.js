@@ -574,3 +574,84 @@ test('interrupted recovery never installs a stale session as the next primary', 
   assert.equal(restored.config.get('enableScreenshot'), false);
   assert.equal(createRuntime({ files }).config.get('deviceKey'), '');
 });
+
+test('profile reads coalesce in one generation without joining a previous login using the same token', async () => {
+  const r = createRuntime();
+  r.prepare({ authRefreshToken: 'one-use' });
+  const inFlight = Promise.withResolvers(), started = Promise.withResolvers();
+  let refreshes = 0;
+  r.api.authGetMe = async () => {
+    throw Object.assign(new Error('expired'), { trustedJson: true, code: 'AUTH_TOKEN_EXPIRED' });
+  };
+  r.api.authRefresh = async () => {
+    if (++refreshes === 1) {
+      started.resolve();
+      return inFlight.promise;
+    }
+    return { success: true, accessToken: 'new-user', refreshToken: 'new-rotation', user: { id: 'B' } };
+  };
+  const old = Promise.all([r.invoke('auth:me'), r.invoke('auth:me')]);
+  await started.promise;
+  await r.invoke('auth:logout');
+  r.prepare({ authRefreshToken: 'one-use', authUser: { id: 'B' } });
+  const fresh = await r.invoke('auth:me');
+  inFlight.resolve({ success: true, accessToken: 'stale', user: { id: 'A' } });
+  assert.equal(refreshes, 2);
+  assert.ok((await old).every(result => result.ok === false));
+  assert.equal(fresh.data.user.id, 'B');
+  assert.equal(r.config.get('authRefreshToken'), 'new-rotation');
+});
+
+test('only explicit logout can remove an unavailable device credential during a redacted preference write', async () => {
+  const original = createRuntime();
+  original.prepare({ authRefreshToken: 'refresh-A', updateSources: [{ id: 'private', token: 'source-key' }] });
+  const locked = createRuntime({ files: original.files, secure: false });
+  const saved = await locked.invoke('config:setMany', { deviceKey: '', updateSources: [], reportInterval: 17 });
+  assert.equal(saved.ok, true);
+  const intact = createRuntime(locked);
+  assert.equal(intact.config.get('reportInterval'), 17);
+  assert.equal(intact.config.get('deviceKey'), 'device-A');
+  assert.equal(intact.config.get('updateSources')[0].token, 'source-key');
+  assert.equal((await locked.invoke('config:set', 'serverUrlProd', destination)).ok, false);
+  assert.notEqual(locked.config.getServerUrl(), destination);
+  assert.equal((await locked.invoke('auth:logout')).ok, true);
+  const afterLogout = createRuntime(locked);
+  assert.equal(afterLogout.config.get('deviceKey'), '');
+  assert.equal(afterLogout.config.get('authRefreshToken'), '');
+  assert.equal(afterLogout.config.get('updateSources')[0].token, 'source-key');
+});
+
+test('an agent unable to save its installation identity cannot enroll or revoke another device', async () => {
+  const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
+  const r = createRuntime();
+  r.prepare({ authUser: { id: 42 }, enableExperimentalFeatures: true, enableActivityFeature: true, activityDeviceId: 77 });
+  r.fs.writeFileSync = offline;
+  const agent = new ActivityAgentController({
+    app: { getAppPath: () => '/synthetic', isPackaged: true },
+    configStore: r.config, logger: { warn() {} },
+  });
+  const requests = [];
+  agent.activityRequest = async (...args) => requests.push(args);
+  agent.command = async (...args) => requests.push(args);
+  assert.equal(agent.isEnabled(), false);
+  assert.equal(agent.provisionIdentity(), null);
+  assert.equal((await agent.provision()).ok, false);
+  assert.equal((await agent.revoke('logout')).ok, false);
+  assert.equal((await agent.getStatus()).effectiveSettings.enabled, false);
+  assert.deepEqual(requests, []);
+  assert.equal(r.config.get('activityDeviceId'), 77);
+});
+
+test('an active snapshot publisher must stop if a stricter rule cannot be saved or synchronized', async () => {
+  for (const failWrite of [true, false]) {
+    const r = createRuntime();
+    r.prepare({ enableActivityFeature: true, enableActivitySnapshots: true, enableActivityPublishing: true });
+    if (failWrite) r.fs.writeFileSync = offline;
+    r.activityAgent.isEnabled = () => true;
+    r.activityAgent.syncProfile = offline;
+    const result = await r.invoke('config:setMany', { enableIncognito: true, blurAllScreenshots: true });
+    assert.equal(result.ok, false);
+    assert.equal(r.calls('revoke').length, 1);
+    if (!failWrite) assert.equal(r.config.get('enableActivitySnapshots'), false);
+  }
+});

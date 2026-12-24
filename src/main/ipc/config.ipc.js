@@ -4,9 +4,14 @@ const { normalizeUiAppearanceProfile } = require('../config-store.helpers');
 const { beginSessionChange } = require('../session-scope');
 
 const ACTIVITY_RUNTIME_KEYS = new Set(['enableNotification', 'doNotDisturb']);
+const AGENT_PRIVACY_KEYS = new Set(['enableIncognito', 'incognitoScope', 'blurAllScreenshots', 'privacyRules']);
+const ACTIVITY_OFF = {
+  enableActivityFeature: false, enableActivityPublishing: false,
+  enableActivitySnapshots: false, enableActivityBackground: false,
+};
 const PRIVACY_KEYS = new Set([
   'enableScreenshot', 'screenshotMode', 'screenshotInterval', 'syncScreenshotInterval',
-  'enableIncognito', 'incognitoScope', 'blurAllScreenshots', 'privacyRules', 'developerScreenshotTuning',
+  ...AGENT_PRIVACY_KEYS, 'developerScreenshotTuning',
 ]);
 const PRIVATE_KEYS = new Set([
   'constructor', 'prototype', 'authToken', 'authRefreshToken', 'githubToken', 'personalUpdateToken', 'localTestAccounts',
@@ -25,6 +30,21 @@ function registerConfigIpc(services) {
     if (key === 'streamConfig' || key === 'updateSources') return createIpcSuccess(configStore.getAll()[key]);
     return createIpcSuccess(configStore.get(key));
   });
+
+  async function stopUnsafePublisher() {
+    // Never roll back a tighter rule just because the independent Agent could
+    // not reload it. Disable subsequent launches even when the pipe is down.
+    try { configStore.setMany(ACTIVITY_OFF); } catch {}
+    try {
+      const result = await activityAgent.revoke('disable');
+      if (result?.ok !== false) return;
+    } catch {}
+    try {
+      const stopped = await activityAgent.releaseForAppExit({ exitAll: true, reason: 'disable' });
+      if (stopped?.ok && !stopped.skipped) return;
+    } catch {}
+    try { activityAgent.shutdownForUpdateSync?.(); } catch {}
+  }
 
   async function save(values, failureCode) {
     const keys = Object.keys(values);
@@ -46,12 +66,27 @@ function registerConfigIpc(services) {
     const changed = key => Object.hasOwn(values, key) && configStore.get(key) !== values[key];
     const mode = values.serverMode ?? configStore.get('serverMode');
     const serverChanged = changed('serverMode') || changed(mode === 'local' ? 'serverUrlLocal' : 'serverUrlProd');
+    // A locked vault is displayed as an empty device field or source list.
+    // Ignore those echoes on ordinary saves, never on a destination change.
+    if (!serverChanged && values.deviceKey === '' && configStore.isSecretLocked?.('deviceKey')) {
+      delete values.deviceKey;
+    }
+    if (Array.isArray(values.updateSources) && !values.updateSources.length && configStore.isSecretLocked?.('updateSources')) {
+      delete values.updateSources;
+    }
     const deviceChanged = changed('deviceKey') || changed('deviceId');
     const privacyChanged = keys.some(key => PRIVACY_KEYS.has(key) && changed(key));
     const disableActivity = values.enableExperimentalFeatures === false || values.enableExperimentalActivityEntry === false;
+    const protectAgent = keys.some(key => AGENT_PRIVACY_KEYS.has(key) && changed(key))
+      && (activityAgent?.isEnabled?.() || activityAgent?.isActive?.()
+        || (activityAgent?.identityIssue && configStore.get('enableActivityFeature') === true));
+    const revision = protectAgent && activityAgent.refreshSessionIdentityRevision?.();
     let release;
 
     try {
+      if (serverChanged && ['deviceKey', 'authToken', 'authRefreshToken'].some(key => configStore.isSecretLocked?.(key))) {
+        throw new Error('系统凭据存储暂不可用，请解锁或先退出登录再切换服务器');
+      }
       if (serverChanged || deviceChanged) {
         release = beginSessionChange(services);
         values.enableAutoServiceStart = false;
@@ -85,10 +120,7 @@ function registerConfigIpc(services) {
         });
       }
       if (serverChanged || disableActivity) {
-        Object.assign(values, {
-          enableActivityFeature: false, enableActivityPublishing: false,
-          enableActivitySnapshots: false, enableActivityBackground: false,
-        });
+        Object.assign(values, ACTIVITY_OFF);
       }
       if (Array.isArray(values.updateSources)) {
         // Secrets are omitted from getAll. Preserve an existing token only when
@@ -105,7 +137,10 @@ function registerConfigIpc(services) {
       } else {
         configStore.setMany(values);
       }
-      if (activityAgent?.isEnabled?.() && keys.some(key => ACTIVITY_RUNTIME_KEYS.has(key))) {
+      if (protectAgent && !serverChanged && !disableActivity) {
+        const result = await activityAgent.syncProfile();
+        if (result?.ok !== true) throw new Error('上线提醒未能同步隐私规则，请检查后台进程并重试');
+      } else if (activityAgent?.isEnabled?.() && keys.some(key => ACTIVITY_RUNTIME_KEYS.has(key))) {
         await activityAgent.syncProfile();
       }
       return createIpcSuccess(true);
@@ -113,6 +148,10 @@ function registerConfigIpc(services) {
       // A privacy change that could not be persisted must not continue sending
       // using the old, more permissive settings.
       if (privacyChanged) statusService?.stop?.();
+      // A late failure from the old publisher cannot revoke a new login.
+      if (protectAgent && revision === activityAgent.refreshSessionIdentityRevision?.()) {
+        await stopUnsafePublisher();
+      }
       return createIpcError(failureCode, error.message);
     } finally {
       release?.();

@@ -174,6 +174,7 @@ test('rollback: simultaneous startup and profile reads cannot reuse a rotating r
 function vaultFixture({ initial = null, writable = true } = {}) {
   const { registerConfigIpc } = require('../../src/main/ipc/config.ipc');
   let disk = initial;
+  let reads = 0;
   const storage = {
     available: true,
     isEncryptionAvailable() { return this.available; },
@@ -185,7 +186,10 @@ function vaultFixture({ initial = null, writable = true } = {}) {
   const imports = {
     electron: { app: { getPath: () => 'synthetic' }, safeStorage: storage },
     './resilient-json-store': {
-      readResilientJson: () => ({ value: disk, source: disk ? 'primary' : 'missing' }),
+      readResilientJson: () => {
+        ++reads;
+        return { value: disk, source: disk ? 'primary' : 'missing' };
+      },
       atomicWriteJson: (_, data) => {
         if (!writable) throw new Error('read only');
         disk = structuredClone(data);
@@ -201,7 +205,7 @@ function vaultFixture({ initial = null, writable = true } = {}) {
   registerConfigIpc({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, configStore });
   return { configStore, storage, save: values => handlers.get(IPC_CHANNELS.CONFIG_SET_MANY)(null, values),
     read: () => handlers.get(IPC_CHANNELS.CONFIG_GET_ALL)().data,
-    original: () => disk, saved: () => disk._secure.values };
+    original: () => disk, reads: () => reads, saved: () => disk._secure.values };
 }
 
 for (const [field, value] of [
@@ -270,20 +274,30 @@ test('rollback: corrupt privacy list cannot become unrestricted agent snapshots'
   }
 });
 
-for (const [why, initial] of [
-  ['unavailable vault', { deviceKey: 'synthetic' }],
-  ['read-only directory', {}],
+for (const [why, writable, available, oldSettings] of [
+  ['unavailable vault', true, false, { deviceKey: 'synthetic' }],
+  ['read-only directory', false, true, {}],
 ]) {
-  test('rollback: first-run Activity identity cannot prevent local startup with ' + why, () => {
+  test('rollback: first-run Activity identity cannot prevent local startup with ' + why, async () => {
     const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
     class NoExecutable extends ActivityAgentController {
       getAgentPath() { return null; }
     }
-    const f = vaultFixture({ initial, writable: false });
-    f.storage.available = false;
-    const app = { isPackaged: true, getPath: () => 'synthetic' };
+    const initial = { enableExperimentalFeatures: true, enableActivityFeature: true, ...oldSettings };
+    const f = vaultFixture({ initial, writable });
+    f.storage.available = available;
+    const ready = Promise.withResolvers();
+    let running = false;
+    const app = { isPackaged: true, getPath: () => 'synthetic', isReady: () => running, whenReady: () => ready.promise };
     const agent = new NoExecutable({ app, configStore: f.configStore, logger: { warn() {}, error() {} } });
     assert.equal(agent.isEnabled(), false);
+    assert.equal(f.reads(), 0, 'a config read can start migration before safeStorage is ready');
+    running = true;
+    ready.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.reads(), 1, 'initialization should attempt the existing profile once after ready');
+    assert.equal(agent.isEnabled(), false);
+    assert.equal(agent.provisionIdentity(), null);
     assert.equal(f.configStore.get('deviceKey'), '');
     assert.equal(f.original(), initial);
   });
