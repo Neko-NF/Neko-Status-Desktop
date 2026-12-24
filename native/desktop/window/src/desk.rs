@@ -322,6 +322,17 @@ impl Desk {
         self.busy = false;
         self.accepting = false;
         if let Some(err) = reply.issue {
+            if self.place.page == Forget && matches!(err, Issue::Storage | Issue::Secret) {
+                // Forget revokes the in-memory context before attempting the
+                // disk write. Do not replace that failure with a stale notice.
+                self.reset();
+                self.warn(if reply.state.saved {
+                    "已停止分享，密钥可能仍在本机。请检查写入权限，再重试移除。"
+                } else {
+                    "已停止分享，未能保存变更。请检查磁盘空间和写入权限。"
+                });
+                return None;
+            }
             if err == Issue::Stale {
                 self.reset();
             } else if self.place.page == Pair {

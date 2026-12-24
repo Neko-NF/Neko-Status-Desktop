@@ -8,7 +8,7 @@ import { place, type Place, type WindowControls } from '../shared/view';
 import { desktop } from './bridge';
 import {
   accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
-  scopePage, simulator, type Draft,
+  scopePage, simulator, inputLimit, type Draft,
 } from './consent';
 import { button, checked, disabled, el, setButton, show, text, value } from './dom';
 import { home, journal, paintHome, paintJournal } from './home';
@@ -300,6 +300,12 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
     if (reply.issue) {
       rejected?.();
       if (command.kind !== 'preview' && id === generation && reply.issue !== 'cancelled') {
+        if (command.kind === 'forget' && ['secret','storage'].includes(reply.issue)) {
+          move('home',false);
+          message(reply.state.saved ? '已停止分享，密钥可能仍在本机。请检查写入权限，再重试移除。'
+            : '已停止分享，未能保存变更。请检查磁盘空间和写入权限。');
+          return;
+        }
         if (reply.issue === 'stale') move('home', false);
         message(issueText[reply.issue]);
       }
@@ -341,12 +347,17 @@ function validation(id: string, reason: string) {
 async function connect() {
   if (s.connecting || pendingPair !== undefined) return;
   const id = ++pairingId;
+  if (value('endpoint').length > inputLimit.endpoint) {
+    return validation('endpoint','服务地址过长，请核对完整地址。最多 255 个字符。');
+  }
   let origin: string;
   try { origin = endpoint(value('endpoint').trim()); }
   catch { validation('endpoint','请填写 HTTPS 服务地址，不要附带路径或账号。'); return; }
+  if (login && value('user').length > inputLimit.user) return validation('user','用户名过长，请核对账号。');
   const user = login ? value('user').trim() : '';
   if (login && !user) { validation('user','请填写用户名。'); return; }
   const secret = value('secret');
+  if (secret.length > inputLimit.secret) return validation('secret','输入过长，请核对完整密钥或密码。');
   if (!secret || (!login && !/^[!-~]+$/u.test(secret))) {
     validation('secret',login ? '请填写密码。' : '请填写完整密钥，去掉空格。'); return;
   }
@@ -380,6 +391,7 @@ async function connect() {
 }
 
 function addRule() {
+  if (value('app-rule').length > inputLimit.rule) return validation('app-rule','程序文件名过长，请核对后重试。');
   const name = value('app-rule').trim();
   const rules = simulation.scope.excluded;
   if (!validRule(name)) return validation('app-rule','请只填程序文件名，例如 Notes.exe，不含目录。');
@@ -543,6 +555,16 @@ function bindings() {
   });
   sheet.addEventListener('change',e => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) change(e.target);
+  });
+  sheet.addEventListener('paste', e => {
+    if (!(e.target instanceof HTMLInputElement) || !['endpoint','user','secret','app-rule'].includes(e.target.id)) return;
+    // Single-line HTML inputs concatenate lines when pasted. Never join two
+    // host names or silently retain the previous destination on rejection.
+    if (/[\r\n]/u.test(e.clipboardData?.getData('text/plain') ?? '')) {
+      e.preventDefault();
+      e.target.value = '';
+      validation(e.target.id,'请只粘贴一行完整内容。');
+    }
   });
   sheet.addEventListener('input',e => {
     if (!(e.target instanceof HTMLInputElement)) return;

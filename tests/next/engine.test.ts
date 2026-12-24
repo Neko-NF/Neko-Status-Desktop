@@ -665,3 +665,25 @@ test('tray text signals possible legacy activity and distinguishes an expiring g
   assert.equal(trayLine({ ...s, stage: 'queued', scope: grant }), '正在确认 · 允许保护图');
   assert.equal(trayLine({ ...s, stage: 'confirmed', scope: grant }), '分享中 · 允许保护图');
 });
+
+test('failed disk removal revokes memory immediately, preserves the warning and permits a retry', async () => {
+  const f = fixture({saved:true});
+  await f.start();
+  const write = f.env.store.write;
+  f.env.store.write = () => { throw new Fault('storage'); };
+  const result = await f.edit('forget');
+  assert.equal(result.issue,'storage');
+  const s = result.state;
+  assert.equal(s.stage,'local');
+  assert.ok(!s.paired && s.saved && s.storageWarning && s.lockedCredential);
+  assert.equal(s.receipts.length,0);
+  const reports = f.logs.filter(x=>x.startsWith('sent')).length;
+  await f.step(120_000);
+  assert.equal(f.logs.filter(x=>x.startsWith('sent')).length,reports);
+  assert.equal((await f.verify()).issue,'secret');
+  f.env.store.write = write;
+  const retry = await f.edit('forget');
+  assert.equal(retry.issue,undefined);
+  assert.ok(!retry.state.saved && !retry.state.lockedCredential);
+  assert.equal(f.profile.key,null);
+});

@@ -138,3 +138,13 @@ node scripts/visual-review/check-permission-rows.mjs
 - [连续高度检查](../../scripts/visual-review/check-permission-rows.mjs)固定浏览器时钟，防止提示在扫描中自行消失。真实走完夹具的操作，依次检查 1,800 组旧版警告和移除配对提示，并比较 900 组暂停前后的回执、两枚按钮与两张曲线的坐标、尺寸。它同时检查三行授权、状态文字、告知、地址截断和横向溢出。
 - 另外在 520 × 716 的正常夹具连续注入 24 个相隔 5 秒的读数，CPU 在 0% 和 100% 间交替，已用内存在 4 和 16 GiB 间交替。两张曲线、截图行、主按钮和回执的边界未移动。这里只测布局稳定性，不测帧率或长期资源消耗。
 - [完整视觉套件](../../tests/next/visual.mjs)还检查缩放、强制颜色和语义。独立基准只保存选定的原图，未改旧版 Linux、Windows 或既有跨日参考图。不同字体或引擎也会产生像素差异，须先查看实际图再判断原因。尚未验证真实 Windows 缩放、屏幕阅读器的听感或服务端行为。
+
+## 配对之前与异常之后
+
+|设备密钥|账号交换|可能已送达|夜间停发|
+|---|---|---|---|
+|![设备密钥](evidence/window/connection-key-light.png)|![账号交换](evidence/window/connection-login-light.png)|![设备警告](evidence/window/binding-change-light.png)|![深色设备警告](evidence/window/binding-change-dark.png)|
+
+- 账号配对先交代发送的字段，验证后仍需单独确认范围。超过边界的地址、用户名、密钥和程序名不能取前缀提交。特地在一个完整、可解析的 255 字符地址后再粘贴域名后缀，断言不会派发配对。多行粘贴拒绝后必须重新输入，防止意外使用旧地址。
+- [没有送达证据](evidence/window/authorization-rejected-light.png)和可能已经收到内容的停发提示分开。[旧版本仍可能运行](evidence/window/old-light-344.png)时，文案限定在本版本。移除保存密钥遇到存储错误时，停发并说明磁盘记录可能还在，引导检查目录和重试，不能以成功状态或普通授权过期覆盖。
+- 复拍 111 个场景，自动无障碍扫描 62 次。另以合成桥模拟持久化失败与过长输入，并从独立新配置启动真实 Electron 进行回环冒烟。原生窗口复测在[同一套用户任务](rust-window.md)下另行执行。

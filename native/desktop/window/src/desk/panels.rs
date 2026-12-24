@@ -240,7 +240,7 @@ impl View<'_> {
         y += paragraph(
             ui,
             lane(area, y, 65.),
-            "记录发送时的实际内容。没有收到确认只能说明结果未知，重试只发送新状态。",
+            "记录发送时间、内容类型和服务器确认，不保存标题或画面。重试只发送新状态。",
             regular(13.),
             p.soft,
         ) + 15.;
@@ -277,6 +277,16 @@ impl View<'_> {
             );
             y + 27.
         };
+        if s.storage_warning {
+            y = heading(ui, y, "本机设置未能读取或保存");
+            y += paragraph(
+                ui,
+                lane(area, y, 55.),
+                "请检查磁盘空间和配置目录的读写权限。保留原文件，修复后重试。",
+                regular(14.),
+                p.alert,
+            ) + 16.;
+        }
         y = heading(ui, y, "连接与隐私");
         let paired = s.paired || s.locked_credential;
         let info = if paired {
@@ -284,7 +294,7 @@ impl View<'_> {
                 "{} · {}",
                 s.endpoint,
                 if s.locked_credential {
-                    "无法解密"
+                    "密钥暂不可用"
                 } else if s.saved {
                     "已在本机加密保存"
                 } else {
@@ -634,7 +644,7 @@ impl View<'_> {
                     ui,
                     y,
                     if s.locked_credential {
-                        "无法解密已保存的密钥"
+                        "已保存的密钥暂不可用"
                     } else if s.stage == Stage::Denied {
                         "凭据已无法使用"
                     } else {
@@ -645,7 +655,7 @@ impl View<'_> {
                     y = body(
                         ui,
                         y,
-                        "请先尝试用原 Windows 账户启动。移除后，本机无法再恢复这个密钥。",
+                        "请检查配置目录的读写权限，并尝试用原 Windows 账户启动。移除成功后，本机无法再恢复这个密钥。",
                     );
                 }
                 if s.stage == Stage::Denied {

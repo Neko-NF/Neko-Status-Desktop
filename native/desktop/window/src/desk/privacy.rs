@@ -14,6 +14,16 @@ enum Field {
     Rule,
 }
 impl Field {
+    fn limit(self) -> usize {
+        match self {
+            Self::Origin => 255,
+            Self::User | Self::Rule => 128,
+            Self::Secret => 2048,
+        }
+    }
+    fn overflow(self, raw: &str) -> bool {
+        raw.encode_utf16().count() > self.limit()
+    }
     fn id(self) -> Id {
         Id::new(("input", self as u8))
     }
@@ -32,11 +42,11 @@ impl View<'_> {
     fn input(&mut self, ui: &mut Ui, area: Rect, field: Field, enabled: bool) -> bool {
         let p = self.p;
         let name = field.label(self.d.pairing.login);
-        let (target, limit) = match field {
-            Field::Origin => (&mut self.d.pairing.address, 255),
-            Field::User => (&mut *self.d.pairing.user, 128),
-            Field::Secret => (&mut *self.d.pairing.secret, 2048),
-            Field::Rule => (&mut self.d.trial.rule, 128),
+        let target = match field {
+            Field::Origin => &mut self.d.pairing.address,
+            Field::User => &mut *self.d.pairing.user,
+            Field::Secret => &mut *self.d.pairing.secret,
+            Field::Rule => &mut self.d.trial.rule,
         };
         let hint = if field == Field::Rule {
             "例如 Notes.exe"
@@ -57,7 +67,9 @@ impl View<'_> {
             .font(regular(15.))
             .hint_text(hint)
             .password(field == Field::Secret)
-            .char_limit(limit)
+            // Retain an overflow character. Truncating at the valid limit
+            // would turn a longer pasted URL into a different valid origin.
+            .char_limit(field.limit() + 1)
             .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(11, 8)))
             .margin(egui::Margin::symmetric(11, 6))
             .vertical_align(egui::Align::Center)
@@ -93,7 +105,11 @@ impl View<'_> {
         y += paragraph(
             ui,
             lane(area, y, 40.),
-            "先验证这台设备。连接后，仍需你确认才会开始分享。",
+            if self.d.pairing.login {
+                "登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。"
+            } else {
+                "将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。"
+            },
             regular(14.),
             p.ink,
         ) + 16.;
@@ -132,7 +148,7 @@ impl View<'_> {
         }
         y += 74.;
         let disclosure = if login {
-            "用户名、密码、电脑名称和设备指纹会发给此服务，以换取设备密钥。不会保存密码。"
+            "配对后仍需确认分享范围。服务可能会在你的账号下创建或绑定设备。"
         } else {
             "可在服务的设备管理中找到密钥。已绑定其他设备的密钥不会被接管。"
         };
@@ -174,7 +190,7 @@ impl View<'_> {
         y + paragraph(
             ui,
             note,
-            "只连接你信任的服务。验证时会发送设备指纹，服务可能记录访问地址。",
+            "只连接你信任的服务。服务可能记录访问地址。",
             regular(13.),
             p.soft,
         )
@@ -185,14 +201,30 @@ impl View<'_> {
             return;
         }
         let pa = &mut self.d.pairing;
+        if Field::Origin.overflow(&pa.address) {
+            self.d
+                .warn("服务地址过长，请核对完整地址。最多 255 个字符。");
+            ui.memory_mut(|m| m.request_focus(Field::Origin.id()));
+            return;
+        }
         let Ok(origin) = validate::endpoint(pa.address.trim()) else {
             self.d.warn("请填写 HTTPS 服务地址，不要附带账号或路径。");
             ui.memory_mut(|m| m.request_focus(Field::Origin.id()));
             return;
         };
+        if pa.login && Field::User.overflow(&pa.user) {
+            self.d.warn("用户名过长，请核对账号。");
+            ui.memory_mut(|m| m.request_focus(Field::User.id()));
+            return;
+        }
         if pa.login && pa.user.trim().is_empty() {
             self.d.warn("请填写用户名。");
             ui.memory_mut(|m| m.request_focus(Field::User.id()));
+            return;
+        }
+        if Field::Secret.overflow(&pa.secret) {
+            self.d.warn("输入过长，请核对完整密钥或密码。");
+            ui.memory_mut(|m| m.request_focus(Field::Secret.id()));
             return;
         }
         if pa.secret.is_empty() || (!pa.login && !validate::valid_key(&pa.secret)) {
@@ -719,7 +751,7 @@ impl View<'_> {
     fn append(&mut self) {
         let rule = self.d.trial.rule.trim();
         let list = &mut self.d.trial.scope.excluded;
-        if !validate::valid_rule(rule) {
+        if Field::Rule.overflow(&self.d.trial.rule) || !validate::valid_rule(rule) {
             self.d.warn("请只填程序文件名，例如 Notes.exe，不含目录。");
         } else if list.len() >= 64 {
             self.d.warn("最多可排除 64 个程序，请先移除不需要的项目。");

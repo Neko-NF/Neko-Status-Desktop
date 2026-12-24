@@ -206,6 +206,57 @@ async function verifyFailureAndFocus() {
       }));
     } finally { await paused.context.close(); }
   }
+  const pairing = await render('first',{width:344,height:401});
+  try {
+    const p=pairing.page;
+    await p.locator('#primary-action').click();
+    const origin = 'https://' + 'a.'.repeat(120) + 'example';
+    assert.equal(origin.length,255);
+    await p.fill('#endpoint',origin + '.invalid');
+    await p.fill('#secret','fixture');
+    await p.click('#connect');
+    assert.match(await p.innerText('#message'),/地址过长/);
+    assert.equal(await p.inputValue('#secret'),'fixture');
+    await p.evaluate(()=>{
+      const data=new DataTransfer();
+      data.setData('text/plain','https://one.\nexample');
+      document.getElementById('endpoint').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    });
+    assert.equal(await p.inputValue('#endpoint'),'');
+    await p.fill('#endpoint','https://status.example');
+    await p.click('#by-login');
+    await p.fill('#user','🧪'.repeat(66));
+    await p.fill('#secret','x'.repeat(3000));
+    await p.click('#connect');
+    assert.match(await p.innerText('#message'),/用户名过长/);
+    await p.fill('#user','fixture');
+    await p.click('#connect');
+    assert.match(await p.innerText('#message'),/输入过长/);
+    assert.equal(await p.evaluate(()=>window.scene.commands.includes('pair')),false);
+    assert.deepEqual(pairing.errors,[]);
+  } finally { await pairing.context.close(); }
+  const failedRemoval = await render('protected',{width:360,height:440});
+  try {
+    const p=failedRemoval.page;
+    await p.evaluate(()=>{
+      const real=window.neko.request;
+      window.neko.request=async cmd=>{
+        if(cmd.kind!=='forget') return real(cmd);
+        window.scene.replace({context:window.scene.current().context+1,stage:'local',paired:false,
+          lockedCredential:true,saved:true,storageWarning:true,receipts:[],lastAck:null});
+        return {state:window.scene.current(),issue:'storage'};
+      };
+    });
+    await p.click('#preferences');
+    await p.click('#forget');
+    await p.click('#forget-now');
+    await p.waitForSelector('#scene[data-stage="local"]');
+    assert.match(await p.innerText('#message'),/密钥可能仍在本机/);
+    await p.click('#primary-action');
+    await p.waitForSelector('#forget-now');
+    assert.match(await p.innerText('#content'),/检查配置目录的读写权限/);
+    assert.deepEqual(failedRemoval.errors,[]);
+  } finally { await failedRemoval.context.close(); }
   const forget = await render('protected',{width:360,height:440});
   try {
     const p=forget.page;

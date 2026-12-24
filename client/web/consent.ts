@@ -21,31 +21,37 @@ export function endpointLabel(s: Snapshot) {
   return `<div class="target">${icon('link',17)}<bdi dir="ltr">${escape(s.endpoint)}</bdi></div>`;
 }
 
+// Keep two extra UTF-16 units in the editor so the first overflowing
+// character (including a surrogate pair) survives until explicit validation.
+export const inputLimit = {endpoint:255, user:128, secret:2048, rule:128} as const;
+
 export function pairing(s: Snapshot, login: boolean) {
-  return `<p class="lead">先验证这台设备。连接成功后，仍需你确认才会开始分享。</p>
+  return `<p class="lead">${login
+    ? '登录会发送账号、密码、会话标识和客户端版本，再用电脑名称、系统和设备指纹换取密钥。不会保存密码。'
+    : '将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。'}</p>
     <form id="pair-form" autocomplete="off" novalidate>
       <label class="field" for="endpoint">服务地址
-        <input id="endpoint" dir="ltr" type="url" required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escape(s.endpoint)}">
+        <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escape(s.endpoint)}">
       </label>
       <div class="segments" role="group" aria-label="配对方式">
         <button type="button" data-action="by-key" id="by-key" aria-pressed="${!login}">设备密钥</button>
         <button type="button" data-action="by-login" id="by-login" aria-pressed="${login}">账号登录</button>
       </div>
       <label class="field" id="user-label" for="user" ${!login ? 'hidden' : ''}>用户名
-        <input type="text" id="user" maxlength="128" spellcheck="false" autocomplete="off" autocapitalize="none">
+        <input type="text" id="user" maxlength="${inputLimit.user+2}" spellcheck="false" autocomplete="off" autocapitalize="none">
       </label>
       <label class="field" for="secret"><span id="secret-label">${login ? '密码' : '设备密钥'}</span>
-        <input id="secret" dir="ltr" type="password" required maxlength="2048" autocomplete="new-password" spellcheck="false">
+        <input id="secret" dir="ltr" type="password" required maxlength="${inputLimit.secret+2}" autocomplete="new-password" spellcheck="false">
       </label>
       <p id="disclosure" class="fine"></p>
       ${s.canSave ? callout('remember','在本机记住设备密钥','仅当前 Windows 账户可用，重启后分享仍关闭。')
         : '<p class="fine">此环境不保存密钥，退出后需重新配对。</p>'}
     </form>
-    <p class="trust">${icon('lock',16)}<span>只连接你信任的服务。密钥验证会发送设备指纹，服务可能记录访问地址。</span></p>`;
+    <p class="trust">${icon('lock',16)}<span>只连接你信任的服务。服务可能记录访问地址。</span></p>`;
 }
 export function paintPair(s: Snapshot, login: boolean, waiting = false, accepting = false) {
   const busy = waiting || s.connecting;
-  text('disclosure', login ? '用户名、密码、电脑名称和设备指纹会发给此服务，以换取设备密钥。不会保存密码。'
+  text('disclosure', login ? '配对后仍需确认分享范围。服务可能会在你的账号下创建或绑定设备。'
     : '可在该服务的设备管理中找到密钥。已绑定其他设备的密钥不会被接管。');
   for (const key of ['user','secret','by-key','by-login','endpoint',...(s.canSave ? ['remember'] : [])]) disabled(key, busy);
   text('connect',accepting ? '正在完成配对…' : busy ? '正在验证…' : '验证并配对');
@@ -135,7 +141,7 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean) {
     <h2 class="section-name">排除应用</h2>
     <p class="fine">只检查当前前台程序。命中后跳过标题和整张保护图，设备状态仍可发送。不能遮挡后台或并排窗口。</p>
     ${editable ? `<form id="rule-form" class="rule-edit" novalidate>
-      <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="128">
+      <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
       ${button('append-rule','添加','secondary','plus',16)}</form>` : '<p class="fine">请先暂停分享，再调整排除名单。</p>'}
     <ul id="rules" class="rules"></ul>
     <p class="fine">${fromScope ? '只有排除名单会带回确认页，试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;

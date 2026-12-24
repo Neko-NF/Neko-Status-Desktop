@@ -727,3 +727,63 @@ fn contrast_uses_system_foreground_background_pairs_and_not_one_channel() {
         assert_eq!(p.focus, text);
     }
 }
+
+#[test]
+fn overlong_paste_must_never_become_a_valid_pairing_target_or_secret() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.desk.enter(Pair, &v.state);
+    let origin = format!("https://{}example", "a.".repeat(120));
+    assert_eq!(origin.len(), 255);
+    assert!(validate::endpoint(&origin).is_ok());
+    v.desk.pairing.address.clear();
+    v.desk.pairing.secret = Zeroizing::new("synthetic".into());
+    v.click("服务地址");
+    v.run(vec![Event::Paste(format!("{origin}.invalid"))]);
+    assert!(v.click("验证并配对").is_none());
+    assert!(v.desk.info.is_some());
+    assert_eq!(v.desk.pairing.secret.as_str(), "synthetic");
+    v.desk.pairing.address = v.state.endpoint.clone();
+    v.desk.pairing.secret.zeroize();
+    v.click("设备密钥");
+    v.run(vec![Event::Paste("x".repeat(2500))]);
+    assert!(v.click("验证并配对").is_none());
+    v.click("账号登录");
+    v.desk.pairing.user = Zeroizing::new("🧪".repeat(65));
+    v.desk.pairing.secret = Zeroizing::new("y".repeat(2048));
+    assert!(v.click("验证并配对").is_none());
+    assert_eq!(v.desk.pairing.secret.len(), 2048);
+    v.desk.pairing.user = Zeroizing::new("🧪".repeat(64));
+    assert!(matches!(
+        v.click("验证并配对"),
+        Some(Effect::Send(Command::Pair(_), Finish::Verified))
+    ));
+}
+
+#[test]
+fn failed_removal_preserves_disk_warning_and_a_safe_retry_path() {
+    let mut v = Viewport::layout();
+    v.state.saved = true;
+    v.desk.enter(Preferences, &v.state);
+    v.click("管理配对");
+    let Some(Effect::Send(Command::Forget { .. }, finish)) = v.click("移除本机配对") else {
+        panic!("expected removal command")
+    };
+    v.desk.busy = true;
+    v.state.context += 1;
+    v.state.paired = false;
+    v.state.stage = Stage::Local;
+    v.state.locked_credential = true;
+    v.state.storage_warning = true;
+    let mut failed = answer(&v.state);
+    failed.issue = Some(Issue::Storage);
+    v.desk.complete(v.desk.generation, finish, failed);
+    v.idle();
+    assert!(matches!(v.desk.info,Some((msg,true)) if msg.contains("密钥可能仍在本机")));
+    assert_eq!(v.desk.place.page, Home);
+    v.click("处理配对");
+    v.idle();
+    assert_eq!(v.desk.place.page, Forget);
+    assert!(v.at("移除本机配对").1);
+}

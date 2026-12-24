@@ -25,9 +25,10 @@ const engines = { electron: 'Electron', tauri: 'Rust · Tauri', native: 'Rust' }
 export function preferences(s: Snapshot) {
   const migration = s.legacy === 'available' || s.legacy === 'damaged';
   return `<section>
+    ${s.storageWarning ? '<h2 class="section-name">本机设置未能读取或保存</h2><p>请检查磁盘空间和配置目录的读写权限。保留原文件，修复后重试。</p>' : ''}
     <h2 class="section-name">连接与隐私</h2>
     ${s.paired || s.lockedCredential
-      ? row('forget','link',s.lockedCredential ? '处理受锁凭据' : '管理配对', `${escape(s.endpoint)} · ${s.lockedCredential ? '无法解密' : s.saved ? '已在本机加密保存' : '仅本次运行'}`)
+      ? row('forget','link',s.lockedCredential ? '处理受锁凭据' : '管理配对', `${escape(s.endpoint)} · ${s.lockedCredential ? '密钥暂不可用' : s.saved ? '已在本机加密保存' : '仅本次运行'}`)
       : row('pair','link','连接服务','用设备密钥或账号配对')}
     ${row('simulate','shield', '排除应用与隐私试算',s.scope.excluded.length ? `已排除 ${s.scope.excluded.length} 个应用` : '用合成桌面验证规则')}
     ${migration || s.previous !== 'clear' ? row('import','archive','旧版交接',s.previous !== 'clear' ? '请先检查旧版进程与自启项' : '可选择导入旧偏好') : ''}
@@ -58,8 +59,8 @@ export function paintPreferences(s: Snapshot) {
 
 export function pairingInfo(s: Snapshot) {
   return `${endpointLabel(s)}
-    <h2 class="question">${s.lockedCredential ? '无法解密已保存的密钥' : s.stage === 'denied' ? '凭据已无法使用' : '移除这台电脑的配对？'}</h2>
-    <p>${s.lockedCredential ? '请先尝试用原 Windows 账户启动。移除后，原来的加密密钥也将从本机配置中删除。'
+    <h2 class="question">${s.lockedCredential ? '已保存的密钥暂不可用' : s.stage === 'denied' ? '凭据已无法使用' : '移除这台电脑的配对？'}</h2>
+    <p>${s.lockedCredential ? '请检查配置目录的读写权限，并尝试用原 Windows 账户启动。移除成功后，本机无法再恢复这个密钥。'
       : s.stage === 'denied' ? '请检查设备是否已换绑。若要换用新的密钥，需要先移除本机配对。'
       : '移除会停止本次分享，清除本机密钥和本次记录。你随时可以重新配对。'}</p>
     <p class="fine">不影响排除名单，不会注销远端设备、吊销服务器密钥或删除已上传的内容。</p>`;
