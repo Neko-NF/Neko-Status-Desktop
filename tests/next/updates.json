@@ -1,0 +1,11 @@
+[
+  {"channel":"stable","current":"2.0.0-alpha.1","tags":["v2.1.0-beta.9","v2.0.0","v1.5.0"],"expected":"2.0.0"},
+  {"channel":"stable","current":"2.0.1","tags":["v2.0.3","v2.0.10","v2.1.0-nightly.20261224"],"expected":"2.0.10"},
+  {"channel":"stable","current":"2.0.3","tags":["v1.5.0","v2.0.3","v2.1.0-beta.2"],"expected":null},
+  {"channel":"beta","current":"2.0.0-beta.2","tags":["v2.0.0-beta.10","v2.0.0-beta.3","v2.1.0-nightly.20261224"],"expected":"2.0.0-beta.10"},
+  {"channel":"beta","current":"2.0.0-beta.9","tags":["v2.0.0","v2.0.0-beta.10"],"expected":"2.0.0"},
+  {"channel":"beta","current":"2.0.0","tags":["v2.0.0-beta.99","v2.0.0","v1.9.0"],"expected":null},
+  {"channel":"nightly","current":"2.0.0-nightly.20261223","tags":["v2.0.0-nightly.20261224","v2.0.0-beta.1"],"expected":"2.0.0-beta.1"},
+  {"channel":"nightly","current":"2.0.0","tags":["v2.1.0-nightly.20261224","v2.0.1","v2.1.0-nightly.20261223"],"expected":"2.1.0-nightly.20261224"},
+  {"channel":"nightly","current":"2.0.0","tags":["2.1.0","v02.1.0","v2.1.0-beta","v2.1.0-beta.0","v2.1.0-alpha.1","v2.1.0-unknown.1","v2.1.0-nightly.20260229","v2.1.0-nightly.5","v2.1.0-rc.1","v2.1.0+build","v2.1.0/../3.0.0"],"expected":null}
+]

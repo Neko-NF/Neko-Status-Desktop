@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/host/engine.ts", "diagnostics": "none", "reason": "单一内存状态机，短历史不写盘、不用于诊断" },
+    { "source": "client/host/update.ts", "diagnostics": "none", "reason": "仅手动检查受信发行物，不上传设备或运行信息" },
     { "source": "client/host/store.ts", "diagnostics": "none", "reason": "本地凭据与迁移资料仅在宿主内处理" },
     { "source": "client/shared/model.ts", "diagnostics": "none", "reason": "跨窗口仅传状态与指令，候选未启用诊断" },
     { "source": "client/shared/validate.ts", "diagnostics": "none", "reason": "本地契约与权限校验，不记录输入" },
