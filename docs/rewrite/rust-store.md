@@ -27,3 +27,9 @@ cargo clippy --locked --manifest-path native/desktop/Cargo.toml -p neko-core --a
 ```
 
 Linux 25 项通过，含 Unix 权限、符号链接、无凭据库行为。Windows GNU 构建在独立 Wine 10 环境下串行及并行各 25 项通过，含 DPAPI 调用、服务源篡改、损坏密文和真实 Win32 文件共享锁。Linux 与 Windows MSVC 目标的严格 Clippy 检查均通过。共享 Wine 环境曾在测试完成后输出一次异常，独立前缀补齐运行库后未复现。Wine 的结果不能证明原生 Windows 的用户隔离及磁盘持久性。仍需 Windows 隔离账号验证跨用户无法解密、断电恢复、杀毒软件干预以及旧版升级和回退全过程。
+
+## 启动时缺少读取权限
+
+如果读取主文件或必需的备份时遇到权限错误、文件类型不允许、长度异常或版本不兼容，当前 Store 实例保持只读。中途获得读取权限并不能证明内存里的设置来自磁盘。恢复权限后须完整退出并重开，再操作设置和导入。已读到全部内容但 JSON 损坏的情况仍可由备份恢复。Electron 比较版执行相同检查。
+
+追加权限恢复用例后，Linux 和 Windows GNU（Wine）各 26 项，Electron 存储套件 39 项。独立复测以真实权限限制读取，恢复后再写主题收到存储错误，原有加密密钥和排除名单保留。

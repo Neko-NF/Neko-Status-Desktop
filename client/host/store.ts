@@ -31,7 +31,12 @@ type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures' | 'warning'> & {
   prefs?: Partial<Preferences>;
   excluded?: string[];
 };
-type FileData = { state: 'missing' | 'damaged' } | { state: 'ok'; value: unknown };
+type FileData = { state: 'missing' | 'damaged' | 'unreadable' } | { state: 'ok'; value: unknown };
+
+function blocked(source: FileData) {
+  return source.state === 'unreadable' || (source.state === 'ok' && record(source.value)
+    && Object.hasOwn(source.value, 'version') && source.value.version !== 1);
+}
 
 const MAX_PROFILE = 128 * 1024;
 const MAX_LEGACY = 4 * 1024 * 1024;
@@ -53,7 +58,7 @@ function readFile(file: string, limit: number): FileData {
   try {
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return { state: 'missing' };
-    if (!stat.isFile() || stat.size > limit) return { state: 'damaged' };
+    if (!stat.isFile() || stat.size > limit) return { state: 'unreadable' };
     // Bound the read even if the legacy writer replaces the file after stat.
     const bytes = Buffer.alloc(stat.size + 1);
     const fd = openSync(file, 'r');
@@ -64,15 +69,16 @@ function readFile(file: string, limit: number): FileData {
         if (count === 0) break;
         used += count;
       }
-      if (used !== stat.size) return { state: 'damaged' };
+      if (used !== stat.size) return { state: 'unreadable' };
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, used));
-      return { state: 'ok', value: JSON.parse(text) };
+      try { return { state: 'ok', value: JSON.parse(text) }; }
+      catch { return {state:'damaged'}; }
     } finally {
       bytes.fill(0);
       closeSync(fd);
     }
   } catch {
-    return { state: 'damaged' };
+    return { state: 'unreadable' };
   }
 }
 
@@ -264,20 +270,23 @@ function legacySource(files: string[]): LegacySource {
 
 export class Store {
   private readonly file: string;
+  private incomplete = false;
   constructor(folder: string, private readonly legacyFiles: string[], private readonly vault: Vault | null) {
     this.file = join(folder, 'profile.v1.json');
   }
 
   private current(): Pick<Readout, 'profile' | 'warning' | 'locked'> {
     const main = readFile(this.file, MAX_PROFILE);
+    this.incomplete ||= blocked(main);
     let source = stored(main);
     const fallback = !source;
     const locked = fallback && main.state === 'ok' && record(main.value) && main.value.protectedKey != null;
     if (!source) {
       const backup = readFile(this.file + '.bak', MAX_PROFILE);
+      this.incomplete ||= blocked(backup);
       source = stored(backup);
       if (!source) return {
-        profile: DEFAULT_PROFILE(), warning: main.state !== 'missing' || backup.state !== 'missing', locked,
+        profile: DEFAULT_PROFILE(), warning: this.incomplete || main.state !== 'missing' || backup.state !== 'missing', locked,
       };
     }
     const { prefs, endpoint: origin, excluded, migration, protectedKey } = source;
@@ -286,7 +295,7 @@ export class Store {
       try { profile.key = reveal(this.vault, origin, protectedKey); }
       catch { return { profile, warning: true, locked: true }; }
     }
-    return { profile, warning: fallback, locked };
+    return { profile, warning: fallback || this.incomplete, locked };
   }
 
   read(): Readout {
@@ -298,6 +307,7 @@ export class Store {
 
   write(profile: Profile): void {
     try {
+      if (this.incomplete) throw new Fault('storage');
       exact(profile, [...fields, 'key']);
       const clean = settings(profile);
       const protectedKey = protect(this.vault, clean.endpoint, profile.key);
@@ -311,8 +321,7 @@ export class Store {
       const primary = readFile(this.file, MAX_PROFILE);
       const savedBackup = readFile(backup, MAX_PROFILE);
       for (const source of [primary, savedBackup]) {
-        if (source.state === 'ok' && record(source.value)
-          && typeof source.value.version === 'number' && source.value.version > 1) throw new Fault('storage');
+        if (blocked(source)) throw new Fault('storage');
       }
       const previous = stored(primary) ?? stored(savedBackup) ?? (savedBackup.state === 'missing' ? undefined : {
         version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
@@ -327,6 +336,7 @@ export class Store {
   migration(apply: boolean): Profile {
     if (typeof apply !== 'boolean') throw new Fault('legacy');
     const { profile, locked } = this.current();
+    if (this.incomplete) throw new Fault('storage');
     if (locked) throw new Fault('secret');
     if (profile.migration) return profile;
     if (apply) {

@@ -53,6 +53,7 @@ fn setup() -> Fixture {
         file: primary.clone(),
         legacy_files: vec![old.clone()],
         vault: Some(Box::<Memory>::default()),
+        incomplete: AtomicBool::new(false),
     };
     Fixture {
         _root: root,
@@ -536,6 +537,38 @@ fn future_schema_in_either_file_and_oversized_documents_block_downgrade() {
             assert_eq!(fs::read_to_string(target).unwrap(), future);
             assert_eq!(fs::read(&f.primary).unwrap(), before);
         }
+    }
+}
+
+#[test]
+fn temporarily_unreadable_source_never_turns_defaults_into_a_replacement() {
+    for fallback in [false, true] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        f.store.write(&paired()).unwrap();
+        if fallback {
+            fs::write(&f.primary, "{").unwrap();
+        }
+        let before = fs::read(&f.primary).unwrap();
+        let backup = fs::read(&f.backup).unwrap();
+        // Portable I/O failure even on an elevated CI user that ignores chmod.
+        let path = if fallback { &f.backup } else { &f.primary };
+        let saved = f.folder.join("preserved");
+        fs::rename(path, &saved).unwrap();
+        fs::create_dir(path).unwrap();
+        let mut view = f.store.read();
+        assert!(view.warning && view.profile.key.is_none());
+        fs::remove_dir(path).unwrap();
+        fs::rename(&saved, path).unwrap();
+        view.profile.prefs.theme = Theme::Light;
+        assert_eq!(f.store.write(&view.profile), Err(Issue::Storage));
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert!(f.store.read().warning);
+        assert_eq!(fs::read(&f.primary).unwrap(), before);
+        assert_eq!(fs::read(&f.backup).unwrap(), backup);
+        let fresh = Store::new(f.folder.clone(), Vec::new());
+        assert_eq!(fresh.read().profile.excluded, paired().excluded);
+        assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
     }
 }
 

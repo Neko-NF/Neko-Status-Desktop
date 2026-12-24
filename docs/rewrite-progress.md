@@ -134,3 +134,7 @@
 - 新增独立 [Windows 工作流](../.github/workflows/desktop-webview.yml)在临时目录检查实际 WebView2 构建、收起和二次唤回。窗口消息只发给本次进程的专用窗口。PowerShell 与 C# 本地解析通过，真实 Windows 结果待核。
 
 - [第一次 Windows 实跑](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51645676686/job/159638916085)通过进程身份、窗口开合、22 秒后台、锁定和休眠消息、二次启动唤回与退出码检查。清理临时目录时 WebView2 仍在写入书签临时文件，Job 失败。改为仅对本次目录的文件占用限时重试，保留失败退出。本机 PowerShell 解析与临时目录删除通过。
+
+## 暂时不可读时保护设置
+
+- [存储规则](rewrite/rust-store.md)补充了启动读取失败后的写保护。Rust、Electron 同步修正，覆盖权限恢复后改主题和旧配置导入。Linux 与 Windows GNU（Wine）各 26 项存储测试、Electron 39 项及独立权限实测通过。部署端未结问题检查未完成。

@@ -385,3 +385,31 @@ for (const damaged of [false, true]) {
     assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, []);
   });
 }
+
+for (const fallback of [false,true]) {
+  test('unreadable at startup, readable on write · ' + (fallback ? 'backup' : 'primary'), t => {
+    const {store,primary,backup,folder,legacy,vault} = setup(t);
+    store.write(paired);
+    store.write(paired);
+    if (fallback) writeFileSync(primary,'{');
+    const before = [readFileSync(primary),readFileSync(backup)];
+    const fs: typeof import('node:fs') = require('node:fs');
+    const original = fs.openSync;
+    const fail = t.mock.method(fs,'openSync',(path: string,flags: string)=>{
+      if (path === (fallback ? backup : primary)) throw new Error('synthetic temporary access failure');
+      return original(path,flags);
+    });
+    const view = store.read();
+    fail.mock.restore();
+    assert.equal(view.warning,true);
+    assert.equal(view.profile.key,null);
+    view.profile.prefs.theme='light';
+    assert.throws(()=>store.write(view.profile),issue('storage'));
+    assert.throws(()=>store.migration(false),issue('storage'));
+    assert.equal(store.read().warning,true);
+    assert.deepEqual([readFileSync(primary),readFileSync(backup)],before);
+    const reopened = new Store(folder,[legacy],vault).read();
+    assert.deepEqual(reopened.profile.excluded,paired.excluded);
+    assert.equal(reopened.profile.key,fallback ? null : paired.key);
+  });
+}
