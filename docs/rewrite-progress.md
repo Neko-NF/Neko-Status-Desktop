@@ -154,3 +154,7 @@
 
 - 托盘用语、Windows 会话与电源观察、Linux 唤回移入[桌面策略](../native/desktop/core/src/desktop.rs)。托盘只读类别，不传递服务地址和私密内容。Windows 隐藏窗口按宿主分开，通知在界面释放后仍有效。Linux 唤醒只传一个字符，和跨候选上报互斥分开。
 - 原 Tauri 的 3 项单测随策略移入内核，Linux 核心 100 项、Tauri 8 项，Windows GNU 在 Wine 下核心 108 项、Tauri 7 项。首次 Wine 直接测试找不到 WebView2 加载器，加入 Cargo 产出的同架构加载器目录后通过。Linux 与 MSVC 严格 Clippy、release、独立 Wine 虚拟注册表和 WebKit 竞态复测通过。挂起验证后撤回不发报告，正常重试后未重新打开分享。新增 3 个源登记为不采集诊断，部署端未结问题检查未完成。
+
+## Windows 同机短测工具
+
+- [独立工作流](../.github/workflows/desktop-comparison.yml)只在本开发分支的同机脚本或其工作流变化时触发。先在一次性机器上用相同版本测 Electron 与 WebView2，后续加入 Native。无凭据、未配对、新建配置目录。仅对自己的窗口发送关闭和退出消息。19:04 UTC [测量规则](rewrite/performance-hosted.md)的 PowerShell 合成检查 31 项、Node 测试 7 组通过，实测待核。专用工作集和 Private Bytes 单独统计。窗口可见耗时只能代表显示，输入就绪时间另测。部署端未结问题检查未完成。
