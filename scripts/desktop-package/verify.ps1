@@ -1,6 +1,7 @@
 #requires -Version 7.4
 # Black-box checks for unsigned artifacts built in this disposable GitHub job.
-# Run only on clean hosted images. No override, machine registration or startup.
+# Run only on clean hosted images. No override or machine registration.
+# Only the verified Native app may opt in to startup, just before uninstall.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Native','Tauri')][string]$Runtime,
@@ -297,6 +298,29 @@ try {
     Assert-NekoCondition (!(Test-Path -LiteralPath $extra)) 'unused canary path'
     [IO.File]::WriteAllText($extra,$canary)
     $uninstallerHash = [IO.File]::ReadAllLines($receipt)[-2]
+    $loginChecks = @()
+    if ($Runtime -eq 'Native') {
+        # All preceding installation, upgrade and window checks still require
+        # an absent login item. Bound even an unresponsive UIA call.
+        Assert-NekoInstalled $candidate
+        $probe = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $probe.UseShellExecute = $false
+        foreach ($arg in @('-NoProfile','-NonInteractive','-MTA','-File',
+            (Join-Path $PSScriptRoot 'verify-startup.ps1'),'-ExpectedDigest',$expected)) {
+            $probe.ArgumentList.Add($arg)
+        }
+        $worker = [Diagnostics.Process]::Start($probe)
+        try {
+            if (!$worker.WaitForExit(150000)) {
+                $worker.Kill($true)
+                throw 'Native startup verification timed out'
+            }
+            Assert-NekoCondition ($worker.ExitCode -eq 0) 'installed startup and reactivation'
+        } finally { $worker.Dispose() }
+        # The helper leaves exactly the verified application's REG_SZ in
+        # place. Assert-NekoProfiles below must observe its removal by NSIS.
+        $loginChecks = @('startup-toggle','background-entry','startup-off','uninstall-startup')
+    }
     Start-NekoSetup $remover $uninstallerHash 0
     # NSIS may hand off to a temporary child before the first process exits.
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -314,7 +338,7 @@ try {
         runtime = $Runtime; version = $version; target = 'x86_64-pc-windows-msvc'
         tested = @('zip','version','unsigned','install','busy','rollback-after-swap',
             'upgrade','repeat','manual-downgrade','reinstall','portable-window','installed-window',
-            'uninstall','profiles','no-startup')
+            'uninstall','profiles','no-startup') + $loginChecks
     } | ConvertTo-Json -Depth 3
 } finally {
     # A failed install is left to the disposable runner. Do not try a second
