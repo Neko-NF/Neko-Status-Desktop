@@ -833,6 +833,9 @@ async function checkExpandableMotion(win, reducedMotion) {
 }
 
 async function assertActivityScene(win, name, tone, section, counts) {
+  // A list can shrink while its old rows are still fading out, even on a
+  // hidden tab. Wait for real removal before counting the remaining rows.
+  await waitFor(win, `!document.querySelector('#page-activity [data-activity-leaving="true"]')`, `${name} list exits`);
   const actual = await win.webContents.executeJavaScript(`
     (() => ({
       tone: document.getElementById('activityHealthCard')?.dataset.tone,
