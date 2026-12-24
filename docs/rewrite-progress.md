@@ -144,3 +144,8 @@
 - [交叉审核和实测](rewrite/review-integration.md)发现提交后取消失效、窗口收起后错误配对、临时读取失败发生覆盖、退出与忘记设备竞争、到期仍展示旧状态等问题。存储修正见上节。Electron、Tauri 和 Rust 服务使用同一份 [命令夹具](../tests/next/commands.json)验证两阶段配对，隐藏、锁屏、睡眠、超时均会使未确认凭据失效。只在验证与本机保存之间多一次内部确认，不增加用户操作。授权与保存分离，冷启动不分享。
 - 确认安装或回退后，明确收到拒绝前禁用重复提交和取消。等待分享开启时允许立即停发，早到的停发也会使延迟提交失效。越过授权结束时间又没收到快照时，补读一次并提示尚待确认。使用[人为延迟的页面测试](../tests/next/latency.mjs)和独立审核脚本覆盖显隐、Esc、键盘暂停、延迟提交、正常失败和重试。
 - `npm run verify:next` 在一台长时间运行的虚拟显示器上因屏保进入锁定状态而无法配对，另一个显示器主动激活屏保后复现。未移除锁定检查。改用独立新显示器 `xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp -s 0' dbus-run-session -- npm run verify:next`，123 项单测、真实 Electron 端到端、109 张画面和 60 次无障碍扫描通过，含唤回后会话终止且无退出请求。Rust Linux 97 项、Windows GNU 在 Wine 下 105 项、Linux 与 MSVC 严格 Clippy 通过。[WebKit 窗口竞态复测](rewrite/tauri.md)通过。部署端未结问题检查未完成。
+
+## 跨平台窗口测量
+
+- [Windows 任务](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51647268651)已通过，覆盖 MSVC release、真实 WebView2 启动、收起、定向会话及电源消息、22 秒后唤回和清理，不等同于实际锁屏或睡眠。
+- [WebKitGTK 实验适配器及预检](rewrite/performance-webkit.md)复用 Linux 驱动，在独立网络和文件环境运行。按进程身份加入网络、沙箱和会话支持进程，保留独立实验设施列。已有探测、短测、重连各一轮和 4 项自动检查。只用于检查数据完整性。正式对照另计。部署端未结问题检查未完成。
