@@ -171,9 +171,9 @@ test('rollback: simultaneous startup and profile reads cannot reuse a rotating r
   assert.equal(state.authRefreshToken, 'next');
 });
 
-function vaultFixture() {
+function vaultFixture({ initial = null, writable = true } = {}) {
   const { registerConfigIpc } = require('../../src/main/ipc/config.ipc');
-  let disk = null;
+  let disk = initial;
   const storage = {
     available: true,
     isEncryptionAvailable() { return this.available; },
@@ -186,7 +186,10 @@ function vaultFixture() {
     electron: { app: { getPath: () => 'synthetic' }, safeStorage: storage },
     './resilient-json-store': {
       readResilientJson: () => ({ value: disk, source: disk ? 'primary' : 'missing' }),
-      atomicWriteJson: (_, data) => { disk = structuredClone(data); },
+      atomicWriteJson: (_, data) => {
+        if (!writable) throw new Error('read only');
+        disk = structuredClone(data);
+      },
     },
   };
   const nodeRequire = createRequire(filename);
@@ -198,7 +201,7 @@ function vaultFixture() {
   registerConfigIpc({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, configStore });
   return { configStore, storage, save: values => handlers.get(IPC_CHANNELS.CONFIG_SET_MANY)(null, values),
     read: () => handlers.get(IPC_CHANNELS.CONFIG_GET_ALL)().data,
-    saved: () => disk._secure.values };
+    original: () => disk, saved: () => disk._secure.values };
 }
 
 for (const [field, value] of [
@@ -265,4 +268,44 @@ test('rollback: corrupt privacy list cannot become unrestricted agent snapshots'
     const profile = f.fields();
     assert.ok(!profile.snapshotEnabled || profile.snapshotPrivacyBlockAll, 'invalid privacy list silently ignored');
   }
+});
+
+for (const [why, initial] of [
+  ['unavailable vault', { deviceKey: 'synthetic' }],
+  ['read-only directory', {}],
+]) {
+  test('rollback: first-run Activity identity cannot prevent local startup with ' + why, () => {
+    const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
+    class NoExecutable extends ActivityAgentController {
+      getAgentPath() { return null; }
+    }
+    const f = vaultFixture({ initial, writable: false });
+    f.storage.available = false;
+    const app = { isPackaged: true, getPath: () => 'synthetic' };
+    const agent = new NoExecutable({ app, configStore: f.configStore, logger: { warn() {}, error() {} } });
+    assert.equal(agent.isEnabled(), false);
+    assert.equal(f.configStore.get('deviceKey'), '');
+    assert.equal(f.original(), initial);
+  });
+}
+
+test('rollback: read-only lifecycle storage reports a startup warning without blocking the local window', () => {
+  const filename = require.resolve('../../src/main/lifecycle-service');
+  const nodeRequire = createRequire(filename);
+  const module = { exports: {} };
+  const imports = {
+    fs: { existsSync: () => false },
+    electron: { app: { getPath: () => 'synthetic' } },
+    './api-service': {},
+    './config-store': { get: () => '', getQueueScope: () => null },
+    './runtime-session': { runtimeSessionId: 'synthetic' },
+    './resilient-json-store': {
+      atomicWriteJson: () => { throw new Error('read-only fixture'); },
+    },
+  };
+  runInNewContext(readFileSync(filename, 'utf8'), {
+    module, require: id => imports[id] || nodeRequire(id), console: { warn() {}, error() {} },
+  }, { filename });
+  const result = module.exports.ensureOutbox();
+  assert.ok(result === false || result?.ok === false, 'cannot claim durable storage on a read-only volume');
 });
