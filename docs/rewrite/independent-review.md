@@ -4,7 +4,7 @@
 
 ## 怎样评的
 
-在 `work/neko-next` 对应的原型快照 `6bfcc4b` 上，先看 [A 日常](../explorations/daily/evidence/daily.png)、[B 日常](../explorations/incident/evidence/online.png)、[C 断网](../explorations/lease/clock.png)，再独立操作，之后才读概念、脚本和[旧版能力审计](capability-audit.md)。用 Linux Chromium 156.0.8078.79、Playwright 和临时 127.0.0.1 静态服务，只加载合成夹具，拦截其他来源。未接真实账号、屏幕或服务。部署端未结问题检查未完成。
+在 `rewrite-v2` 对应的原型快照 `a985f05` 上，先看 [A 日常](../explorations/daily/evidence/daily.png)、[B 日常](../explorations/incident/evidence/online.png)、[C 断网](../explorations/lease/clock.png)，再独立操作，之后才读概念、脚本和[旧版能力审计](capability-audit.md)。用 Linux Chromium 156.0.8078.79、Playwright 和临时 127.0.0.1 静态服务，只加载合成夹具，拦截其他来源。未接真实账号、屏幕或服务。部署端未结问题检查未完成。
 
 以下为界面走查和原型内存状态，不证明实际停发、服务端去重、Windows 托盘或读屏行为。所有关于可理解性、使用频率和受影响人群的判断均为评审假设，无真人研究。
 
