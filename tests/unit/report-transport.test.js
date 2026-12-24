@@ -71,3 +71,21 @@ test('a failed connectivity probe never falls through to the status endpoint', a
   assert.equal((await api.testConnection()).ok, false);
   assert.deepEqual(paths, ['GET /api/v1/auth/ping']);
 });
+
+test('a missing legacy ping must fall back to a positive health envelope, never arbitrary HTML', async t => {
+  const paths = [];
+  const responses = [
+    [404, null], [200, { success: true, data: { status: 'alive' } }],
+    [404, null], [200, { success: true, data: { status: 'offline' } }],
+    [500, null], [200, null], [200, { success: true }],
+  ];
+  const api = await stub(t, (req, res) => {
+    paths.push(req.url);
+    const [code, json] = responses.shift();
+    res.writeHead(code, { 'Content-Type': json ? 'application/json' : 'text/html' });
+    res.end(json ? JSON.stringify(json) : '<html>unrelated</html>');
+  });
+  for (const expected of [true, false, false, false, true]) assert.equal((await api.testConnection()).ok, expected);
+  assert.deepEqual(paths, ['/api/v1/auth/ping','/api/health','/api/v1/auth/ping','/api/health',
+    '/api/v1/auth/ping','/api/v1/auth/ping','/api/v1/auth/ping']);
+});

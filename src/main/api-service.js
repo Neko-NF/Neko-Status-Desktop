@@ -270,16 +270,26 @@ async function testConnection(serverUrl) {
   const start = Date.now();
   try {
     // A connectivity check must never send a synthetic report to a user endpoint.
-    const response = await fetch(`${url}/api/v1/auth/ping`, {
-      method: 'GET',
-      redirect: 'error',
-      signal: withTimeout(7000),
-    });
-    const latencyMs = Date.now() - start;
-    // 任何 HTTP 响应（包括 4xx）都说明服务器在线
-    return { ok: true, latencyMs, statusCode: response.status };
-  } catch (e) {
-    return { ok: false, error: e.message };
+    const signal = withTimeout(7000);
+    const ping = new URL('/api/v1/auth/ping', url).toString();
+    const request = { method: 'GET', redirect: 'error', signal };
+    let response = await fetch(ping, request);
+    const fallback = response.status === 404;
+    if (fallback) {
+      await response.body?.cancel();
+      response = await fetch(new URL('/api/health', url).toString(), request);
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { ok: false, error: 'HTTP ' + response.status };
+    }
+    const json = await response.json().catch(() => null);
+    if (!isTrustedJsonResponse(response, url, json) || json.success !== true || (fallback && json.data?.status !== 'alive')) {
+      return { ok: false, error: '未收到可确认的健康状态' };
+    }
+    return { ok: true, latencyMs: Date.now() - start, statusCode: response.status };
+  } catch {
+    return { ok: false, error: '服务暂时无法连接，请核对地址与网络' };
   }
 }
 
