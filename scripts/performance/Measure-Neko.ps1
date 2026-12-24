@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell on Windows 10/11.' }
 . "$PSScriptRoot/ProcessTree.ps1"
 . "$PSScriptRoot/Run.ps1"
-Add-Type -Path "$PSScriptRoot/ProcessCounters.cs"
+. "$PSScriptRoot/ProcessCounters.ps1"
 $recipe = Get-NekoRecipe (Get-Content -LiteralPath $Spec -Raw | ConvertFrom-Json -AsHashtable)
 $target = $recipe.Target
 $settings = $recipe.Public
@@ -41,7 +41,7 @@ $settings.system = [ordered]@{
     architecture = [int]$cpu[0].Architecture
     maxMHz = [int]$cpu[0].MaxClockSpeed
 }
-$digests = foreach ($file in 'Measure-Neko.ps1','ProcessCounters.cs','ProcessTree.ps1','Run.ps1','scenarios.json','Measure-Interaction.ps1') {
+$digests = foreach ($file in 'Measure-Neko.ps1','ProcessCounters.ps1','ProcessTree.ps1','Run.ps1','scenarios.json','Measure-Interaction.ps1') {
     (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $file) -Algorithm SHA256).Hash
 }
 $settings.collector = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($digests -join '')))
@@ -55,14 +55,9 @@ $stem = @($settings.variant,$settings.revision,$settings.workload,$settings.feat
 $path = Join-Path $folder "$stem.jsonl"
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $filter = "SessionId=$session AND (Name='$($target.Name)' OR Name='$($target.AgentName)' OR Name='msedgewebview2.exe')"
-$query = [Neko.Bench.ProcessCounters]::new()
-try {
-    # Probe the provider before starting. A missing counter must not look like zero memory.
-    $null = $query.Read()
-    # Restrict command-line access to the two known executables and WebView2 in this session.
-    Write-NekoRecording $path $recipe $CountPort { $query.Read() } {
-        Get-CimInstance Win32_Process -Filter $filter -Property Name,ProcessId,ExecutablePath,CommandLine -OperationTimeoutSec 3
-    }
-} finally {
-    $query.Dispose()
+# Probe the provider before starting. A missing counter must not look like zero memory.
+$null = Get-NekoRawCounters
+# Restrict command-line access to the two known executables and WebView2 in this session.
+Write-NekoRecording $path $recipe $CountPort { Get-NekoRawCounters } {
+    Get-CimInstance Win32_Process -Filter $filter -Property Name,ProcessId,ExecutablePath,CommandLine -OperationTimeoutSec 3
 }

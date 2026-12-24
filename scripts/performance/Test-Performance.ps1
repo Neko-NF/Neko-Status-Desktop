@@ -13,8 +13,8 @@ foreach ($file in Get-ChildItem "$PSScriptRoot/*.ps1") {
     $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
     Assert-That (!$errors.Count) "PowerShell syntax in $($file.Name)"
 }
-Add-Type -Path "$PSScriptRoot/ProcessCounters.cs"
-Assert-That ([Neko.Bench.ProcessCounters+Row]::new().Id -eq 0) 'PDH wrapper compilation'
+. "$PSScriptRoot/ProcessCounters.ps1"
+Assert-That ((Get-Command Get-NekoRawCounters).CommandType -eq 'Function') 'PerfProc enumerator loaded'
 
 function Row($Id, $Parent, $Start, $Instance = 'unrelated') {
     [pscustomobject]@{

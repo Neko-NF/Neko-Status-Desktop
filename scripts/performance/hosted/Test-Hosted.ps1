@@ -13,10 +13,23 @@ foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1') {
     $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$null,[ref]$errors)
     Assert-Hosted (!$errors.Count) "Syntax $($file.Name)"
 }
-Add-Type -Path "$PSScriptRoot/../ProcessCounters.cs"
+. "$PSScriptRoot/../ProcessCounters.ps1"
 Add-Type -Path "$PSScriptRoot/Desktop.cs"
-Assert-Hosted ([Neko.Bench.ProcessCounters+Row]::new().Id -eq 0) 'PDH wrapper compiled'
+Assert-Hosted ((Get-Command Get-NekoRawCounters).CommandType -eq 'Function') 'PerfProc enumerator loaded'
 Assert-Hosted ([Neko.Hosted.Desktop].GetMethod('Notify').IsStatic) 'Window helper compiled'
+$sample = @{ Name='same'; IDProcess=11; CreatingProcessID=10; ElapsedTime=133000000000000011L; WorkingSetPrivate=700000L
+    PrivateBytes=800000; ThreadCount=2; HandleCount=31; PercentProcessorTime=140000L; Timestamp_Sys100NS=133000000000000019L }
+$another = $sample.Clone()
+$another.IDProcess = 12
+$another.WorkingSetPrivate = 999999L
+$raw = @(Convert-NekoProcessCounters @(@{ IDProcess=0 },$sample,$another))
+Assert-Hosted ($raw.Count -eq 2 -and $raw[0].PrivateWorkingSet -eq 700000L -and $raw[1].Id -eq 12 -and $raw[1].PrivateWorkingSet -eq 999999L) 'Same-name processes never merged'
+Assert-Hosted ($raw[0].Clock - $raw[0].Start -eq 8 -and $raw[0].CpuTime -eq 140000) 'Exact raw ticks'
+$another.PrivateBytes=$null
+Assert-Hosted ((Convert-NekoProcessCounters @($another)).PrivateWorkingSet -lt 0) 'Do not substitute zero for missing bytes'
+$rejected = $false
+try { $null = Convert-NekoProcessCounters @($sample,$sample) } catch { $rejected = $true }
+Assert-Hosted $rejected 'Duplicate process counter row'
 $target = @{
     Application='C:\fixture\NekoNextTauri.exe'; Name='NekoNextTauri.exe'; Agent=''; AgentName=''
     WebViewDataDir='C:\private fixture\webview'
@@ -64,7 +77,7 @@ Assert-Hosted ($third.processes -eq 2 -and $null -eq $third.cpuPct) 'Survivor co
 $reuse=Get-HostedPoint @((New-HostedRow 10 1 51)) @() $target $state 10 4
 Assert-Hosted (!$reuse.owner) 'Owner PID reuse'
 $missing=Get-HostedPoint @() $meta $target $state 0 4
-Assert-Hosted ($missing.missingRows -eq 2) 'CIM appeared after PDH'
+Assert-Hosted ($missing.missingRows -eq 2) 'CIM appeared after PerfProc'
 $empty=Get-HostedPoint @() @() $target $state 0 4
 Assert-Hosted (!$empty.processes -and !$empty.owner -and $null -eq $empty.cpuPct) 'No process left'
 $writer=[IO.StringWriter]::new()

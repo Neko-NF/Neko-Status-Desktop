@@ -34,12 +34,12 @@ $comparison = @{
 
 ## 采集和判断
 
-[投影脚本](../../scripts/performance/hosted/Projection.ps1) 复用 [ProcessCounters.cs](../../scripts/performance/ProcessCounters.cs) 的英文 PDH 原始计数器和 [ProcessTree.ps1](../../scripts/performance/ProcessTree.ps1) 的归属逻辑。每 500 毫秒采一次，耗时超过周期则跳过错过的采样。每段稳态计划 14 次。过渡期另留样本和观测到的专用工作集峰值，短命进程和尖峰可能落在间隔内。
+[投影脚本](../../scripts/performance/hosted/Projection.ps1) 复用 [ProcessCounters.ps1](../../scripts/performance/ProcessCounters.ps1) 的 PerfProc 原始计数器和 [ProcessTree.ps1](../../scripts/performance/ProcessTree.ps1) 的归属逻辑。每 500 毫秒采一次，耗时超过周期则跳过错过的采样。每段稳态计划 14 次。过渡期另留样本和观测到的专用工作集峰值，短命进程和尖峰可能落在间隔内。
 
 - 进程身份由进程号与启动计数联合识别。已有归属的子进程可越过父进程退出继续计入。只在内存查询当前会话的候选进程及 Tauri 轮次的 WebView2 元数据。子进程按树追踪，脱离父进程的 WebView2 必须精确匹配本轮 `webview` 或 `webview\\EBWebView` 配置目录。只匹配程序名的共享进程单列，不计入总数。路径、命令行、进程号、实例名、凭据和子进程输出均不写入结果。
 - 可见阶段要求 Electron 有渲染进程，Tauri 还需 WebView2 主进程和该阶段的独立配置证据。未读到的 WebView2 元数据提示可能漏算。无主进程、缺计数行、归属歧义或缺预期渲染进程的样本不用于稳态中位数。若没有独立配置证据、样本少于 85%、相邻有效采样间隔超过三个周期或 CPU 时间覆盖不足 75%，该段不参与三轮比较。
 - 专用工作集、专用字节、线程、句柄、进程数先按归属求和，再取阶段中位数。内存单位为 MiB。CPU 为相邻原始累计 CPU 时间增量占全机逻辑处理器时间的百分比，按实际有效间隔加权。每段首个差值、进程家族变动、异常差值、跨缺测及大于两个周期的差值不计。有效时间与计划的 6.5 秒可差分区间比较。三轮都合格才计算各阶段中位数。虚拟机争用、运行时首次启动、系统调度和采集器本身均有影响。
-- 若失败，先看 `failure`、`ownerExit`、`forwardExit` 和 `warnings`。预检要求 GitHub 托管 Windows 环境、40 位提交标识、没有已运行的 Neko 进程、可读的 PDH 和本机会话 CIM。产品名分别为 `Neko Next Tauri`、`Neko Next Native` 和 `Neko Next`。Electron 还核对 `resources/app.asar` 与 `resources/koffi/win32_x64/koffi.node`。文件属性和摘要用于标识构建，编译器与 release 配置需由构建步骤保证。
+- 若失败，先看 `failure`、`ownerExit`、`forwardExit` 和 `warnings`。预检要求 GitHub 托管 Windows 环境、40 位提交标识、没有已运行的 Neko 进程、可读的 PerfProc 和本机会话 CIM。产品名分别为 `Neko Next Tauri`、`Neko Next Native` 和 `Neko Next`。Electron 还核对 `resources/app.asar` 与 `resources/koffi/win32_x64/koffi.node`。文件属性和摘要用于标识构建，编译器与 release 配置需由构建步骤保证。
 
 ## 数据边界与验证
 

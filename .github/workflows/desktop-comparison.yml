@@ -7,7 +7,7 @@ on:
     branches: [rewrite-v2]
     paths:
       - 'scripts/performance/hosted/**'
-      - 'scripts/performance/ProcessCounters.cs'
+      - 'scripts/performance/ProcessCounters.ps1'
       - 'scripts/performance/ProcessTree.ps1'
       - '.github/workflows/desktop-comparison.yml'
 

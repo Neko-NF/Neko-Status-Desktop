@@ -1,4 +1,4 @@
-# Pure projection. Raw PDH names, process IDs and CIM metadata never enter the output.
+# Pure projection. Raw PerfProc names, process IDs and CIM metadata never enter the output.
 . "$PSScriptRoot/../ProcessTree.ps1"
 
 function Get-HostedProfile([string]$Command) {

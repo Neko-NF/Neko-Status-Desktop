@@ -1,5 +1,5 @@
 // The two allowed messages and the ownership checks mirror native/window-smoke.ps1.
-// The watcher is independent of PowerShell's PDH and CIM collection time.
+// The watcher is independent of PowerShell's PerfProc and CIM collection time.
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;

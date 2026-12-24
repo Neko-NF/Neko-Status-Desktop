@@ -19,11 +19,10 @@ $steadyMs = 7000
 $variants = if ($Native) { @('Tauri','Native','Electron') } else { @('Tauri','Electron') }
 $programs = @{ Tauri=$Tauri; Native=$Native; Electron=$Electron }
 $writer = $null
-$counters = $null
 $failure = $null
 $step = 'toolchain'
 try {
-    Add-Type -Path "$PSScriptRoot/../ProcessCounters.cs"
+    . "$PSScriptRoot/../ProcessCounters.ps1"
     Add-Type -Path "$PSScriptRoot/Desktop.cs"
     $null = Get-Command node -CommandType Application
     if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing source revision' }
@@ -58,9 +57,8 @@ try {
     $machine = Get-CimInstance Win32_ComputerSystem -Property NumberOfLogicalProcessors,TotalPhysicalMemory
     $logical = [int]$machine.NumberOfLogicalProcessors
     if ($logical -le 0) { throw 'No logical processor count' }
-    $step = 'pdh'
-    $counters = [Neko.Bench.ProcessCounters]::new()
-    $null = $counters.Read()
+    $step = 'raw-perfproc'
+    $null = Get-NekoRawCounters
     $step = 'record'
     $stream = [IO.File]::Open((Join-Path $output 'ticks.jsonl'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
@@ -81,7 +79,6 @@ try {
     $failure = $step
 } finally {
     if ($writer) { $writer.Dispose() }
-    if ($counters) { $counters.Dispose() }
 }
 if ($writer) {
     & node "$PSScriptRoot/report.mjs" $output

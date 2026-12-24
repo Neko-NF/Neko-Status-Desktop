@@ -48,7 +48,7 @@ function Add-HostedTick($Run, [string]$Phase) {
     $failure = 'counters'
     $point = $null
     try {
-        $rows = $script:counters.Read()
+        $rows = Get-NekoRawCounters
         $failure = 'metadata'
         $meta = @(Get-CimInstance Win32_Process -Filter $Run.Filter -OperationTimeoutSec 3 -Property Name,ProcessId,ExecutablePath,CommandLine)
         $failure = 'projection'
