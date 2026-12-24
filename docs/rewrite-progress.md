@@ -132,3 +132,5 @@
 - [Rust 宿主和验证方法](rewrite/tauri.md)共用 `neko-core` 和独立打包的 Web 视图。窗口隐藏后 20 秒释放渲染器，保留可恢复页面，不传递输入内容。异常退出时主动停发。解决 WebKit 临时上下文重建丢失协议处理器和过期计时器误关新窗口的问题。
 - 独立重编 release 实验版，再次验证真实 WebKitGTK 与回环服务器，4 次可交互、2 次收窗、3/3 次确认、1 次会话退出、后台重启不分享。完整读数 8 次，两次新会话的首个读数尚缺 CPU。隔离 Xvfb 缺会话总线，不验证真实托盘外观。其余故障、Wine、Linux、MSVC 和桥接测试见宿主报告。诊断门禁扩展至 82 个源，部署端未结问题检查未完成。
 - 新增独立 [Windows 工作流](../.github/workflows/desktop-webview.yml)在临时目录检查实际 WebView2 构建、收起和二次唤回。窗口消息只发给本次进程的专用窗口。PowerShell 与 C# 本地解析通过，真实 Windows 结果待核。
+
+- [第一次 Windows 实跑](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51645676686/job/159638916085)通过进程身份、窗口开合、22 秒后台、锁定和休眠消息、二次启动唤回与退出码检查。清理临时目录时 WebView2 仍在写入书签临时文件，Job 失败。改为仅对本次目录的文件占用限时重试，保留失败退出。本机 PowerShell 解析与临时目录删除通过。

@@ -112,5 +112,15 @@ try {
     }
     $env:NEKO_NEXT_HOME = $baseline
     # The only removable files are under the directory created above for this run.
-    if ($folder.Exists) { $folder.Delete($true) }
+    # WebView2 may still be flushing its profile after the owner has exited.
+    # Do not terminate other applications' shared browser processes.
+    $cleanup = [Diagnostics.Stopwatch]::StartNew()
+    while ([IO.Directory]::Exists($folder.FullName)) {
+        try {
+            [IO.Directory]::Delete($folder.FullName, $true)
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($cleanup.Elapsed.TotalSeconds -ge 20) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
 }
