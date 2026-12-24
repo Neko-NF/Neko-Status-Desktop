@@ -25,6 +25,27 @@ def layout(status='只在本机', enabled=False, offset=0):
     ])
 
 
+class RendererTests(unittest.TestCase):
+    def test_classification_does_not_guess_from_a_single_thread(self):
+        from metrics import role
+        identify = measure.electron_roles(role, False)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = []
+            for n, name in enumerate([b'CrRendererMain', b'Compositor', b'GpuWatchdog', b'VizCompositorTh']):
+                path = Path(folder) / str(n)
+                path.mkdir()
+                (path / 'comm').write_bytes(name)
+                paths.append(path)
+            cmd = b'--type=zygote'
+            self.assertEqual(identify(cmd, iter(paths[:1])), 'zygote')
+            self.assertEqual(identify(cmd, iter(paths[:2])), 'renderer')
+            self.assertEqual(identify(cmd, iter(paths[:3])), 'zygote')
+            self.assertEqual(identify(cmd, iter(paths)), 'gpu')
+            self.assertEqual(identify(b'--type=utility', iter(paths[:2])), 'utility')
+            self.assertEqual(identify(b'--type=renderer'), 'renderer')
+            self.assertEqual(identify(cmd), 'zygote')
+
+
 class MenuTests(unittest.TestCase):
     def test_status_and_controls_must_agree(self):
         for status, active, expected in [

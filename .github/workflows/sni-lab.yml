@@ -56,7 +56,7 @@ jobs:
           cargo +stable build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native --features bench
           install -Dm755 "$CARGO_TARGET_DIR/release/NekoNextNative" "$RUNNER_TEMP/neko-lab/native/NekoNextNative"
           git diff --exit-code --quiet HEAD
-      - name: Measure and verify probe
+      - name: Measure and verify renderer classification and tray lifecycle
         run: /usr/bin/python3 -IB scripts/performance/sni-lab/series.py probe
       - uses: actions/upload-artifact@v4
         with:

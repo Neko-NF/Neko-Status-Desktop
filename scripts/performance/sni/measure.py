@@ -85,8 +85,43 @@ def finalize(report, before, after):
     path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n')
 
 
+def electron_roles(classify, probe):
+    # zygote forks may retain the parent's command line. Only assign a
+    # renderer role with two matching Chromium thread markers. Never emit
+    # arbitrary command strings, file paths, process IDs or thread names.
+    allowed = (b'CrRendererMain', b'Chrome_ChildIOT', b'Compositor', b'CompositorTileW',
+               b'GpuWatchdog', b'VizCompositorTh', b'CrGpuMain', b'CrUtilityMain',
+               b'Chrome_InProcRe', b'CrBrowserMain', b'Chrome_IOThread', b'Chrome_ChildIO')
+    seen = set()
+
+    def identify(command, tasks=None):
+        members = tuple(tasks) if tasks is not None else ()
+        kind = classify(command, members)
+        if kind not in ('zygote', 'other') and not probe:
+            return kind
+        names = set()
+        for path in members:
+            try:
+                names.add((path / 'comm').read_bytes().strip())
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        flags = tuple(name.decode('ascii') for name in allowed if name in names)
+        result = kind
+        if (kind in ('zygote', 'other') and b'CrRendererMain' in names
+                and names.intersection((b'Compositor', b'Chrome_ChildIOT'))
+                and not names.intersection((b'CrGpuMain', b'CrUtilityMain', b'GpuWatchdog'))):
+            result = 'renderer'
+        if probe and (kind, result, flags) not in seen:
+            seen.add((kind, result, flags))
+            print('Electron role:', kind, result, flags, file=sys.stderr, flush=True)
+        return result
+
+    return identify
+
+
 def benchmark(variant, program, extra):
     import bench
+    import metrics
     from run import file_sha256
     from scenario import clean_desktop, panel, private_address, wait
     address = private_address()
@@ -157,7 +192,11 @@ def benchmark(variant, program, extra):
 
     # Stdout is reserved for the narrow panel protocol. Bench progress remains
     # visible on stderr, and the user-facing CSV and JSON keep the normal schema.
-    with (patch.object(bench, 'digest', file_sha256), patch.object(bench, 'launch', start),
+    classify = metrics.role
+    if variant == 'electron':
+        classify = electron_roles(classify, args.scenario == 'probe')
+    with (patch.object(metrics, 'role', classify),
+          patch.object(bench, 'digest', file_sha256), patch.object(bench, 'launch', start),
           patch.object(bench, 'isolated_desktop', clean_desktop),
           patch.object(target, name, ObservedRun), redirect_stdout(sys.stderr)):
         runner(args)
