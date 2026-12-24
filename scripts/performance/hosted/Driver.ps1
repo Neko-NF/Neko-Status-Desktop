@@ -67,6 +67,16 @@ function Add-HostedTick($Run, [string]$Phase, [Nullable[long]]$PhaseStartMs = $n
     $at = $Run.Clock.ElapsedMilliseconds
     $failure = 'counters'
     $point = $null
+    $meter = $Run['Meter']
+    $accounting = $null
+    if ($meter) {
+        try {
+            $usage = $meter.Read($Run.Clock)
+            $accounting = [ordered]@{
+                at100ns=$usage[0]; total100ns=$usage[1]; created=$usage[2]; active=$usage[3]; matched=$false
+            }
+        } catch { $accounting = $null }
+    }
     try {
         $rows = Get-NekoRawCounters
         $failure = 'metadata'
@@ -82,10 +92,23 @@ function Add-HostedTick($Run, [string]$Phase, [Nullable[long]]$PhaseStartMs = $n
         $Run.State.KeysAtLastTick = ''
     }
     $Run.LastPoint = $point
-    Write-HostedRecord ([ordered]@{
+    if ($meter -and $accounting -and $point -and $point.processes -eq $accounting.active) {
+        # Match the entire attributed set, not merely the count. Do not
+        # expose the raw IDs, instance names or the job handle.
+        [long[]]$owned = @(foreach ($key in $Run.State.Previous.Keys) {
+            if (!$Run.State.Previous[$key].Shared) { [long]$key.Split('@')[0] }
+        })
+        $accounting.matched = $meter.Matches($owned)
+    }
+    $record = [ordered]@{
         kind='tick'; phase=$Phase; phaseStartMs=$PhaseStartMs; atMs=$at; readMs=($Run.Clock.ElapsedMilliseconds - $at)
         failure=$failure; point=$point
-    })
+    }
+    if ($meter) {
+        $Run.LastJob = $accounting
+        $record.job = $accounting
+    }
+    Write-HostedRecord $record
 }
 
 function Measure-HostedTransition($Run, [string]$Phase, $Watch) {
@@ -126,7 +149,8 @@ function Wait-HostedDrain($Run) {
     while ($clock.ElapsedMilliseconds -lt 15000) {
         Add-HostedTick $Run 'drain'
         $point = $Run.LastPoint
-        if (Test-HostedQuiet $point) {
+        if ((Test-HostedQuiet $point) -and (!$Run['Meter'] -or
+            ($Run.LastJob -and $Run.LastJob.matched -and !$Run.LastJob.active))) {
             if (++$quiet -ge 2) { $Run.Times.drain = $clock.ElapsedMilliseconds; return }
         } else { $quiet = 0 }
         Start-Sleep -Milliseconds $script:periodMs

@@ -24,7 +24,7 @@ function fields(row, names) {
 
 function headerOf(head) {
   fields(head, 'kind schema mode revision logical ramMiB build pwsh periodMs');
-  check(head.kind === 'host' && [1,2].includes(head.schema) && ['Probe', 'Full', 'Soak'].includes(head.mode));
+  check(head.kind === 'host' && [1,2,3].includes(head.schema) && ['Probe', 'Full', 'Soak'].includes(head.mode));
   check(typeof head.revision === 'string' && /^[0-9a-f]{40}$/.test(head.revision));
   check([head.logical, head.ramMiB].every(n => uint(n) && n > 0) && head.periodMs === 1000);
   check([head.build, head.pwsh].every(s => typeof s === 'string' && /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(s)));
@@ -105,7 +105,8 @@ function transition(dest, t) {
 function drained(ticks, exit, periodMs) {
   const tail = ticks.slice(-2);
   return exit && tail.length === 2 && tail[0].atMs >= exit.atMs && tail[1].atMs - tail[0].atMs >= periodMs - 1
-    && tail.every(({ phase, point: p }) => phase === 'drain' && p && !p.processes && !p.ambiguous
+    && tail.every(({ phase, point: p, job }) => phase === 'drain' && p && !p.processes && !p.ambiguous
+      && (job === undefined || (job?.matched && job.active === 0))
       && !p.missingRows && !p.staleRows && !p.unreadableWeb);
 }
 
@@ -123,7 +124,7 @@ function session(header, identity, rows, end) {
       const steady = phases.includes(item.phase);
       check(steady ? uint(item.phaseStartMs) && item.phaseStartMs <= item.atMs
         : transitions.includes(item.phase) && item.phaseStartMs === null);
-      validateTick(item, item.phase, item.phaseStartMs);
+      validateTick(item, item.phase, item.phaseStartMs, -1, header.schema === 3);
       if (steady) {
         check(!markers[item.phase] && (!pending || pending === item.phase));
         if (!pending) check(item.phaseStartMs >= clock);
@@ -136,7 +137,7 @@ function session(header, identity, rows, end) {
       tail.push(item);
       if (tail.length > 2) tail.shift();
     } else if (item.kind === 'phase') {
-      fields(item, 'kind name startMs durationMs atMs counts' + (header.schema === 2 ? ' confirmedMs' : ''));
+      fields(item, 'kind name startMs durationMs atMs counts' + (header.schema >= 2 ? ' confirmedMs' : ''));
       check(phases.includes(item.name) && !markers[item.name] && (!pending || pending === item.name));
       check(uint(item.startMs) && item.startMs <= item.atMs && uint(item.durationMs)
         && item.durationMs >= 1000 && item.durationMs <= 3_600_000);
@@ -145,7 +146,7 @@ function session(header, identity, rows, end) {
       }
       const counts = countsOf(item.counts);
       let confirmationGapMs = null;
-      if (header.schema === 2) {
+      if (header.schema >= 2) {
         const offsets = item.confirmedMs, span = item.atMs - item.startMs;
         check(Array.isArray(offsets) && offsets.length <= 1000 && offsets.length === counts.confirmed);
         let last = 0, gap = 0;
@@ -216,7 +217,8 @@ function session(header, identity, rows, end) {
     const durationMs = marker?.durationMs ?? durations[name];
     const startMs = marker?.startMs ?? ticks[0].phaseStartMs;
     const shown = name === 'idle' || name === 'active';
-    const data = metrics(ticks, { variant: identity.variant, shown, startMs, durationMs, periodMs: header.periodMs });
+    const data = metrics(ticks, { variant: identity.variant, shown, startMs, durationMs, periodMs: header.periodMs,
+      jobLogical: header.schema === 3 ? header.logical : 0 });
     const actual = marker?.counts ?? null;
     const confirmationGapMs = marker?.confirmationGapMs ?? null;
     const expectedConfirmations = common && durationMs >= 10_000 ? Math.floor(durationMs / 10_000) : null;
@@ -431,7 +433,8 @@ export function markdown(report) {
   const windows = runs.flatMap(run => Object.entries(run.phases).map(([name, data]) =>
     ({ run, name, data, title: label(run) + ' · ' + phaseLabel[name] })));
   section('稳态资源',
-    '每格按中位数 / 最近秩 P95 / 采样峰值排列。两列内存均为 MiB，不能相加。CPU 为全机百分比，均值按有效相邻 PerfProc 时间差加权。',
+    '每格按中位数 / 最近秩 P95 / 采样峰值排列。两列内存均为 MiB，不能相加。CPU 为全机百分比，均值按有效时长加权。'
+      + (header.schema === 3 ? '按 Windows 作业对象累计时间差计入已退出子进程，两端都核对进程归属。' : '仅含相邻 PerfProc 进程集合一致的区间。'),
     ['组别 · 候选 · 轮次 · 阶段', '专用工作集', 'Private Bytes', 'CPU %', 'CPU 均值 %', '线程', '句柄', '进程']);
   for (const { title, data: d } of windows) {
     row([title, trio(d.privateWsMiB), trio(d.privateBytesMiB), trio(d.cpuPct), fmt(d.cpuPct.mean),

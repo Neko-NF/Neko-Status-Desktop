@@ -34,6 +34,7 @@ try {
     $stage = 'desktop'
     Add-Type -Path "$PSScriptRoot/../hosted/Desktop.cs"
     Add-Type -Path "$PSScriptRoot/Window.cs"
+    Add-Type -Path "$PSScriptRoot/Accounting.cs"
     $stage = 'UIA'
     Initialize-NekoInteraction
     $stage = 'identity'
@@ -62,7 +63,7 @@ try {
     $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
     $writer.AutoFlush = $true
     Write-HostedRecord ([ordered]@{
-        kind='host'; schema=2; revision=$env:GITHUB_SHA; mode=$Mode
+        kind='host'; schema=3; revision=$env:GITHUB_SHA; mode=$Mode
         build=[Environment]::OSVersion.Version.ToString(); logical=$logical; ramMiB=[long][math]::Round($machine.TotalPhysicalMemory / 1MB)
         pwsh=$PSVersionTable.PSVersion.ToString(); periodMs=$periodMs
     })

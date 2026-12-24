@@ -377,3 +377,19 @@ test('CLI writes reports only into an unused destination, emits fixed codes and 
     assert.equal(readFileSync(join(dir, 'summary.md'), 'utf8'), md);
   }
 });
+
+test('all v3 measurements require an independent job reading and a confirmed empty job on exit', () => {
+  const records = fixture();
+  records[0].schema = 3;
+  for (const t of records.filter(t => t.kind === 'tick')) {
+    t.job = { at100ns:t.atMs * 10000, total100ns:t.atMs * 200,
+      active:t.point.processes, created:20, matched:true };
+  }
+  const result = summarize(records);
+  assert(result.complete && result.qualified);
+  assert.match(markdown(result), /Windows 作业对象/);
+  records.find(r => r.phase === 'drain').job = null;
+  assert(!summarize(records).complete);
+  delete records.find(r => r.phase === 'drain').job;
+  assert.throws(() => summarize(records));
+});

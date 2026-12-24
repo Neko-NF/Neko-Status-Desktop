@@ -24,6 +24,35 @@ foreach ($command in 'Get-SeriesTools','Get-SeriesBinary','Get-SeriesScripts','S
     Assert-SeriesTest ([bool](Get-Command $command -CommandType Function)) 'loaded'
 }
 $scripts = Get-SeriesScripts
+Add-Type -Path "$PSScriptRoot/Accounting.cs"
+Assert-SeriesTest ([Neko.Series.Accounting].GetMethod('Read').ReturnType -eq [long[]]) 'job-reader'
+& {
+    $script:logical = 4
+    function Get-NekoRawCounters { @() }
+    function Get-CimInstance { @() }
+    function Get-HostedPoint { [ordered]@{ processes=1 } }
+    $fake = [pscustomobject]@{ Expected=27312897L }
+    $fake | Add-Member ScriptMethod Read { param($clock) 10000L,25000L,2L,1L }
+    $fake | Add-Member ScriptMethod Matches { param([long[]]$values)
+        return $values.Length -eq 1 -and $values[0] -eq $this.Expected
+    }
+    $run = @{ Meter=$fake; Clock=@{ElapsedMilliseconds=1}; Filter=''; Target=@{}
+        Owner=@{ HasExited=$false; Id=27312897 }; State=@{Previous=@{
+            '27312897@340'=@{Shared=$false}; '7182915@30'=@{Shared=$true}
+        }}
+    }
+    foreach ($match in $true,$false) {
+        $script:writer = [IO.StringWriter]::new()
+        try {
+            Add-HostedTick $run 'tray' 0
+            $json = $writer.ToString()
+            $job = (ConvertFrom-Json -InputObject $json).job
+            Assert-SeriesTest ($job.matched -eq $match -and $job.total100ns -eq 25000L) 'owned-job'
+            Assert-SeriesTest ($json -notmatch '27312897|7182915|Expected') 'job-redaction'
+        } finally { $writer.Dispose() }
+        $fake.Expected = 5L
+    }
+}
 Assert-SeriesTest ($scripts.Count -ge 20) 'tool-inventory'
 foreach ($digest in $scripts.Values) { Assert-SeriesTest ($digest -cmatch '^[A-F0-9]{64}$') 'tool-digest' }
 $steady = @{ Probe=120000L; Full=15000000L; Soak=18000000L }

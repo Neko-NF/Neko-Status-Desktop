@@ -53,7 +53,7 @@ function Get-SeriesTools {
 function Get-SeriesScripts {
     $digest = [ordered]@{}
     $sources = @(
-        'Series.ps1','Driver.ps1','Metadata.ps1','Service.ps1','Timeline.ps1','Window.cs','fixture.mjs',
+        'Series.ps1','Driver.ps1','Metadata.ps1','Service.ps1','Timeline.ps1','Window.cs','Accounting.cs','fixture.mjs',
         'summary.mjs','metrics.mjs','verify-pair.mjs','../hosted/Driver.ps1','../hosted/Projection.ps1','../hosted/Desktop.cs',
         '../ProcessTree.ps1','../ProcessCounters.ps1','../interaction/Probe.ps1','../interaction/Windows.cs',
         '../interaction/Workflow.cs','../baseline/prepare.mjs','../baseline/fixture.mjs','../baseline/policy.cjs',

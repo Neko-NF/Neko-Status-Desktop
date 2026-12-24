@@ -75,6 +75,7 @@ function Invoke-SeriesRound([string]$Program, [string]$Variant, [string]$Group, 
         Program=$Program; Variant=$Variant; Group=$Group; Counts=(Get-SeriesZero)
         Runtime=if ($Variant -in 'Baseline','Web','Electron') { 'Electron' } else { $Variant }
         Clock=[Diagnostics.Stopwatch]::new(); Service=$null; Folder=$null; Unsafe=$false; Stage='isolation'
+        Meter=$null; LastJob=$null
         Frames=[Collections.Generic.List[object]]::new()
     }
     $success = $false
@@ -95,10 +96,15 @@ function Invoke-SeriesRound([string]$Program, [string]$Variant, [string]$Group, 
             Name=$title; Application=$Program; AgentName=''; Agent=''
             WebViewDataDir=if ($Variant -eq 'Tauri') { $run.Info.Environment['WEBVIEW2_USER_DATA_FOLDER'] } else { '' }
         }
+        $run.Stage = 'accounting'
+        $run.Meter = [Neko.Series.Accounting]::new()
         $run.Stage = 'launch'
         $first = if ($baseline -and $common) { 'Active' } else { 'Ready' }
         $run.Clock.Start()
         $run.Owner = [Neko.Hosted.Desktop]::Launch($run.Info)
+        $run.Stage = 'accounting'
+        $run.Meter.Attach($run.Owner)
+        $run.Stage = 'launch'
         $run.State.OwnerStart = $run.Owner.StartTime
         Measure-SeriesReady $run $run.Clock 'launch' $first
         if (!$baseline -and $common) {
@@ -130,6 +136,7 @@ function Invoke-SeriesRound([string]$Program, [string]$Variant, [string]$Group, 
             }
         }
         Stop-SeriesProcesses $run
+        if ($run.Meter) { $run.Meter.Dispose() }
         if ($run.Unsafe) {
             if ($success) { $run.Stage = 'cleanup' }
             $success = $false

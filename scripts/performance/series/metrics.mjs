@@ -1,4 +1,4 @@
-// Pure reduction of one steady phase from hosted/Driver.ps1, schema 2.
+// Pure reduction of a steady phase. V3 adds independent job accounting.
 // The collector includes BOTH boundary ticks. Its first CPU delta belongs
 // to the preceding phase and must never count towards the new phase.
 const MINUTE = 60_000;
@@ -24,12 +24,20 @@ function fields(record, allowed) {
 }
 
 // Transitions share this closed schema but carry a null phaseStartMs.
-export function validateTick(t, phase, startMs, priorMs = -1) {
-  fields(t, tickFields);
+export function validateTick(t, phase, startMs, priorMs = -1, jobs = false) {
+  fields(t, jobs ? [...tickFields, 'job'] : tickFields);
   requireValid(t.kind === 'tick' && t.phase === phase && t.phaseStartMs === startMs);
   requireValid(uint(t.atMs) && t.atMs >= (startMs ?? 0) && t.atMs > priorMs
     && uint(t.readMs) && uint(t.atMs + t.readMs));
   const p = t.point;
+  if (jobs && t.job !== null) {
+    fields(t.job, ['at100ns', 'total100ns', 'created', 'active', 'matched']);
+    const { at100ns, total100ns, created, active, matched } = t.job;
+    requireValid(uint(at100ns) && at100ns >= t.atMs * 10_000
+      && at100ns < (t.atMs + t.readMs + 1) * 10_000
+      && uint(total100ns) && uint(created) && created > 0 && uint(active) && active <= created
+      && typeof matched === 'boolean' && (!matched || p?.processes === active));
+  }
   if (t.failure !== null) {
     requireValid(['counters', 'metadata', 'projection'].includes(t.failure) && p === null);
     return;
@@ -73,12 +81,12 @@ function attributed(p, variant, shown, warnings) {
   return usable;
 }
 
-function cpuInterval(previous, tick, periodMs, durationMs) {
+function cpuInterval(previous, tick, periodMs, durationMs, jobLogical) {
   const dt = tick.atMs - previous.atMs;
-  const span = tick.point.cpuSpan100ns;
-  // A common PerfProc clock must fit inside the two reads. Allow 2 ms
+  const span = jobLogical ? tick.job.at100ns - previous.job.at100ns : tick.point.cpuSpan100ns;
+  // The sampling clock must fit inside the two reads. Allow 2 ms
   // for stopwatch truncation and scheduling quantization, as in hosted.
-  if (span === null || tick.point.processes !== previous.point.processes
+  if (span === null || span <= 0 || (!jobLogical && tick.point.processes !== previous.point.processes)
     || dt > 2 * periodMs || span > 2 * periodMs * 10_000
     || span < (dt - previous.readMs - 2) * 10_000
     || span > (dt + tick.readMs + 2) * 10_000) return null;
@@ -87,7 +95,16 @@ function cpuInterval(previous, tick, periodMs, durationMs) {
   if (to <= from) return null;
   // Never let a late final sample compensate for missing observation time.
   // Preserve the provider-clock weight over the fraction inside the phase.
-  return { at: (from + to) / 2, point: tick.point, weight: span * ((to - from) / dt) };
+  let point = tick.point;
+  if (jobLogical) {
+    // A cumulative per-session total includes exited workers. A fresh pair
+    // of equal member counts from PerfProc alone cannot establish this.
+    const cpuPct = (tick.job.total100ns - previous.job.total100ns) * 100 / span / jobLogical;
+    if (cpuPct < 0 || cpuPct > 100 || tick.job.created < previous.job.created
+      || tick.job.created - previous.job.created < tick.job.active - previous.job.active) return null;
+    point = { cpuPct };
+  }
+  return { at: (from + to) / 2, point, weight: span * ((to - from) / dt) };
 }
 
 function gap(rows, start, end) {
@@ -162,6 +179,8 @@ function distribution(rows, windows, key, scale = 1) {
 export function metrics(ticks, options) {
   requireValid(Array.isArray(ticks) && options && typeof options === 'object');
   const { variant, shown, durationMs, periodMs = 1000, startMs = ticks[0]?.phaseStartMs } = options;
+  const { jobLogical = 0 } = options;
+  requireValid(uint(jobLogical) && jobLogical <= 4096);
   requireValid(['Baseline', 'Web', 'Electron', 'Native', 'Tauri'].includes(variant)
     && typeof shown === 'boolean' && uint(startMs) && uint(periodMs) && periodMs > 0
     && uint(durationMs) && durationMs >= 1000 && durationMs <= 60 * MINUTE
@@ -172,7 +191,7 @@ export function metrics(ticks, options) {
   const warnings = new Set(), points = [], cpu = [];
   let priorMs = -1, previous = null;
   for (const tick of ticks) {
-    validateTick(tick, phase, startMs, priorMs);
+    validateTick(tick, phase, startMs, priorMs, !!jobLogical);
     priorMs = tick.atMs;
     const at = tick.atMs - startMs;
     if (tick.readMs >= periodMs) warnings.add('slow-collector');
@@ -183,7 +202,9 @@ export function metrics(ticks, options) {
       previous = null;
       continue;
     }
-    if (!attributed(tick.point, variant, shown, warnings) || at > durationMs + periodMs) {
+    const mismatch = jobLogical && !tick.job?.matched;
+    if (mismatch) warnings.add(tick.job ? 'job-membership-mismatch' : 'job-unavailable');
+    if (!attributed(tick.point, variant, shown, warnings) || mismatch || at > durationMs + periodMs) {
       previous = null;
       continue;
     }
@@ -191,7 +212,7 @@ export function metrics(ticks, options) {
       warnings.add('process-count-changed');
     }
     if (previous) {
-      const interval = cpuInterval(previous, tick, periodMs, durationMs);
+      const interval = cpuInterval(previous, tick, periodMs, durationMs, jobLogical);
       if (interval) cpu.push(interval);
       else warnings.add('cpu-interval-skipped');
     }

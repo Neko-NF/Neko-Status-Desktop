@@ -322,3 +322,52 @@ test('closed schema rejects malformed data without echoing input or accepting le
     (_p, t, _o, first) => { first.atMs = t.atMs + 1; },
   ]) invalid(change);
 });
+
+function accounting() {
+  const f = phase(6000, 'Baseline', true);
+  f.options.jobLogical = 4;
+  for (const [i, t] of f.ticks.entries()) {
+    // Two transient processes enter and exit between the same-count samples.
+    t.point.processes = i % 2 ? 4 : 2;
+    unknownCpu(t);
+    t.job = { at100ns: t.atMs * 10_000 + 4, total100ns: 100 + i * 5_000_000,
+      created: 2 + i * 4, active: t.point.processes, matched: true };
+  }
+  return f;
+}
+
+test('v3 retains CPU consumed by short-lived children without inferring a delta from matching counts', () => {
+  const f = accounting();
+  const m = f.read();
+  assert.equal(m.cpuPct.median, 12.5);
+  assert.equal(m.cpuPct.mean, 12.5);
+  assert.equal(m.cpuCoverage, 1);
+  assert(m.qualified && m.warnings.includes('process-count-changed'));
+  assert.equal(f.ticks[3].point.cpuPct, null);
+});
+
+test('a missing job or mismatched PID set invalidates both adjacent intervals and the memory point', () => {
+  for (const fault of ['job-unavailable', 'job-membership-mismatch']) {
+    const f = accounting();
+    if (fault === 'job-unavailable') f.ticks[1].job = null;
+    else f.ticks[1].job.matched = false;
+    Object.assign(f.ticks[1].point, { privateBytes: 900 * MiB, cpuPct: 100, cpuSpan100ns: 10_000_000 });
+    const m = f.read();
+    assert(!m.qualified && m.warnings.includes(fault));
+    assert.equal(m.cpuIntervals, 4);
+    assert.equal(m.privateBytesMiB.peak, 24);
+  }
+});
+
+test('job counters reject extra identifiers, clocks outside the read, decreasing totals and impossible creation counts', () => {
+  for (const change of [{ active: 3 }, { created: 0 }, { pid: 17 }, { matched: 1 }, { at100ns: 99 }]) {
+    const f = accounting();
+    Object.assign(f.ticks[2].job, change);
+    assert.throws(f.read);
+  }
+  for (const change of [{ total100ns: 1 }, { total100ns: 100_000_000 }, { created: 5 }, { created: 10 }]) {
+    const f = accounting();
+    Object.assign(f.ticks[3].job, change);
+    assert(f.read().cpuIntervals < 6);
+  }
+});
