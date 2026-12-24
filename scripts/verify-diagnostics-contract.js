@@ -57,6 +57,7 @@ function sources(directory, include) {
 
 const featureSources = [
   ...sources('client', file => file.endsWith('.ts') && !file.endsWith('.d.ts')),
+  ...sources('native/desktop/core/src', file => file.endsWith('.rs')),
   ...fs.readdirSync(path.join(root, 'src/main'))
     .filter((name) => /(?:-service|config-store|app-shell|startup-update-gate)\.js$/.test(name))
     .map((name) => `src/main/${name}`),

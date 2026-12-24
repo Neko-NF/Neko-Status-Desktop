@@ -83,3 +83,8 @@
 
 - `2bfe589` 前后在 Linux 做了两种测量构建的 [X11 实际操作预检](rewrite/performance-linux.md)。原版同机正式组已完成 15 分钟托盘和三轮短测，剩余项目仍在采集。
 - 在专用测试目录下使用合成名称与指纹，阻断桌面捕获。`npm run build:next:linux && node tests/next/smoke.mjs --packaged` 实际打开并关闭发行目录程序，验证从旧版副本迁移、配对及全部收窗步骤。104 项单测通过。`npm run build:next:zip` 已生成 Windows 比较包并通过 ZIP 完整性检查，交叉生成未测试桌面操作。新增 [独立界面 CI](../.github/workflows/window.yml) 直接测试 Windows 便携包和中文浏览器场景，留作 PR 附件，禁止发布。
+
+## Rust 第一批 · 视图契约和隐私边界
+
+- 新 [Rust 工作区](../native/desktop/Cargo.toml) 只承载候选，原代理和旧包仍可单独构建。使用 `cargo test --locked --manifest-path native/desktop/Cargo.toml -p neko-core`。首批在独立副本验证命令、URL、版本、试算、前台切换、锁屏与保护图，Linux 和隔离 Wine 上的 GNU Windows 测试各 10 项，格式及 Linux Clippy 通过。诊断检查已覆盖 Rust 源，首批完整索引 47 项，schema 和贡献项不变。部署端未结问题检查未完成。
+- 提交前的真实服务实验已跑通另一组正在迁移的 Rust 网络代码。后续对存储和传输分开验收。一次隔离 Wine 文件占用复测出现 61 通过、1 失败，写主文件失败时备份不应减少限制。保留该断言，修复后复测。

@@ -1,6 +1,11 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/core/src/lib.rs", "diagnostics": "none", "reason": "Rust 桌面内核模块入口，不包含诊断注册表或数据出口。" },
+    { "source": "native/desktop/core/src/model.rs", "diagnostics": "none", "reason": "只建立桌面接口类型，密钥和前台内容不能进入视图或诊断。" },
+    { "source": "native/desktop/core/src/privacy.rs", "diagnostics": "none", "reason": "试算、授权决策及保护图编码只参与用户选择的正常分享，禁止纳入诊断。" },
+    { "source": "native/desktop/core/src/privacy/tests.rs", "diagnostics": "none", "reason": "只核对合成前台、锁屏和生成的 16×10 色块，不接触真实桌面。" },
+    { "source": "native/desktop/core/src/validate.rs", "diagnostics": "none", "reason": "仅校验命令形状、目标来源、偏好和排除名单。拒绝原因不含输入原文。" },
     { "source": "client/web/app.ts", "diagnostics": "none", "reason": "本机导航、事件处理和短时输入，点击才请求平台能力，不产生诊断材料。" },
     { "source": "client/web/bridge.ts", "diagnostics": "none", "reason": "在桌面宿主间适配固定命令和脱敏事件，不直接访问网络。" },
     { "source": "client/web/consent.ts", "diagnostics": "none", "reason": "在窗口内核对授权和模拟结果，图案和文字示例仅用于本地试算。" },

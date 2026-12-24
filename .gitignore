@@ -48,6 +48,7 @@ neko-status-android/
 # Local release archives
 releases/
 native/presence-agent/target/
+native/desktop/target/
 build/native/
 
 # Publishing Environment Credentials

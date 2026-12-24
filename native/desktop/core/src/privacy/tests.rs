@@ -1,0 +1,271 @@
+use super::*;
+use std::{cell::Cell, io::Cursor};
+
+fn grant() -> Scope {
+    Scope {
+        title: true,
+        screen: true,
+        excluded: vec!["Secret.exe".into()],
+    }
+}
+
+fn raw(width: usize, height: usize) -> Thumbnail {
+    Thumbnail {
+        width,
+        height,
+        pixels: Zeroizing::new([30, 128, 254, 255].repeat(width * height)),
+    }
+}
+
+#[derive(Default)]
+struct Source {
+    locked_on: Option<u32>,
+    blocked: bool,
+    switched: bool,
+    title_changed: bool,
+    bad_frame: bool,
+    reads: Cell<u32>,
+    title_reads: Cell<u32>,
+    images: Cell<u32>,
+    lock_checks: Cell<u32>,
+}
+
+impl Capture for Source {
+    fn locked(&self) -> bool {
+        self.lock_checks.set(self.lock_checks.get() + 1);
+        Some(self.lock_checks.get()) == self.locked_on
+    }
+    fn foreground(&self, needs_title: bool) -> Option<Foreground> {
+        self.reads.set(self.reads.get() + 1);
+        if needs_title {
+            self.title_reads.set(self.title_reads.get() + 1);
+        }
+        Some(Foreground {
+            name: if self.blocked {
+                "SECRET.exe"
+            } else {
+                "Editor.exe"
+            }
+            .into(),
+            id: if self.switched && self.reads.get() > 1 {
+                "next"
+            } else {
+                "first"
+            }
+            .into(),
+            title: if self.title_changed && self.reads.get() > 1 {
+                "changed"
+            } else {
+                "sample"
+            }
+            .into(),
+        })
+    }
+    fn thumbnail(&self) -> Result<Thumbnail, Issue> {
+        self.images.set(self.images.get() + 1);
+        if self.bad_frame {
+            Err(Issue::Unavailable)
+        } else {
+            Ok(raw(241, 159))
+        }
+    }
+}
+
+#[test]
+fn no_foreground_on_base_retry_or_already_locked() {
+    let source = Source {
+        locked_on: Some(1),
+        ..Default::default()
+    };
+    for (scope, retry, title, screen) in [
+        (Scope::default(), false, Title::Off, Frame::Off),
+        (grant(), true, Title::Retry, Frame::Retry),
+        (grant(), false, Title::Locked, Frame::Locked),
+    ] {
+        let item = collect(&scope, &source, retry);
+        assert_eq!(item.selection, Selection { title, screen });
+        assert!(item.png.is_none() && item.app.is_none());
+    }
+    assert_eq!(source.reads.get() + source.images.get(), 0);
+    assert_eq!(source.lock_checks.get(), 1);
+}
+
+#[test]
+fn simulator_uses_the_real_classifier() {
+    let scope = grant();
+    let source = Source {
+        blocked: true,
+        ..Default::default()
+    };
+    let sample = collect(&scope, &source, false);
+    assert_eq!(sample.selection, example(&scope, Example::Private));
+    assert_eq!(sample.selection.title, Title::Excluded);
+    assert_eq!(sample.selection.screen, Frame::Excluded);
+    assert_eq!(source.images.get(), 0);
+    assert_eq!(example(&scope, Example::Unavailable), unavailable(&scope));
+    assert_eq!(
+        example(&scope, Example::Regular),
+        Selection {
+            title: Title::Shared,
+            screen: Frame::Mosaic
+        }
+    );
+    let malformed = Scope {
+        excluded: vec!["*".into()],
+        ..scope
+    };
+    assert_eq!(
+        example(&malformed, Example::Regular),
+        unavailable(&malformed)
+    );
+}
+
+#[test]
+fn grants_are_independent() {
+    let source = Source::default();
+    let shot = collect(
+        &Scope {
+            title: false,
+            ..grant()
+        },
+        &source,
+        false,
+    );
+    assert_eq!(source.title_reads.get(), 0);
+    assert_eq!(source.reads.get(), 2);
+    assert!(shot.app.is_none() && shot.png.is_some());
+    let caption = collect(
+        &Scope {
+            screen: false,
+            ..grant()
+        },
+        &source,
+        false,
+    );
+    assert_eq!(source.images.get(), 1);
+    assert_eq!(source.title_reads.get(), 1);
+    assert!(caption.app.is_some() && caption.png.is_none());
+    let blocked = collect(
+        &grant(),
+        &Source {
+            bad_frame: true,
+            ..Default::default()
+        },
+        false,
+    );
+    assert_eq!(
+        blocked.selection,
+        Selection {
+            title: Title::Shared,
+            screen: Frame::Unavailable
+        }
+    );
+    assert!(blocked.app.is_some() && blocked.png.is_none());
+}
+
+#[test]
+fn discard_both_if_focus_title_or_desktop_changes() {
+    for source in [
+        Source {
+            locked_on: Some(2),
+            ..Default::default()
+        },
+        Source {
+            locked_on: Some(3),
+            ..Default::default()
+        },
+        Source {
+            switched: true,
+            ..Default::default()
+        },
+        Source {
+            title_changed: true,
+            ..Default::default()
+        },
+    ] {
+        let item = collect(&grant(), &source, false);
+        assert!(item.app.is_none() && item.png.is_none());
+        if source.locked_on.is_some() {
+            assert_eq!(
+                item.selection,
+                Selection {
+                    title: Title::Locked,
+                    screen: Frame::Locked
+                }
+            );
+        } else {
+            assert_eq!(item.selection, unavailable(&grant()));
+        }
+    }
+    let late_lock = Source {
+        locked_on: Some(2),
+        ..Default::default()
+    };
+    let caption = collect(
+        &Scope {
+            screen: false,
+            ..grant()
+        },
+        &late_lock,
+        false,
+    );
+    assert!(caption.app.is_none());
+    assert_eq!(caption.selection.title, Title::Locked);
+}
+
+#[test]
+fn protected_png_contains_only_coarse_rgb_cells() {
+    let mut input = raw(241, 157);
+    // First cell is 15×15. Vary the input across the quantization boundary.
+    for y in 0..15 {
+        for x in 0..8 {
+            let start = (y * 241 + x) * 4;
+            input.pixels[start..start + 4].copy_from_slice(&[240, 0, 0, 255]);
+        }
+    }
+    let image = protect(&input).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(image.bytes()))
+        .read_info()
+        .unwrap();
+    let mut pixels = [0; 480];
+    let out = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        (out.width, out.height, out.color_type),
+        (16, 10, png::ColorType::Rgb)
+    );
+    assert_eq!(&pixels[..3], &[112, 48, 144]);
+    assert!(
+        pixels[3..]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|p| *p == [240, 144, 16])
+    );
+    let mut cursor = &image.bytes()[8..];
+    while !cursor.is_empty() {
+        let size = u32::from_be_bytes(cursor[..4].try_into().unwrap()) as usize;
+        assert!(matches!(&cursor[4..8], b"IHDR" | b"IDAT" | b"IEND"));
+        cursor = &cursor[12 + size..];
+    }
+}
+
+#[test]
+fn malformed_or_transparent_pixels_fail_closed() {
+    let mut input = raw(16, 10);
+    input.pixels[639] = 127;
+    assert!(protect(&input).is_err());
+    input.pixels.pop();
+    assert!(protect(&input).is_err());
+    for (width, height) in [
+        (0, 0),
+        (15, 100),
+        (32, 9),
+        (513, 10),
+        (16, 513),
+        (usize::MAX, usize::MAX),
+    ] {
+        input.width = width;
+        input.height = height;
+        assert!(protect(&input).is_err());
+    }
+}
