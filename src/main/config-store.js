@@ -29,11 +29,23 @@ class ConfigStore {
     return this._configPath;
   }
 
+  get readBlocked() {
+    this._load();
+    return this._recoveryStatus?.source === 'unreadable';
+  }
+
+  _requireReadable() {
+    if (this.readBlocked) {
+      throw Object.assign(new Error(this._recoveryStatus.message), { code: 'CONFIG_WRITE_FAILED' });
+    }
+  }
+
   get sessionGeneration() {
-    return this._changingSession ? null : this._generation;
+    return this._changingSession || this.readBlocked ? null : this._generation;
   }
 
   beginSessionChange() {
+    this._requireReadable();
     if (this._changingSession) throw staleSession();
     this._changingSession = true;
     this._generation += 1;
@@ -43,8 +55,7 @@ class ConfigStore {
   // Queue markers are random, local-only, and committed atomically with any
   // credential/consent change. No account or key digest is stored in a packet.
   getQueueScope(name) {
-    this._load();
-    if (!QUEUE_NAMES.includes(name) || this._changingSession) return null;
+    if (!QUEUE_NAMES.includes(name) || this._changingSession || this.readBlocked) return null;
     if (!validScope(this._data._queueScopes?.[name])) this.setMany({});
     return this._data._queueScopes[name];
   }
@@ -53,14 +64,24 @@ class ConfigStore {
     if (this._data !== null) return;
     // Recover authorizations in memory first. Never install a revoked backup, even briefly.
     const result = readResilientJson(this._getPath(), { restore: false });
+    if (result.source === 'unreadable') {
+      // Activity identity initialization can run before the main startup gate.
+      // Never retry using defaults or persist them over an unknown profile.
+      this._data = mergeDefaults({
+        serverUrlProd: '', serverUrlLocal: '', autoCheckUpdate: false, autoDownload: false,
+        enableActivityAutoStart: false, enableAutoRestart: false,
+      });
+      this._recoveryStatus = { source: result.source, message: result.warning, isolated: [] };
+      return;
+    }
     this._data = mergeDefaults(result.value || {});
     if (result.warning) {
       // Parser messages can quote secrets from adjacent JSON fields.
       this._recoveryStatus = {
         source: result.source,
         message: result.source === 'backup'
-          ? '主配置损坏，已从备份恢复，登录及发送授权需重新确认'
-          : '主配置和备份均损坏，已停止自动恢复',
+          ? '主配置缺失或损坏，已从备份恢复，登录及发送授权需重新确认'
+          : '配置已损坏，没有可用备份，已停止自动恢复',
         isolated: result.isolated,
       };
     }
@@ -215,7 +236,7 @@ class ConfigStore {
   }
 
   setMany(values, { revokeOnFailure = false } = {}) {
-    this._load();
+    this._requireReadable();
     const next = this._candidate();
     for (const [key, value] of Object.entries(values)) {
       if (INTERNAL_KEYS.has(key)) throw new Error('保留的配置字段');

@@ -28,9 +28,10 @@ function copyConfigIfMissing({ fsImpl = fs, targetDir, sourceDirs, logger = cons
 
   try {
     fsImpl.mkdirSync(targetDir, { recursive: true });
-    fsImpl.copyFileSync(sourceConfig, targetConfig);
+    fsImpl.copyFileSync(sourceConfig, targetConfig, fs.constants.COPYFILE_EXCL);
     return { copied: true, sourceConfig, targetConfig };
   } catch (error) {
+    if (error.code === 'EEXIST') return { copied: false, targetConfig };
     logger.warn?.('[UserData] Failed to migrate config:', error.message);
     return { copied: false, sourceConfig, targetConfig, error: error.message };
   }

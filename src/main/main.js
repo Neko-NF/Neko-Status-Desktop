@@ -1108,6 +1108,15 @@ async function checkForUpdates(options = {}) {
 //  应 用 生 命 周 期
 // ═══════════════════════════════════════════════════════════════════════
 app.whenReady().then(async () => {
+  if (configStore.readBlocked) {
+    isQuitting = true;
+    const { message } = configStore.getRecoveryStatus();
+    try { dialog.showErrorBox('Neko Status 无法读取设置', message); }
+    catch { console.error('[Startup]', message); }
+    // No services have started. Skip quit hooks and leave this profile intact.
+    app.exit(1);
+    return;
+  }
   traceStartup('whenReady entered', `packaged=${app.isPackaged}`);
   ensureWindowsAppIdentity();
   if (!lifecycleService.ensureOutbox()) {

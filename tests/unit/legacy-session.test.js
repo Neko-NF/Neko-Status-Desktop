@@ -29,9 +29,9 @@ function createRuntime({ files = new Map(), secure = true } = {}) {
   const fs = {
     existsSync: file => files.has(file),
     mkdirSync() {},
-    readFileSync(file) {
-      if (!files.has(file)) throw new Error('ENOENT');
-      return files.get(file);
+    readFileSync(file, encoding) {
+      if (!files.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return encoding ? files.get(file) : Buffer.from(files.get(file));
     },
     writeFileSync: (file, data) => files.set(file, data),
     copyFileSync: (src, dst) => files.set(dst, files.get(src)),
@@ -448,6 +448,139 @@ test('a trusted profile response naming a different account cannot keep the firs
   assert.equal(result.ok, false);
   assert.equal(r.config.get('deviceKey'), '');
   assert.equal(r.trace[0][0], 'stop');
+});
+
+function transientReadFailure({ withBackup = true, code = 'EBUSY' } = {}) {
+  const primary = path.join('/synthetic', 'neko-config.json');
+  const files = new Map([[primary, JSON.stringify({
+    privacyRules: ['Private.exe'], reportInterval: 15, deviceId: 13, themeMode: 'dark',
+  })]]);
+  if (withBackup) files.set(primary + '.bak', JSON.stringify({
+    privacyRules: [], enableAutoServiceStart: true, enableScreenshot: true,
+    deviceKey: 'obsolete', authToken: 'obsolete', diagnosticsImprovementEnabled: true,
+  }));
+  const before = new Map(files);
+  const r = createRuntime({ files });
+  const reads = [], writes = [], requests = [];
+  const read = r.fs.readFileSync;
+  r.fs.readFileSync = (file, ...args) => {
+    reads.push(file);
+    if (file === primary && reads.length === 1) {
+      throw Object.assign(new Error('private error detail'), { code });
+    }
+    return read(file, ...args);
+  };
+  for (const method of ['mkdirSync', 'writeFileSync', 'copyFileSync', 'renameSync', 'unlinkSync']) {
+    const original = r.fs[method];
+    r.fs[method] = (...args) => { writes.push(method); return original(...args); };
+  }
+  for (const method of ['authLogin', 'authRegister', 'performHandshake',
+    'validateDeviceKey', 'reportLifecycleEvent', 'getDiagnosticsCapabilities',
+    'uploadDiagnosticReport']) {
+    r.api[method] = async () => { requests.push(method); return { success: false }; };
+  }
+  function assertUnchanged() {
+    assert.deepEqual(reads, [primary]);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(files, before);
+  }
+  return { ...r, assertUnchanged };
+}
+
+for (const withBackup of [false, true]) {
+  test('an unreadable primary is locked until restart, backup=' + withBackup, async () => {
+    const r = transientReadFailure({ withBackup });
+    const recovery = r.config.getRecoveryStatus();
+    assert.equal(recovery.source, 'unreadable');
+    assert.doesNotMatch(JSON.stringify(recovery), /private error|obsolete|synthetic/i);
+    assert.equal(recovery.isolated.length, 0);
+    assert.equal(r.config.readBlocked, true);
+    assert.equal(r.config.sessionGeneration, null);
+    assert.equal(r.config.getServerUrl(), '');
+    assert.equal(r.config.get('authToken'), '');
+    assert.equal(r.config.getAll().deviceKey, '');
+    for (const key of ['enableAutoServiceStart', 'enableScreenshot', 'enableActivityFeature',
+      'diagnosticsImprovementEnabled', 'autoCheckUpdate', 'autoDownload']) {
+      assert.equal(r.config.get(key), false, key);
+    }
+    assert.equal(r.config.getQueueScope('lifecycle'), null);
+    assert.equal(r.config.getQueueScope('diagnostics'), null);
+    assert.throws(() => r.config.beginSessionChange(), { code: 'CONFIG_WRITE_FAILED' });
+    assert.throws(() => r.config.set('activityInstallationId', 'new'), { code: 'CONFIG_WRITE_FAILED' });
+    assert.throws(() => r.config.setMany({ deviceKey: 'new' }), { code: 'CONFIG_WRITE_FAILED' });
+    assert.equal((await r.invoke('config:set', 'reportInterval', 30)).ok, false);
+    assert.equal((await r.invoke('config:setMany', { serverUrlProd: destination })).ok, false);
+    assert.equal((await r.lifecycle.recordUserExit('tray')).skipped, true);
+    await r.lifecycle.flush();
+    await r.diagnostics.capture(trigger);
+    await r.diagnostics.flush();
+    r.assertUnchanged();
+
+    const fresh = createRuntime(r);
+    assert.equal(fresh.config.readBlocked, false);
+    assert.equal(fresh.config.getRecoveryStatus(), null);
+    assert.equal(fresh.config.get('privacyRules')[0], 'Private.exe');
+    assert.equal(fresh.config.get('reportInterval'), 15);
+    fresh.config.set('reportInterval', 27);
+    assert.equal(createRuntime(fresh).config.get('reportInterval'), 27);
+  });
+}
+
+test('an unreadable first configuration cannot be repaired by the activity identity initializer', () => {
+  const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
+  class NoExecutable extends ActivityAgentController {
+    getAgentPath() { return null; }
+  }
+  const r = transientReadFailure({ code: 'EACCES' });
+  const agent = new NoExecutable({ app: {}, configStore: r.config, logger: { warn() {} } });
+  assert.equal(agent.identityIssue?.code, 'AGENT_STORAGE_UNAVAILABLE');
+  assert.equal(agent.provisionIdentity(), null);
+  assert.equal(agent.isEnabled(), false);
+  r.assertUnchanged();
+});
+
+test('an unreadable first configuration never grants a session for login or pairing', async () => {
+  for (const [channel, ...args] of [
+    ['pairing:handshake', { token: 'synthetic' }],
+    ['auth:login', { username: 'alice', password: 'synthetic' }],
+    ['auth:register', { username: 'alice', password: 'synthetic' }],
+    ['api:validateKey'],
+  ]) {
+    const r = transientReadFailure({ code: 'EPERM' });
+    assert.equal((await r.invoke(channel, ...args)).ok, false, channel);
+    r.assertUnchanged();
+  }
+});
+
+test('an unreadable profile stops startup before Windows shortcuts, queues, IPC and quit hooks', async () => {
+  const filename = require.resolve('../../src/main/main');
+  const r = transientReadFailure();
+  const actions = [];
+  let shell;
+  const app = {
+    isPackaged: true, setName() {}, setAppUserModelId() {}, on() {}, getVersion: () => 'test',
+    getPath: () => '/synthetic', requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
+    quit: () => actions.push('quit'), exit: code => actions.push(['exit', code]),
+  };
+  const modules = {
+    electron: { app, dialog: { showErrorBox: (_, message) => actions.push(['error', message, shell.getIsQuitting()]) } },
+    fs: r.fs, path, './config-store': r.config, './user-data-path': { configureUserDataPath() {} },
+    './activity-agent-controller': { ActivityAgentController: class {} },
+    './app-shell': { createAppShell: deps => { shell = deps; return {}; } },
+    './windows-app-identity': { ensureWindowsAppIdentityShortcuts: () => actions.push('identity') },
+    './lifecycle-service': r.lifecycle, './diagnostics-service': r.diagnostics,
+    './ipc': { registerConfigIpc: () => actions.push('register') },
+  };
+  runInNewContext(readFileSync(filename, 'utf8'), {
+    __dirname: path.dirname(filename), require: name => modules[name] || {},
+    process: { argv: ['--autostart', '--page=activity'], env: {}, on() {} },
+    console: { error: () => actions.push('unexpected error') },
+  }, { filename });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(actions, [['error', r.config.getRecoveryStatus().message, true], ['exit', 1]]);
+  assert.match(actions[0][1], /已保留.*重开/);
+  r.assertUnchanged();
 });
 
 test('a stale backup cannot resurrect previously revoked authorizations', async () => {
