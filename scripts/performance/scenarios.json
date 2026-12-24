@@ -1,0 +1,11 @@
+{
+  "cold": 45,
+  "idle": 300,
+  "refresh": 600,
+  "tray": 900,
+  "reopen": 300,
+  "weak": 300,
+  "soak": 3600,
+  "heavy": 180,
+  "exit": 30
+}
