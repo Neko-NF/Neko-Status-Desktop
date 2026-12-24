@@ -23,6 +23,13 @@ body {
     user-select: none;
 }
 
+/* 固定字号比例，避免系统中文字体的 normal 行高改变控件下方布局。
+   14px 和 12px 分别得到 20px 和 17px，放大文字时同步增长。
+   零特指度保留各组件单独定义的行高。 */
+:where(button.action-btn, button.filter-segmented-btn) {
+    line-height: round(nearest, 1.4em, 1px);
+}
+
 input,
 textarea,
 [contenteditable="true"] {

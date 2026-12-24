@@ -1,5 +1,6 @@
 // Read-only companion to the legacy visual suite. It never writes a baseline,
 // chooses a font from a comparison result or changes a screenshot threshold.
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -22,6 +23,8 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow } = electron;
   app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('disable-gpu-compositing');
   app.commandLine.appendSwitch('force-device-scale-factor', '1');
   app.whenReady().then(inspect).then(() => app.exit(0), (error) => {
     console.error(error);
@@ -41,7 +44,11 @@ if (!process.versions.electron) {
         const row = index ? original.cloneNode(true) : original;
         row.querySelector('code').textContent = font || 'Unmodified';
         if (index) {
-          row.querySelectorAll('button').forEach(control => control.style.fontFamily = font);
+          // Compare the app's line box to the platform's natural metrics.
+          row.querySelectorAll('button').forEach(control => {
+            control.style.fontFamily = font;
+            control.style.lineHeight = 'normal';
+          });
           original.parentElement.appendChild(row);
         }
         return row;
@@ -73,6 +80,31 @@ if (!process.versions.electron) {
     fs.mkdirSync(artifact, { recursive: true });
     const context = app.commandLine.getSwitchValue('probe') === 'zh-CN' ? 'zh-CN' : 'system';
     fs.writeFileSync(path.join(artifact, 'controls-' + context + '.png'), (await web.capturePage()).toPNG());
+    // Exercise the real stylesheet at common text scales without mutating
+    // production state or relying on whichever CJK font the host offers.
+    const samples = await web.executeJavaScript(`(() => {
+      const probe = document.querySelector('section').cloneNode(true);
+      probe.style.position = 'fixed';
+      probe.style.left = '-2000px';
+      document.body.append(probe);
+      const buttons = Array.from(probe.querySelectorAll('button'));
+      const result = [0.8, 1, 1.25, 1.5, 2].map(scale => buttons.map((el, i) => {
+        el.style.fontSize = ((i ? 12 : 14) * scale) + 'px';
+        const css = getComputedStyle(el);
+        return [parseFloat(css.fontSize), parseFloat(css.lineHeight), el.getBoundingClientRect().height];
+      }));
+      probe.remove();
+      return result;
+    })()`);
+    assert.equal(rows[0][2].height, 50, '14px action button at 100%');
+    assert.equal(rows[0][3].height, 27, '12px filter button at 100%');
+    for (const pair of samples) {
+      for (const [size, line, height] of pair) {
+        assert.equal(line, Math.round(1.4 * size), 'line height tracks text size');
+        assert.ok(height >= line, 'button retains the full line box');
+      }
+    }
+    console.log('[visual fonts] 12 control sizing and scaling cases passed');
     debug.detach();
     win.destroy();
   }
