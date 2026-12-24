@@ -124,6 +124,7 @@ pub struct Desk {
     stack: Vec<Place>,
     restore: bool,
     focus_back: bool,
+    recover_choice: bool,
     pub generation: u64,
     pairing: Pairing,
     grant: Grant,
@@ -195,6 +196,7 @@ impl Desk {
         self.generation = self.generation.wrapping_add(1);
         self.restore = true;
         self.focus_back = false;
+        self.recover_choice = false;
     }
     fn reset(&mut self) {
         self.retire();
@@ -334,6 +336,9 @@ impl Desk {
         }
         self.busy = false;
         self.accepting = false;
+        // A saving row is briefly disabled. Return to it on either outcome
+        // unless the user navigated away or has already focused another control.
+        self.recover_choice = matches!(after, Finish::Stay) && self.place.page == Preferences;
         if let Some(err) = reply.issue {
             if self.place.page == Forget && matches!(err, Issue::Storage | Issue::Secret) {
                 // Forget revokes the in-memory context before attempting the
@@ -538,7 +543,11 @@ impl Desk {
         }
         let pad = (left.width() * 0.055).clamp(18., 36.).round();
         ui.painter().rect_filled(left, 0, p.paper);
-        let focus = self.restore.then_some(self.place.origin).flatten();
+        let recover =
+            std::mem::take(&mut self.recover_choice) && ctx.memory(|m| m.focused().is_none());
+        let focus = (self.restore || recover)
+            .then_some(self.place.origin)
+            .flatten();
         let mut view = View {
             d: self,
             s,

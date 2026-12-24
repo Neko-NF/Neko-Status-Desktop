@@ -156,6 +156,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .option input:f
   background: var(--action);
   color: var(--on);
 }
+.primary:disabled { opacity: 1; background: var(--wash); color: var(--quiet); }
 .primary:not(:disabled):hover { background: var(--press); }
 .primary.critical { background: var(--danger); }
 .primary.critical:hover:not(:disabled) { background: var(--danger); filter: brightness(.9); }
@@ -289,11 +290,23 @@ option { background: var(--field); }
 }
 .segments button:hover { color: var(--ink); }
 .segments button[aria-pressed="true"] {
+  position: relative;
   color: var(--ink);
   background: var(--field);
   box-shadow: 0 1px 3px #17274614,0 0 0 1px #17274608;
   font-weight: 610;
 }
+.segments button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  inset-inline-start: calc(50% - 8px);
+  width: 16px;
+  height: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+#basic-share { flex-shrink: 0; margin: 0 8px; }
 #pair-form .segments { margin: 23px 0 14px; }
 #pair-form .fine { margin: 10px 0; }
 .trust { color: var(--soft); border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 16px; align-items: flex-start; }
@@ -514,7 +527,8 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
     color: HighlightText;
     forced-color-adjust: none;
   }
-  .switch input:checked + .indicator::before { background: HighlightText; }
+  button:disabled, .primary:disabled { background: Canvas; border: 1px dashed GrayText; color: GrayText; opacity: 1; }
+  .segments button[aria-pressed="true"]::after, .switch input:checked + .indicator::before { background: HighlightText; }
   .switch .indicator::before { background: ButtonText; }
   button:focus-visible, input:focus-visible, select:focus-visible, .option input:focus-visible + .indicator { outline-color: Highlight; }
   .plot .line { stroke: CanvasText; }
@@ -572,8 +586,6 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
 }
 @media (max-height: 600px) {
   .scope { display: flex; flex-direction: column; }
-  .scope .overline { order: -2; }
-  .scope #line-screen { order: -1; }
   .scope .origin { order: 1; }
   .scope #destination { order: 1; margin: 4px 0 0; }
   .advised .notice { margin-top: 7px; padding: 2px 8px; }

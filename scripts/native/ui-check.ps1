@@ -107,19 +107,19 @@ function Invoke-NekoButton([ValidateSet('设置','退出 Neko')][string]$Name) {
     }
 }
 
-function Get-NekoSelection([string]$Name, [ToggleState]$Expected) {
-    $item = Find-NekoControl $Name ([ControlType]::CheckBox)
+function Get-NekoSelection([string]$Name, [bool]$Expected) {
+    $item = Find-NekoControl $Name ([ControlType]::RadioButton)
     if ($null -eq $item -or !$item.Current.IsEnabled) { return }
-    $pattern = $item.GetCurrentPattern([TogglePattern]::Pattern)
-    if ($pattern.Current.ToggleState -eq $Expected) { return $pattern }
+    $pattern = $item.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    if ($pattern.Current.IsSelected -eq $Expected) { return $pattern }
 }
 
 function Assert-NekoDark {
     $null = Wait-NekoState {
         (Find-NekoControl '返回') -and
-        (Get-NekoSelection '深色' ([ToggleState]::On)) -and
-        (Get-NekoSelection '跟随系统' ([ToggleState]::Off)) -and
-        (Get-NekoSelection '浅色' ([ToggleState]::Off))
+        (Get-NekoSelection '深色' $true) -and
+        (Get-NekoSelection '跟随系统' $false) -and
+        (Get-NekoSelection '浅色' $false)
     }
     # Read only the synthetic settings made in this run. Do not emit them.
     $settings = [IO.File]::ReadAllText($profileFile) | ConvertFrom-Json -AsHashtable
@@ -158,13 +158,13 @@ try {
     $stage = 'settings-invoke'
     Invoke-NekoButton '设置'
     $dark = Wait-NekoState {
-        if ((Find-NekoControl '返回') -and (Get-NekoSelection '跟随系统' ([ToggleState]::On))) {
-            Get-NekoSelection '深色' ([ToggleState]::Off)
+        if ((Find-NekoControl '返回') -and (Get-NekoSelection '跟随系统' $true)) {
+            Get-NekoSelection '深色' $false
         }
     }
-    $stage = 'theme-toggle'
+    $stage = 'theme-select'
     if (![NekoNativeUi]::Visible($owner, $window)) { throw 'Target disappeared' }
-    $dark.Toggle()
+    $dark.Select()
     Assert-NekoDark
 
     $stage = 'escape-back'

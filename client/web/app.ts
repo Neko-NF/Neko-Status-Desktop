@@ -223,7 +223,7 @@ function paint() {
   const live = active(s.stage);
   const lastFocus = document.activeElement?.id;
   const clock = now();
-  if (page !== 'home') show('quick-pause',live && page !== 'access' && starting === undefined);
+  if (page !== 'home') show('quick-pause',live && starting === undefined);
   if (page === 'home') {
     paintHome(s,clock);
     const hide = el('hide');
@@ -310,7 +310,7 @@ function receive(state: Snapshot) {
   }
   if (page === 'access' && (screenContext !== state.context || before?.until !== state.until ||
       !!document.getElementById('stopping-at') !== (active(state.stage) && state.until != null) ||
-      !!document.getElementById('pause-now') !== active(state.stage))) {
+      !!document.getElementById('basic-share') !== active(state.stage))) {
     const focus = document.activeElement?.id ?? '';
     mount({page,offset:el('content').scrollTop,focus});
     return;
@@ -471,7 +471,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
       sender.scrollIntoView({block:'nearest'});
       break;
     }
-    case 'quick-pause': case 'pause-now': pause(); break;
+    case 'quick-pause': pause(); break;
     case 'resolve': move(s.storageBlocked ? 'preferences' : s.lockedCredential ? 'forget' :
       s.previous !== 'clear' || s.legacy === 'available' || s.legacy === 'damaged' ? 'import' : 'preferences'); break;
     case 'exit': case 'hide': case 'retry': case 'download': await dispatch({kind:action}); break;

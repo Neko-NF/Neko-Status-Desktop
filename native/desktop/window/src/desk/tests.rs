@@ -586,13 +586,15 @@ fn no_permission_is_under_the_fixed_footer_at_any_supported_short_height() {
                     .find(|(n, _, _)| n.starts_with("分享记录，"))
                     .unwrap()
                     .1;
+                let mut prior = 47.;
                 for name in ["权限 屏幕截图", "权限 设备状态", "权限 应用与窗口标题"]
                 {
                     let (row, _) = v.at(name);
                     assert!(
-                        row.top() >= 47. && row.bottom() <= dock.top() + 0.25,
+                        row.top() >= prior - 0.01 && row.bottom() <= dock.top() + 0.25,
                         "{name} at {width}x{h} warning={warning} {row:?} dock={dock:?}"
                     );
+                    prior = row.bottom();
                 }
                 assert!(v.at("暂停分享").0.bottom() <= h as f32);
             }
@@ -1147,4 +1149,61 @@ fn privacy_trial_never_paints_cached_cells_when_the_example_withholds_the_image(
     assert!(pixels(&v, 0xb0d0f0) > 500);
     assert!(format!("{:?}", v.tree).contains("本版本当前未分享"));
     assert!(v.state.scope == Scope::default());
+}
+
+#[test]
+fn access_keeps_pause_global_and_clear_of_single_permissions() {
+    for size in [[344, 401], [520, 716], [980, 752]] {
+        let mut v = Viewport::layout();
+        v.size = size;
+        v.state.scope.screen = true;
+        v.desk.enter(Access, &v.state);
+        v.idle();
+        let (pause, enabled) = v.at("暂停分享");
+        assert!(enabled && pause.bottom() <= 65.);
+        assert!(v.at("撤回标题").0.top() > pause.bottom());
+        assert!(!v.desk.hits.iter().any(|(name, _, _)| name == "暂停"));
+        assert!(matches!(
+            v.click("暂停分享"),
+            Some(Effect::Send(Command::Pause {}, Finish::Paused))
+        ));
+        v.state.stage = Stage::Paused;
+        v.desk
+            .complete(v.desk.generation, Finish::Paused, answer(&v.state));
+        v.idle();
+        assert_eq!(v.desk.place.page, Home);
+        assert!(!v.desk.hits.iter().any(|(name, _, _)| name == "暂停分享"));
+    }
+}
+
+#[test]
+fn segmented_preferences_have_radio_semantics_and_restore_keyboard_focus() {
+    use egui::accesskit::{Role, Toggled};
+    let mut v = Viewport::layout();
+    v.size = [540, 1100];
+    v.state.prefs.theme = Theme::Light;
+    v.ctx.enable_accesskit();
+    v.desk.enter(Preferences, &v.state);
+    v.idle();
+    let theme = |v: &Viewport, label: &str| {
+        let tree = v.tree.as_ref().unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label) && n.role() == Role::RadioButton)
+            .expect("theme selector must expose single-choice semantics");
+        (node.toggled(), tree.focus == *id)
+    };
+    assert_eq!(theme(&v, "浅色").0, Some(Toggled::True));
+    assert_eq!(theme(&v, "深色").0, Some(Toggled::False));
+    let Some(Effect::Send(Command::Settings { prefs, .. }, finish)) = v.click("深色") else {
+        panic!("no change")
+    };
+    v.desk.busy = true;
+    v.idle();
+    v.state.prefs = prefs;
+    v.desk.complete(v.desk.generation, finish, answer(&v.state));
+    v.idle();
+    assert_eq!(theme(&v, "深色"), (Some(Toggled::True), true));
+    assert_eq!(theme(&v, "浅色"), (Some(Toggled::False), false));
 }

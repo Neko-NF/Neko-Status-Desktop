@@ -116,7 +116,7 @@ impl View<'_> {
         area: Rect,
         name: &str,
         enabled: bool,
-        selected: Option<bool>,
+        selected: Option<(WidgetType, bool)>,
     ) -> Response {
         self.identified(ui, area, name, name, enabled, selected)
     }
@@ -128,7 +128,7 @@ impl View<'_> {
         key: &str,
         name: &str,
         enabled: bool,
-        selected: Option<bool>,
+        selected: Option<(WidgetType, bool)>,
     ) -> Response {
         // Keep the navigation anchor stable for Back, but never allow an
         // old accessibility click to act on a reopened consent form.
@@ -147,8 +147,8 @@ impl View<'_> {
                 Sense::hover()
             },
         );
-        if let Some(on) = selected {
-            accepted.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, name));
+        if let Some((role, on)) = selected {
+            accepted.widget_info(|| WidgetInfo::selected(role, enabled, on, name));
         } else {
             accepted.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
         }
@@ -304,7 +304,7 @@ impl View<'_> {
         enabled: bool,
     ) -> bool {
         let p = self.p;
-        let r = self.hit(ui, area, name, enabled, Some(on));
+        let r = self.hit(ui, area, name, enabled, Some((WidgetType::Checkbox, on)));
         if r.hovered() && enabled {
             ui.painter().rect_filled(area, 7., p.wash);
         }
@@ -426,7 +426,13 @@ impl View<'_> {
         for (i, (value, name)) in values.iter().enumerate() {
             let cell = rect(inner.left() + i as f32 * w, inner.top(), w, inner.height());
             let checked = *value == current;
-            let r = self.hit(ui, cell, name, enabled, Some(checked));
+            let r = self.hit(
+                ui,
+                cell,
+                name,
+                enabled,
+                Some((WidgetType::RadioButton, checked)),
+            );
             if checked || r.hovered() && enabled {
                 ui.painter()
                     .rect_filled(cell, 6., if checked { p.field } else { p.tint });
@@ -434,6 +440,13 @@ impl View<'_> {
             if self.contrast && checked {
                 ui.painter()
                     .rect_stroke(cell, 6., Stroke::new(2_f32, p.ink), StrokeKind::Inside);
+            }
+            if checked {
+                // Keep a geometric cue when the hover color is more prominent than the fill.
+                let dot =
+                    Rect::from_center_size(cell.center_bottom() - vec2(0., 3.5), vec2(16., 3.));
+                ui.painter()
+                    .rect_filled(dot, 2., if self.contrast { p.ink } else { p.accent });
             }
             let font = if checked { bold(13.) } else { regular(13.) };
             ui.painter().text(

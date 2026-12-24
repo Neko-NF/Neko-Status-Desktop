@@ -26,7 +26,7 @@ pwsh -NoProfile -NonInteractive -MTA -File scripts/native/ui-check.ps1 -Binary n
 
 - 脚本核对运行器类型、系统、架构、文件名、产品名、原始文件名和是否已有同名实例。没有放开环境检查的命令行选项。工作流仍需明确使用 GitHub 托管的临时 Windows 机器。
 - 子进程从空的环境变量表开始，保留必需的系统目录，用户目录、临时目录及 `NEKO_NEXT_HOME` 都指向本轮创建的位置。合成模式禁止真实桌面采集和开机启动变更。脚本不输入账号或密钥，不调用配对和更新。
-- [Win32 辅助代码](../../scripts/native/UiCheck.cs)在内存中编译，只枚举测试程序自己的线程窗口。所有控件查询以该进程的已核验 HWND 为根，匹配固定的进程、名称与控件类型。按钮由 `InvokePattern` 激活，主题通过 `TogglePattern` 切换。Esc 和 PageDown 仅向该窗口定向投递键盘消息。没有全局输入、队列附加、焦点切换调用、剪贴板访问、图像采集或无障碍树导出。
+- [Win32 辅助代码](../../scripts/native/UiCheck.cs)在内存中编译，只枚举测试程序自己的线程窗口。所有控件查询以该进程的已核验 HWND 为根，匹配固定的进程、名称与控件类型。按钮由 `InvokePattern` 激活，主题通过 `RadioButton` 的 `SelectionItemPattern` 切换，并逐项检查选中状态。独立授权仍使用 `CheckBox` 与 `TogglePattern`。Esc 和 PageDown 仅向该窗口定向投递键盘消息。没有全局输入、队列附加、焦点切换调用、剪贴板访问、图像采集或无障碍树导出。
 - 成功只打印固定的 JSON 检查摘要。失败返回非零并标明阶段，例如 `automation-runtime` 表示运行器缺少自动化组件或辅助代码无法加载，`home-accessibility-controls` 表示未找到首页控件，`restored-home-local` 表示未验证重显后的本机状态。超时或无法取得无障碍树会失败。清理只处理本次启动的进程和临时目录，强制清理的运行不能作为正常退出通过。
 
 ## 验证范围

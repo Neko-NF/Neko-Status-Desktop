@@ -121,10 +121,23 @@ export async function latencyChecks(render) {
   }
   await scenario('protected',async page => {
     await page.click('#secondary');
+    assert.equal(await page.locator('#bar #quick-pause').innerText(),'暂停分享');
+    assert.equal(await page.locator('#basic-share').innerText(),'基础项');
+    assert.equal(await page.locator('#basic-share').evaluate(el => el.closest('button')),null);
+    await page.focus('#quick-pause');
+    await tick(page);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'quick-pause');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#scene[data-stage="paused"]');
+    assert.equal((await commands(page)).filter(k=>k==='pause').length,1);
+  });
+  await scenario('protected',async page => {
+    await page.click('#secondary');
     await visibility(page,false);
     await page.evaluate(()=>window.scene.replace({stage:'expired',context:2,until:null}));
     await visibility(page,true);
-    await page.waitForSelector('#pause-now',{state:'detached'});
+    await page.waitForSelector('#basic-share',{state:'detached'});
+    await page.waitForSelector('#quick-pause',{state:'hidden'});
     assert.match(await page.innerText('#content'),/当前没有发送/);
   });
   await scenario('protected',async page => {

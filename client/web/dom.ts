@@ -19,8 +19,9 @@ export function tool(id: string, label: string, glyph: Icon) {
 }
 export function setButton(id: string, label: string, glyph?: Icon) {
   const target = el<HTMLButtonElement>(id);
-  if (target.dataset.label === label) return;
+  if (target.dataset.label === label && target.dataset.glyph === (glyph ?? '')) return;
   target.dataset.label = label;
+  target.dataset.glyph = glyph ?? '';
   target.innerHTML = (glyph ? icon(glyph, 17) : '') + `<span>${escape(label)}</span>`;
 }
 export function callout(id: string, title: string, description: string, style = 'check', checked = false, disabled = false) {

@@ -1,5 +1,5 @@
 import { LIMITS, active, type Example, type Limit, type Scope, type Selection, type Snapshot } from '../shared/model';
-import { button, callout, disabled, el, escape, options, text } from './dom';
+import { button, callout, disabled, el, escape, options, setButton, text } from './dom';
 import { icon } from './icons';
 import { endpoint } from '../shared/validate';
 import layers from '../assets/trial.json';
@@ -72,6 +72,7 @@ export function paintPair(s: Snapshot, login: boolean, waiting = false, acceptin
 export function scopePage(s: Snapshot, d: Draft) {
   return `${endpointLabel(s)}
     <p class="lead">每 ${period(s.prefs.interval)} 发送一次。CPU 和内存读数始终留在本机。</p>
+    ${s.windows && !s.isolated ? '<p class="fine">先勾选设备状态，再按需选择标题和截图。</p>' : ''}
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}
       ${callout('allow-title','应用与窗口标题','包括程序名、文档名等私密文字。服务可能记录使用时段。','check',d.scope.title,!s.windows || s.isolated || !d.basic)}
@@ -88,9 +89,7 @@ export function scopePage(s: Snapshot, d: Draft) {
 export function paintScope(s: Snapshot, d: Draft, starting = false) {
   disabled('start', starting || !d.basic || d.context !== s.context || !s.paired || active(s.stage));
   for (const key of ['basic','until','try-scope']) disabled(key,starting);
-  const label = el('start').querySelector('span')!;
-  const caption = starting ? '正在开启…' : '确认并开始';
-  if (label.textContent !== caption) label.textContent = caption;
+  setButton('start',starting ? '正在开启…' : '确认并开始',d.basic ? 'play' : 'lock');
   text('cancel',starting ? '立即停发' : '取消');
   for (const key of ['allow-title','allow-screen']) {
     disabled(key,starting || !s.windows || s.isolated || !d.basic);
@@ -109,7 +108,7 @@ export function accessPage(s: Snapshot) {
     <p class="lead">${on ? '撤回单项后，其余内容继续按当前范围分享。' : '当前没有发送。再次开始前需重新勾选。'}</p>
     <div class="access-line"><span class="grow"><b>设备状态</b>
       <small>${on ? '在线或离开、电源、版本与会话，验证时发送指纹' : '已停发'}</small></span>
-      ${on ? button('pause-now','暂停','inline') : icon('lock',17)}</div>
+      ${on ? '<span id="basic-share" class="fine">基础项</span>' : icon('lock',17)}</div>
     ${permission('title','应用与窗口标题','可能包括文档名称和使用时段')}
     ${permission('screen','屏幕截图','只允许主屏 16 × 10 保护图')}
     <button class="row-link" data-action="simulate" id="simulate">${icon('shield')}<span class="grow"><b>隐私试算</b><small>${exclusionLine(s.scope)}</small></span>${icon('right',17)}</button>

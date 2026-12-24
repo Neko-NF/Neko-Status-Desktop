@@ -51,7 +51,7 @@ export function home() {
           <button type="button" class="inline origin" id="origin" data-action="origin" aria-expanded="false" aria-controls="destination" hidden>
             <bdi id="short-origin" dir="ltr"></bdi>${icon('hide',15)}
           </button>
-          ${scopeRow('base','pc','设备状态') + scopeRow('title','title','应用与窗口标题') + scopeRow('screen','screen','屏幕截图')}
+          ${scopeRow('screen','screen','屏幕截图') + scopeRow('base','pc','设备状态') + scopeRow('title','title','应用与窗口标题')}
         </section>
       </div>
     </div>
@@ -207,7 +207,7 @@ export function paintHome(s: Snapshot, now: number) {
   for (const [name, enabled, value] of [
     ['base', h.live, '在线与电源'],
     ['title', h.live && s.scope.title, '允许'],
-    ['screen', h.live && s.scope.screen, '仅保护图'],
+    ['screen', h.live && s.scope.screen, '仅限 16 × 10 色块'],
   ] as const) {
     text('scope-' + name, enabled ? value : '关闭');
     el('line-' + name).classList.toggle('granted', enabled);

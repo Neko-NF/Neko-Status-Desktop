@@ -376,14 +376,11 @@ impl View<'_> {
         if !small {
             y = self.endpoint(ui, inner, y);
         }
-        let items = [
+        for (id, name, granted, yes) in [
+            ("screen", "屏幕截图", s.scope.screen, "仅限 16 × 10 色块"),
             ("pc", "设备状态", true, "在线与电源"),
             ("title", "应用与窗口标题", s.scope.title, "允许"),
-            ("screen", "屏幕截图", s.scope.screen, "仅保护图"),
-        ];
-        let order = if small { [2, 0, 1] } else { [0, 1, 2] };
-        for i in order {
-            let (id, name, granted, yes) = items[i];
+        ] {
             let allowed = live && granted;
             let r = lane(inner, y, row);
             #[cfg(test)]

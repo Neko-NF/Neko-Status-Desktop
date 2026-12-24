@@ -38,11 +38,13 @@ async function capture(id,scene,route,terms,opts={}) {
         const r = e.getBoundingClientRect();
         return r.left < -1 || r.right > innerWidth+1 || (!n.contains(e) && !fits('#'+e.id));
       }).map(e=>e.id || e.getAttribute('data-action'));
-      const row = document.getElementById('line-screen')?.getBoundingClientRect();
+      const lines = ['screen','base','title'].map(id => document.getElementById('line-'+id)?.getBoundingClientRect());
+      const row = lines[0];
       return {
         title:document.getElementById('title').textContent, text:document.body.innerText, reach,
         horizontal: Math.max(document.body.scrollWidth-innerWidth,n.scrollWidth-n.clientWidth),
-        statusVisible:!row || (row.top >= top-1 && row.bottom <= bottom+1),
+        statusVisible:!row || (row.top >= top-1 && row.bottom <= bottom+1 &&
+          row.bottom <= lines[1].top + 1 && lines[1].bottom <= lines[2].top + 1),
         controls: ['#last','#primary-action','#start','#quick-pause'].every(fits),
         noMotion:[...document.getAnimations()].every(a=>a.playState !== 'running'),
         scale:devicePixelRatio, stage:document.getElementById('scene')?.dataset.stage,
@@ -96,7 +98,11 @@ async function pathChecks() {
     await key('Control+Enter');
     assert.equal(await p.isChecked('#basic'),false);
     assert.equal(await p.isChecked('#allow-screen'),false);
+    assert.equal(await p.isDisabled('#start'),true);
+    const locked = await p.locator('#start svg').innerHTML();
     await p.click(find('basic'));
+    assert.equal(await p.isDisabled('#start'),false);
+    assert.notEqual(await p.locator('#start svg').innerHTML(),locked);
     await go('try-scope');
     await p.click('label[for="test-screen"]');
     await p.click('[data-value="private"]');

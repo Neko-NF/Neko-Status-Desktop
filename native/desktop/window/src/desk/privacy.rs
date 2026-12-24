@@ -360,6 +360,15 @@ impl View<'_> {
             period(s.prefs.interval)
         );
         y += paragraph(ui, lane(area, y, 50.), &note, regular(14.), p.ink) + 12.;
+        if s.windows && !s.isolated {
+            y += paragraph(
+                ui,
+                lane(area, y, 46.),
+                "先勾选设备状态，再按需选择标题和截图。",
+                regular(13.),
+                p.soft,
+            ) + 11.;
+        }
         let editable = !self.d.busy && self.d.grant.context == s.context;
         for (item, name, note) in [
             (
@@ -496,7 +505,7 @@ impl View<'_> {
                 "设备状态",
                 active,
                 "在线或离开、电源、版本与会话，验证时发送指纹",
-                "暂停",
+                "基础项",
             ),
             (
                 Item::Title,
@@ -534,25 +543,29 @@ impl View<'_> {
                 p.soft,
             ) + 49.;
             let button = rect(area.right() - 78., y + (height - 37.) / 2., 78., 37.);
-            if allowed {
-                let tone = if item == Item::All { Plain } else { Danger };
-                if self.button(ui, button, Target::new(action, "", tone)) {
-                    if item == Item::All {
-                        self.d.pause();
+            if allowed && item == Item::All {
+                text(
+                    ui,
+                    button.right_center() - vec2(8., 0.),
+                    Align2::RIGHT_CENTER,
+                    action,
+                    regular(13.),
+                    p.soft,
+                );
+            } else if allowed {
+                if self.button(ui, button, Target::new(action, "", Danger)) {
+                    let msg = if item == Item::Title {
+                        "已撤回应用与标题。"
                     } else {
-                        let msg = if item == Item::Title {
-                            "已撤回应用与标题。"
-                        } else {
-                            "已撤回屏幕截图。"
-                        };
-                        self.d.send(
-                            Command::Withdraw {
-                                item,
-                                context: s.context,
-                            },
-                            Finish::Alert(msg),
-                        );
-                    }
+                        "已撤回屏幕截图。"
+                    };
+                    self.d.send(
+                        Command::Withdraw {
+                            item,
+                            context: s.context,
+                        },
+                        Finish::Alert(msg),
+                    );
                 }
             } else {
                 self.art.glyph(

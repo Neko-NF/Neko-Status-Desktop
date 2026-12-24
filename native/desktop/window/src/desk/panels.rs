@@ -33,7 +33,7 @@ impl View<'_> {
             p.ink,
         );
         if s.stage.active()
-            && !matches!(page, Consent | Access)
+            && page != Consent
             && self.button(
                 ui,
                 rect(inner.right() - 87., head.center().y - 18., 87., 36.),
@@ -98,7 +98,7 @@ impl View<'_> {
                 } else {
                     "确认并开始"
                 },
-                "play",
+                if self.d.grant.basic { "play" } else { "lock" },
                 Main,
             )
             .enabled(
