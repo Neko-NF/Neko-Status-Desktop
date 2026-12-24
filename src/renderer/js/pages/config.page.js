@@ -127,7 +127,8 @@
         if (isLocal) configUpdate.serverUrlLocal = serverUrl;
         else configUpdate.serverUrlProd = serverUrl;
 
-        await client.setMany(configUpdate);
+        const saved = await client.setMany(configUpdate);
+        if (saved?.ok === false) throw new Error('未能保存配置，请检查存储权限');
 
         setButtonFeedback(saveBtn, '<i class="ph ph-check"></i> 已保存', 'btn-feedback-success');
         this._deps.addLogLine('SUCCESS', `配置已保存，服务器延迟 ${connResult.latencyMs || '-'}ms`);

@@ -1,14 +1,19 @@
 const { IPC_CHANNELS, createIpcSuccess, createIpcError } = require('../../shared/ipc-contracts');
+const { captureSession, staleSession, applyDeviceIdentity } = require('../session-scope');
 const packageJson = require('../../../package.json');
 
 const CLIENT_VERSION = packageJson.version || '0.0.0';
 
-function registerApiIpc({ ipcMain, os, configStore, statusService, apiService }) {
+function registerApiIpc(services) {
+  const { ipcMain, os, configStore, statusService, apiService } = services;
   ipcMain.handle(IPC_CHANNELS.PAIRING_HANDSHAKE, async (_, { token, model }) => {
     try {
+      const current = captureSession(configStore);
+      if (!current()) throw staleSession();
       const result = await apiService.performHandshake({ token, model: model || os.hostname() });
+      if (!current()) throw staleSession();
       if (result.success && result.key) {
-        configStore.setMany({ deviceKey: result.key, deviceId: result.deviceId });
+        applyDeviceIdentity(services, result.key, result.deviceId);
         return createIpcSuccess({ key: result.key, deviceId: result.deviceId });
       }
       return createIpcError('HANDSHAKE_FAILED', result.error || '握手失败');
@@ -66,10 +71,14 @@ function registerApiIpc({ ipcMain, os, configStore, statusService, apiService })
   ipcMain.handle(IPC_CHANNELS.DEVICE_SYNC_META, async () => {
     const deviceKey = configStore.get('deviceKey');
     if (!deviceKey) return createIpcError('NO_DEVICE_KEY', '设备密钥未配置');
+    if (configStore.sessionGeneration === null || !statusService.isRunning) {
+      return createIpcSuccess({ skipped: true });
+    }
     const serverUrl = configStore.getServerUrl();
     try {
       const res = await fetch(`${serverUrl}/api/device/meta`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           deviceKey,

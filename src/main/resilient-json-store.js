@@ -48,7 +48,7 @@ function atomicWriteJson(filePath, value, { backup = true } = {}) {
   }
 }
 
-function readResilientJson(filePath) {
+function readResilientJson(filePath, { restore = true } = {}) {
   const backupPath = `${filePath}.bak`;
   const primaryExists = fs.existsSync(filePath);
   const backupExists = fs.existsSync(backupPath);
@@ -57,7 +57,7 @@ function readResilientJson(filePath) {
   } catch (primaryError) {
     try {
       const value = parseJsonFile(backupPath);
-      atomicWriteJson(filePath, value, { backup: false });
+      if (restore) atomicWriteJson(filePath, value, { backup: false });
       return {
         value,
         source: 'backup',

@@ -1,6 +1,7 @@
 {
   "version": 1,
   "features": [
+    { "source": "src/main/session-scope.js", "diagnostics": "none", "reason": "只校验本地会话，禁止采集身份和凭据" },
     { "source": "src/main/config-store.js", "diagnostics": "contribution", "featureId": "core.config" },
     { "source": "src/main/status-service.js", "diagnostics": "contribution", "featureId": "core.status-report" },
     { "source": "src/main/startup-update-gate.js", "diagnostics": "contribution", "featureId": "core.update" },
