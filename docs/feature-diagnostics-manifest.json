@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/host/windows.ts", "diagnostics": "none", "reason": "受控 Win32 采样、互斥与保护，不留窗口或画面日志" },
+    { "source": "client/host/platform.ts", "diagnostics": "none", "reason": "仅维护本地指标差分及窗口位置" },
     { "source": "client/host/engine.ts", "diagnostics": "none", "reason": "单一内存状态机，短历史不写盘、不用于诊断" },
     { "source": "client/host/update.ts", "diagnostics": "none", "reason": "仅手动检查受信发行物，不上传设备或运行信息" },
     { "source": "client/host/store.ts", "diagnostics": "none", "reason": "本地凭据与迁移资料仅在宿主内处理" },

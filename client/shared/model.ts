@@ -56,7 +56,7 @@ export interface Snapshot {
   prefs: Preferences;
   startup: boolean;
   legacy: Legacy;
-  previous: 'clear' | 'running' | 'unknown';
+  previous: 'clear' | 'running' | 'configured' | 'unknown';
   priorFeatures: ('activity' | 'screen' | 'stream' | 'diagnostics' | 'lab' | 'automatic')[];
   storageWarning: boolean;
   lockedCredential: boolean;

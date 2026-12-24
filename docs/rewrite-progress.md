@@ -39,3 +39,9 @@
 - 早期探索在本地隔离分支进行。获准推送后从稳定版创建开发分支，首个提交仅将本分支排除在个人镜像的 push 触发器外。保留 PR 的 Linux 与 Windows 检查。前期 24 个步骤按原始工作树逐个保留，更正为中文提交说明。
 - 回退版连接验证采用已证实的健康接口。仅在旧 ping 返回 404 时回退，HTML、空响应、网关错误均不当作成功。真实联调入口见[服务端复现](rewrite/server.md)，部署端未结问题检查未完成。
 - 每次提交前核对 `git status -sb` 和暂存差异。推送后比对 `git rev-parse HEAD` 与 `git ls-remote --heads origin refs/heads/rewrite-v2`，并观察 PR 的 CI 和 Build Check。
+
+## 窗口尺寸与 Windows 绑定
+
+- [草稿 PR #5](https://github.com/Neko-NF/Neko-Status-Desktop/pull/5) 首批远端核验 `375a6aa`。并发刷新、受锁凭据、旧代理隐私同步和停机补测后 `6b7bc7f` 的原版检查为 252 项静态、363 项单元，冒烟已通过。见[独立反例](rewrite/rollback-review.md)。
+- 首轮 PR Linux 检查通过。Windows 运行器把 52 张视觉测试图全部限制为 1008×681，已下载逐项核实，原参考均为 1280×840。修正 `ecd4215` 在显示前后重新设置并断言内容区，不做图像缩放或阈值调整。小桌面 1024×768 Xvfb 复核三组目标分辨率通过。
+- Electron 对照宿主引入 MIT 的 Koffi 3.5.1 直接调用受限 Win32 函数，避免定期启动 PowerShell。仅打包 x64 二进制约 1.5 MB、薄加载器和许可，npm 锁固定完整性；新 Rust 包不引入它。Wine 10 + Windows Node 22 已验证进程枚举、电源与互斥。其 User32 调用无法正常返回，已停止该测试，另在 Windows 运行器做只读入口检查，绝不采集真实桌面。

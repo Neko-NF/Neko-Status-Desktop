@@ -1,5 +1,6 @@
 // Bundle only the candidate. No beta renderer, activity agent or test scenarios enter this directory.
 import { build } from 'esbuild';
+import { windowsBindings } from './windows-ffi.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile, copyFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +17,7 @@ const tests = join(root, 'dist', 'test-next');
 const version = JSON.parse(await readFile('client/version.json', 'utf8')).version;
 const banner = { js: '// Neko Status Desktop · isolated candidate' };
 const common = { bundle: true, legalComments: 'none', banner, define: { NEKO_VERSION: JSON.stringify(version) } };
-const host = { ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] };
+const host = { ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron','koffi'] };
 
 async function run(binary, args, env = {}) {
   return new Promise((ok, fail) => {
@@ -61,9 +62,11 @@ switch (command) {
   case 'pack': {
     await buildApp();
     const { build: pack, Platform, Arch } = require('electron-builder');
+    const bindings = await windowsBindings();
     await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget(['zip'], Arch.x64), publish: 'never',
       config: { appId: 'com.koirin.neko.next.electron', productName: 'Neko Next',
         electronVersion: require('electron/package.json').version,
+        extraResources: [{ from: bindings, to: 'koffi', filter: ['index.cjs', 'src/static.cjs', 'win32_x64/koffi.node','LICENSE.txt'] }],
         directories: { output: resolve(root, 'dist/electron-next') },
         files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.*', 'main.cjs', 'preload.cjs'],
         win: { executableName: 'NekoNextElectron', icon: resolve(root, 'assets/app_icon.ico'),
