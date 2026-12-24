@@ -44,6 +44,9 @@ const AWAY_THRESHOLD_MS = 5 * 60 * 1000; // 5分钟
 class StatusService {
   constructor() {
     this._timer = null;
+    this._delayedStart = null;
+    this._controller = null;
+    this._generation = 0;
     this._isRunning = false;
     this._userStatus = 'online'; // 'online' | 'away'
     this._lastTickResult = null;
@@ -153,16 +156,40 @@ class StatusService {
   _scheduleNext(delayMs) {
     if (!this._isRunning) return;
     if (this._timer) clearTimeout(this._timer);
+    const generation = this._generation;
     this._timer = setTimeout(async () => {
+      if (generation !== this._generation) return;
       this._timer = null;
-      await this._tick();
-      this._scheduleNext(this._nextDelayMs);
+      const controller = new AbortController();
+      this._controller = controller;
+      try {
+        await this._tick(controller.signal);
+      } finally {
+        if (this._controller === controller) this._controller = null;
+        if (generation === this._generation) this._scheduleNext(this._nextDelayMs);
+      }
     }, Math.max(0, delayMs));
+  }
+
+  startAfter(delayMs) {
+    if (this._isRunning) return;
+    clearTimeout(this._delayedStart);
+    const generation = this._generation;
+    this._delayedStart = setTimeout(() => {
+      if (generation === this._generation) this.start();
+    }, delayMs);
+  }
+
+  invalidateReport() {
+    this._controller?.abort();
+    this._lastTickResult = null;
   }
 
   /** 启动上报服务 */
   start() {
-    if (this._isRunning) return;
+    clearTimeout(this._delayedStart);
+    this._delayedStart = null;
+    if (this._isRunning || configStore.sessionGeneration === null) return;
     this._isRunning = true;
     this._startedAt = Date.now();
     this._consecutiveFailures = 0;
@@ -174,7 +201,6 @@ class StatusService {
     this._log('INFO', `上报服务启动，间隔: ${intervalSeconds}s`);
 
     this._setServiceState('waiting_network');
-    if (this._onStatusChange) this._onStatusChange(true, this._serviceState);
 
     // 启动看门狗
     this._startWatchdog();
@@ -185,7 +211,10 @@ class StatusService {
 
   /** 停止上报服务 */
   stop(finalState = 'stopped') {
-    if (!this._isRunning) return;
+    ++this._generation;
+    this.invalidateReport();
+    clearTimeout(this._delayedStart);
+    this._delayedStart = null;
     this._isRunning = false;
     if (this._timer) {
       clearTimeout(this._timer);
@@ -194,13 +223,12 @@ class StatusService {
     this._stopWatchdog();
     this._setServiceState(finalState);
     this._log('INFO', '上报服务已停止');
-    if (this._onStatusChange) this._onStatusChange(false, this._serviceState);
   }
 
   /** 重启服务（应用新间隔设置时使用） */
   restart() {
     this.stop();
-    setTimeout(() => this.start(), 500);
+    this.startAfter(500);
   }
 
   // ─── 看门狗 & 故障恢复 ───────────────────────────────────────────
@@ -235,16 +263,23 @@ class StatusService {
     this._autoRestartCount++;
     this._log('WARN', `${reason}，${intervalSec}s 后自动重启 (第 ${this._autoRestartCount}/${maxRestarts} 次)`);
     this.stop();
-    setTimeout(() => {
-      this._consecutiveFailures = 0;
-      this.start();
-    }, intervalSec * 1000);
+    this.startAfter(intervalSec * 1000);
   }
 
   /** 核心上报逻辑 */
-  async _tick() {
+  async _tick(signal) {
+    // Capture consent by value. Even a rules array modified in place invalidates this sample.
+    const scope = () => JSON.stringify([
+      configStore.sessionGeneration, configStore.getServerUrl(), configStore.get('authUser')?.id,
+      ...['enableScreenshot', 'enableIncognito', 'incognitoScope', 'privacyRules',
+        'blurAllScreenshots', 'syncScreenshotInterval', 'screenshotInterval'].map(key => configStore.get(key)),
+    ]);
+    const originalScope = scope();
     this._nextDelayMs = this._configuredIntervalMs;
     const deviceKey = configStore.get('deviceKey');
+    const current = () => !signal.aborted && this._isRunning && configStore.sessionGeneration !== null
+      && originalScope === scope()
+      && deviceKey === configStore.get('deviceKey');
     if (!deviceKey) {
       this._setServiceState('credential_invalid');
       this._log('WARN', '设备密钥未配置，跳过上报（请在配置中填写密钥）');
@@ -261,6 +296,7 @@ class StatusService {
         idleMs = await getIdleTimeMs();
       } catch { /* 空闲检测失败不影响上报 */ }
 
+      if (!current()) return;
       const wasAway = this._userStatus === 'away';
       if (idleMs >= AWAY_THRESHOLD_MS) {
         if (!wasAway) {
@@ -277,13 +313,16 @@ class StatusService {
       // 2. 获取前台窗口信息
       const winInfo = await getActiveWindow().catch(() => ({ title: '', processName: '' }));
 
+      if (!current()) return;
       // 3. 获取电池信息
       const battery = await getBatteryInfo().catch(() => ({ level: 100, isCharging: true, hasBattery: false }));
 
+      if (!current()) return;
       // 4. 获取媒体信息（SMTC）
       let musicPayload = null;
       try {
-        const mediaRaw = await getMediaInfo();
+        const hideMedia = shouldMaskIncognitoTitle(configStore.get('enableIncognito'), configStore.get('incognitoScope'));
+        const mediaRaw = hideMedia ? null : await getMediaInfo();
         if (mediaRaw && mediaRaw.isPlaying) {
           musicPayload = {
             title: mediaRaw.title || '',
@@ -297,6 +336,7 @@ class StatusService {
       } catch { /* 媒体检测失败不影响上报 */ }
 
       // 5. 隐身模式检查
+      if (!current()) return;
       const isIncognito = configStore.get('enableIncognito');
       const incognitoScope = configStore.get('incognitoScope');
       const maskTitle = shouldMaskIncognitoTitle(isIncognito, incognitoScope);
@@ -313,13 +353,14 @@ class StatusService {
       let screenshotBlurReason = '';
       let screenshotSkippedReason = '';
       const screenshotOptions = this.getScreenshotCaptureOptions();
-      if (configStore.get('enableScreenshot')) {
+      if (configStore.get('enableScreenshot') === true) {
         const syncInterval = configStore.get('syncScreenshotInterval');
         const ssInterval = syncInterval ? configStore.get('reportInterval') : configStore.get('screenshotInterval');
         const now = Date.now();
         const elapsed = (now - this._lastScreenshotTime) / 1000;
         if (elapsed >= (ssInterval || 60)) {
           const screenshotResult = await captureScreen({ ...screenshotOptions, includeMetadata: true }).catch(() => null);
+          if (!current()) return;
           screenshotBuffer = screenshotResult?.buffer || null;
           screenshotMimeType = screenshotResult?.mimeType || 'image/png';
           screenshotExtension = screenshotResult?.extension || 'png';
@@ -355,12 +396,17 @@ class StatusService {
 
           // 全局模糊：仅在隐身模式开启时生效
           const ruleMatched = privacyRules.some(rule => privacyRuleMatchesProcess(winInfo.processName, rule));
-          const shouldBlurScreenshot = screenshotPrivacyEnabled && (blurAll || ruleMatched);
+          const unknown = !winInfo.processName && privacyRules.length > 0;
+          const shouldBlurScreenshot = screenshotPrivacyEnabled && (blurAll || ruleMatched || unknown);
 
           if (screenshotBuffer && shouldBlurScreenshot) {
+            const original = screenshotBuffer;
+            screenshotBuffer = null;
+            screenshotSkippedReason = 'privacy_filter_failed';
             try {
-              const blurred = blurScreenshotBuffer(screenshotBuffer, { ...screenshotOptions, includeMetadata: true });
-              if (blurred?.buffer) {
+              const blurred = blurScreenshotBuffer(original, { ...screenshotOptions, includeMetadata: true });
+              if (Buffer.isBuffer(blurred?.buffer) && blurred.buffer.length && !blurred.buffer.equals(original)) {
+                screenshotSkippedReason = '';
                 screenshotBuffer = blurred.buffer;
                 screenshotMimeType = blurred.mimeType || screenshotMimeType;
                 screenshotExtension = blurred.extension || screenshotExtension;
@@ -387,9 +433,10 @@ class StatusService {
                 screenshotBlurReason = blurAll ? 'global' : 'rule';
                 this._log('INFO', blurAll
                   ? 'Privacy blur applied globally'
-                  : `Privacy rule matched: ${winInfo.processName || 'unknown'}, screenshot blurred`);
+                  : 'Privacy filter applied');
               }
-            } catch { /* 模糊失败则上传原图 */ }
+            } catch { /* Keep the image out of the request on any failure. */ }
+            if (!screenshotBuffer) this._log('WARN', '隐私保护未完成，本次未发送画面');
           }
         }
       }
@@ -397,18 +444,19 @@ class StatusService {
       // 6. 提取应用图标（通过 Electron app.getFileIcon）
       let iconBuffer = null;
       try {
-        if (winInfo.processName) {
-          const { app: electronApp, nativeImage } = require('electron');
+        if (!maskTitle && winInfo.processName) {
+          const { app: electronApp } = require('electron');
           // 通过 PowerShell 获取进程路径
           const { execFile: execFileSync } = require('child_process');
           const procPath = await new Promise((resolve) => {
             execFileSync('powershell', [
               '-NoProfile', '-NonInteractive', '-Command',
-              `(Get-Process -Name '${winInfo.processName.replace('.exe', '')}' -ErrorAction SilentlyContinue | Select-Object -First 1).Path`
+              `(Get-Process -Name '${winInfo.processName.replace(/\.exe$/i, '').replaceAll("'", "''")}' -ErrorAction SilentlyContinue | Select-Object -First 1).Path`
             ], { timeout: 3000, windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
               resolve(err ? '' : (stdout || '').trim());
             });
           });
+          if (!current()) return;
           if (procPath) {
             const icon = await electronApp.getFileIcon(procPath, { size: 'normal' });
             if (icon && !icon.isEmpty()) {
@@ -433,7 +481,9 @@ class StatusService {
       // 9. 调用上报 API（按隐身保护范围隐藏窗口标题和进程名）
       const reportAppName = maskTitle ? '隐身模式' : (winInfo.title || '');
       const reportPkgName = maskTitle ? '' : (winInfo.processName || '');
+      if (!current()) return;
       const result = await apiService.reportStatusV2({
+        signal,
         deviceKey,
         deviceFingerprint: DEVICE_FINGERPRINT,
         clientVersion: CLIENT_VERSION,
@@ -451,22 +501,24 @@ class StatusService {
         captureEnabled: configStore.get('enableScreenshot') === true,
       });
 
-
+      if (!current()) return;
+      if (result?.success !== true) {
+        throw Object.assign(new Error('服务器未确认本次上报'), { transient: true });
+      }
       this._lastTickResult = {
         success: true,
         timestamp: new Date(),
-        appName: winInfo.title,
-        packageName: winInfo.processName,
+        appName: reportAppName,
+        packageName: reportPkgName,
         batteryLevel: battery.level,
         isCharging: battery.isCharging,
         hasBattery: battery.hasBattery,
         deviceType: battery.deviceType,
         powerSource: battery.powerSource,
         userStatus: this._userStatus,
-        music: musicPayload,
+        music: maskTitle ? null : musicPayload,
         hasScreenshot: !!screenshotBuffer,
         screenshotSize: screenshotBuffer ? screenshotBuffer.length : 0,
-        screenshotBase64: screenshotBuffer ? screenshotBuffer.toString('base64') : null,
         screenshotMimeType,
         screenshotExtension,
         screenshotCompression,
@@ -481,11 +533,13 @@ class StatusService {
       const batteryStr = battery.hasBattery
         ? `电量 ${battery.level}%${battery.isCharging ? ' ⚡' : ''}`
         : '桌面模式';
-      const mediaStr = musicPayload ? ` | 🎵 ${musicPayload.title}` : '';
-      this._log('INFO', `上报成功 | ${winInfo.processName || '—'} | ${batteryStr}${mediaStr}`);
-
+      this._log('INFO', `上报成功 | ${batteryStr}`);
       if (this._onTick) {
-        this._onTick({ ...this._lastTickResult, result });
+        // The optional local preview is sent to the currently active UI once, never retained.
+        const preview = screenshotBuffer && !maskTitle && !screenshotPrivacyEnabled
+          ? { screenshotBase64: screenshotBuffer.toString('base64') } : {};
+        this._onTick({ ...this._lastTickResult, ...preview });
+        if (!current()) return;
       }
 
       // 上报成功 → 重置连续失败计数
@@ -502,6 +556,7 @@ class StatusService {
       }
 
     } catch (err) {
+      if (!current()) return;
       if (err.status === 429) {
         const retryAfter = err.retryAfter || 60;
         this._log('WARN', `被服务器限流（429），${retryAfter}s 后恢复`);
@@ -511,11 +566,13 @@ class StatusService {
         return;
       }
 
-      if (await this._confirmCredentialInvalid(err, deviceKey)) {
+      const invalid = await this._confirmCredentialInvalid(err, deviceKey, signal);
+      if (!current()) return;
+      if (invalid) {
         this._log('ERROR', `设备凭据已由验证接口确认失效（${err.code}），上报服务已停止`);
         if (this._onKeyStatus) this._onKeyStatus(err.code, err.message);
-        configStore.set('deviceKey', '');
         this.stop('credential_invalid');
+        configStore.set('deviceKey', '');
         if (this._onTick) this._onTick({ success: false, error: err.message, serviceState: this._serviceState, timestamp: new Date() });
         return;
       }
@@ -538,10 +595,10 @@ class StatusService {
     }
   }
 
-  async _confirmCredentialInvalid(error, deviceKey) {
+  async _confirmCredentialInvalid(error, deviceKey, signal) {
     if (!error?.trustedJson || !DEVICE_CREDENTIAL_ERROR_CODES.has(error.code)) return false;
     try {
-      const verification = await apiService.validateDeviceKey(deviceKey, DEVICE_FINGERPRINT);
+      const verification = await apiService.validateDeviceKey(deviceKey, DEVICE_FINGERPRINT, signal);
       const confirmed = verification?.valid === false
         && ['KEY_NOT_FOUND', 'KEY_INVALID_FORMAT'].includes(verification.errorCode);
       if (!confirmed) error.transient = true;

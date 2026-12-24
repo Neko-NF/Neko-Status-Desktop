@@ -7,8 +7,9 @@ const os = require('os');
 const { parseRetryAfterSeconds } = require('./report-recovery-policy');
 
 /** 构建带超时的 AbortSignal */
-function withTimeout(ms) {
-  return AbortSignal.timeout(ms);
+function withTimeout(ms, signal) {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
 async function readJsonResponse(response) {
@@ -48,6 +49,7 @@ async function authJsonRequest(pathname, { method = 'POST', token = '', body } =
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: 'error',
     signal: withTimeout(15000),
   });
   const { text, json } = await readJsonResponse(response);
@@ -87,6 +89,7 @@ async function streamRequest(pathname, { method = 'GET', deviceKey, query, body 
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    redirect: 'error',
     signal: withTimeout(15000),
   });
 
@@ -133,6 +136,7 @@ async function reportStatusV2(params) {
     screenshotFilename = 'screenshot.png',
     music = null,
     iconBuffer = null,
+    signal,
   } = params;
 
   const serverUrl = configStore.getServerUrl();
@@ -176,12 +180,12 @@ async function reportStatusV2(params) {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${deviceKey}` },
     body: formData,
-    signal: withTimeout(15000),
+    redirect: 'error', signal: withTimeout(15000, signal),
   });
 
   if (response.status === 401 || response.status === 403 || response.status === 404) {
     const { text, json: body } = await readJsonResponse(response);
-    const err = new Error(body?.message || '设备密钥无效');
+    const err = new Error('设备凭据未获确认');
     if (isTrustedJsonResponse(response, `${serverUrl}/api/v2/status/report`, body)) {
       err.code = body.code;
       err.trustedJson = true;
@@ -211,11 +215,16 @@ async function reportStatusV2(params) {
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`上报失败 HTTP ${response.status}: ${text.substring(0, 200)}`);
+    throw new Error(`上报失败 HTTP ${response.status}`);
   }
 
-  return await response.json();
+  const { json } = await readJsonResponse(response);
+  if (!isTrustedJsonResponse(response, `${serverUrl}/api/v2/status/report`, json) || json.success !== true) {
+    const error = new Error('服务器未确认本次上报');
+    error.transient = true;
+    throw error;
+  }
+  return json;
 }
 
 /**
@@ -235,6 +244,7 @@ async function performHandshake({ token, model }) {
       model: model || os.hostname(),
       type: 'windows',
     }),
+    redirect: 'error',
     signal: withTimeout(15000),
   });
 
@@ -259,20 +269,12 @@ async function testConnection(serverUrl) {
   const url = serverUrl || configStore.getServerUrl();
   const start = Date.now();
   try {
-    // Prefer a lightweight ping endpoint; fall back to the status API for older servers.
-    let response = await fetch(`${url}/api/v1/auth/ping`, {
+    // A connectivity check must never send a synthetic report to a user endpoint.
+    const response = await fetch(`${url}/api/v1/auth/ping`, {
       method: 'GET',
+      redirect: 'error',
       signal: withTimeout(7000),
-    }).catch(() => null);
-
-    if (!response) {
-      response = await fetch(`${url}/api/v2/status/report`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: '{}' }),
-        signal: withTimeout(7000),
-      });
-    }
+    });
     const latencyMs = Date.now() - start;
     // 任何 HTTP 响应（包括 4xx）都说明服务器在线
     return { ok: true, latencyMs, statusCode: response.status };
@@ -492,7 +494,7 @@ module.exports = {
  * @param {string} [fingerprint]
  * @returns {Promise<{valid: boolean, deviceId?: number, warning?: string, ...}>}
  */
-async function validateDeviceKey(deviceKey, fingerprint) {
+async function validateDeviceKey(deviceKey, fingerprint, signal) {
   const serverUrl = configStore.getServerUrl();
   const params = new URLSearchParams();
   if (fingerprint) params.set('fingerprint', fingerprint);
@@ -501,7 +503,7 @@ async function validateDeviceKey(deviceKey, fingerprint) {
   const response = await fetch(url, {
     method: 'GET',
     headers: { 'Authorization': `Bearer ${deviceKey}` },
-    signal: withTimeout(10000),
+    redirect: 'error', signal: withTimeout(10000, signal),
   });
 
   const { text, json } = await readJsonResponse(response);
@@ -545,6 +547,7 @@ async function validateDeviceKeyAt(deviceKey, serverUrl) {
   const response = await fetch(`${serverUrl}/api/device/validate`, {
     method: 'GET',
     headers: { 'Authorization': `Bearer ${deviceKey}` },
+    redirect: 'error',
     signal: withTimeout(5000),
   });
 
@@ -613,40 +616,42 @@ async function authLogout(refreshToken) {
   return authJsonRequest('/api/auth/logout', { body: { refreshToken } });
 }
 
-async function reportLifecycleEvent(deviceKey, event) {
+async function reportLifecycleEvent(deviceKey, event, signal) {
   const url = new URL('/api/v2/status/lifecycle', configStore.getServerUrl()).toString();
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${deviceKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(event),
-    signal: withTimeout(1200),
+    redirect: 'error', signal: withTimeout(1200, signal),
   });
   const { text, json } = await readJsonResponse(response);
   if (!response.ok) throw createHttpError(response, json, text, `生命周期事件上报失败 HTTP ${response.status}`);
   if (!isTrustedJsonResponse(response, url, json)) throw new Error('生命周期接口返回非可信 JSON');
+  if (json.success === false) throw new Error('服务器拒绝了请求');
   return json;
 }
 
-async function getDiagnosticsCapabilities() {
+async function getDiagnosticsCapabilities(signal) {
   const url = new URL('/api/v2/diagnostics/capabilities', configStore.getServerUrl()).toString();
-  const response = await fetch(url, { signal: withTimeout(10000) });
+  const response = await fetch(url, { redirect: 'error', signal: withTimeout(10000, signal) });
   const { text, json } = await readJsonResponse(response);
   if (!response.ok) throw createHttpError(response, json, text, `诊断能力探测失败 HTTP ${response.status}`);
   if (!isTrustedJsonResponse(response, url, json)) throw new Error('诊断能力接口返回非可信 JSON');
   return json;
 }
 
-async function uploadDiagnosticReport(credential, report) {
+async function uploadDiagnosticReport(credential, report, signal) {
   const url = new URL('/api/v2/diagnostics/reports', configStore.getServerUrl()).toString();
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(report),
-    signal: withTimeout(15000),
+    redirect: 'error', signal: withTimeout(15000, signal),
   });
   const { text, json } = await readJsonResponse(response);
   if (!response.ok) throw createHttpError(response, json, text, `诊断上传失败 HTTP ${response.status}`);
   if (!isTrustedJsonResponse(response, url, json)) throw new Error('诊断上传接口返回非可信 JSON');
+  if (json.success === false) throw new Error('服务器拒绝了请求');
   return json;
 }
 

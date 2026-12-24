@@ -316,6 +316,8 @@ const appShell = createAppShell({
   activityAgent,
   startupPage: STARTUP_PAGE,
   requestActivityQuit: async (exitAll, source = null) => {
+    if (isQuitting) return;
+    statusService.stop();
     activityExitAllRequested = exitAll === true;
     isQuitting = true;
     if (exitAll === true && source) {
@@ -504,7 +506,7 @@ function showNotification(title, body) {
 // ═══════════════════════════════════════════════════════════════════════
 function setupIPC() {
   // ── 配置存取 ──────────────────────────────────────────────────────────
-  registerConfigIpc({ ipcMain, configStore, activityAgent, diagnosticsService });
+  registerConfigIpc({ ipcMain, configStore, activityAgent, statusService, diagnosticsService, lifecycleService });
 
   // ── 上报服务、开机自启、进程信息、权限检测与体检 ──────────────────────
   registerServiceIpc({
@@ -537,13 +539,13 @@ function setupIPC() {
   });
 
   // ── API、设备配对与设备元数据 ──────────────────────────────────────────
-  registerApiIpc({ ipcMain, os, configStore, statusService, apiService });
+  registerApiIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent, diagnosticsService, lifecycleService });
 
   // ── 直播推流 ──────────────────────────────────────────────────────────
   registerStreamIpc({ ipcMain, streamService });
 
   // ── 用户认证 ──────────────────────────────────────────────────────────
-  registerAuthIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent, diagnosticsService });
+  registerAuthIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent, diagnosticsService, lifecycleService });
 
   // ── 用户关注、应用规则与原生后台代理 ──────────────────────────────────
   registerActivityIpc({ ipcMain, configStore, activityAgent });
@@ -1206,8 +1208,12 @@ app.whenReady().then(async () => {
     showNotification('服务状态变更', isRunning ? '上报服务已启动' : '上报服务已停止');
   });
   statusService.setKeyStatusCallback((code, message) => {
+    if (['DEVICE_CREDENTIAL_INVALID', 'KEY_REVOKED', 'KEY_NOT_FOUND'].includes(code)) {
+      diagnosticsService.invalidateSession?.();
+      lifecycleService.invalidateSession?.();
+    }
     sendToRenderer(IPC_EVENTS.SERVICE_KEY_STATUS, { code, message });
-    if (code === 401) showNotification('密钥失效', message || '设备密钥已被吊销，请重新配对');
+    if (code === 401 || ['DEVICE_CREDENTIAL_INVALID', 'KEY_REVOKED', 'KEY_NOT_FOUND'].includes(code)) showNotification('密钥失效', '请重新配对');
     if (code === 429) showNotification('请求限流', message || '上报频率过高，已被服务器限流');
   });
 
@@ -1225,20 +1231,11 @@ app.whenReady().then(async () => {
       } else {
         showWindow();
       }
-      if (configStore.get('deviceKey')) statusService.start();
     }, delayMs);
-  } else if (configStore.get('enableAutoServiceStart') && configStore.get('deviceKey')) {
-    setTimeout(() => statusService.start(), 1500);
   }
-
-  // 兜底自启服务：30秒后若服务未运行且配置齐全则自动启动
-  if (configStore.get('enableAutoServiceStart')) {
-    setTimeout(() => {
-      if (!statusService.isRunning && configStore.get('deviceKey')) {
-        console.log('[Main] 兜底自启：30s 后服务仍未运行，自动启动');
-        statusService.start();
-      }
-    }, 30000);
+  // Launching a window at sign-in does not grant permission to start reporting.
+  if (configStore.get('enableAutoServiceStart') === true && configStore.get('deviceKey')) {
+    statusService.startAfter(isAutoStart ? configStore.get('startupDelayMs') || 5000 : 1500);
   }
 
   // 首屏完成后再补一次后台检查：启动门禁失败或开发模式跳过安装时，仍可提示用户。
