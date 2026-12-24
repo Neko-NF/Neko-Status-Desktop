@@ -115,7 +115,7 @@ export function handoff(s: Snapshot, canPreview: boolean) {
   const migrating = ['available','damaged','dismissed'].includes(s.legacy);
   return `<h2 class="question">${reason[s.previous]}</h2>
     <p>${help[s.previous]}</p>
-    ${s.previous !== 'clear' ? '<p class="fine">只要仍有冲突或无法确认，本版本就不会开始分享。旧版的任务需要单独停止。</p>' : ''}
+    ${s.previous !== 'clear' ? '<p class="fine">确认无冲突前，本版本不会开始分享。旧版需单独停止。</p>' : ''}
     ${button('recheck','重新检查','inline','retry',16)}
     ${migrating ? `<h2 class="section-name">旧设置</h2>
       <p>${s.legacy === 'damaged' ? '旧设置损坏或排除规则无法识别，已保留原文件。请先备份，修复后重新读取。打开旧版可能自动分享。'
