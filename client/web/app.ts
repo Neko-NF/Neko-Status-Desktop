@@ -27,6 +27,7 @@ let page: Page = 'home', stack: Back[] = [];
 let grant: Draft, simulation: Draft;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
+let savingRules = false;
 let accepting = false, handingOff = false;
 let starting: number | undefined;
 let checkedDeadline: number | undefined;
@@ -84,7 +85,10 @@ function retire() {
     starting = undefined;
     pause();
   }
-  if (page === 'simulate') exampleId++;
+  if (page === 'simulate') {
+    exampleId++;
+    savingRules = false;
+  }
 }
 
 function remember() {
@@ -254,7 +258,7 @@ function paint() {
   }
   if (page === 'simulate') {
     const changed = JSON.stringify(simulation.scope.excluded) !== JSON.stringify(s.scope.excluded);
-    setButton('finish-trial',linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
+    setButton('finish-trial',savingRules ? '正在保存…' : linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
   }
   if ((lastFocus === 'quick-pause' && !live) || (lastFocus === 'retry' && s.stage !== 'waiting')) {
     syncReadingStops();
@@ -304,7 +308,8 @@ function receive(state: Snapshot) {
     message('配对或分享状态已变，请重新打开管理配对。');
     return;
   }
-  if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous)) {
+  if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous ||
+      JSON.stringify(before?.scope.excluded) !== JSON.stringify(s.scope.excluded))) {
     const prior = document.activeElement?.id ?? '';
     const focus = ['recheck-startup','startup'].includes(prior) ? (s.startupProblem ? 'recheck-startup' : 'startup') : prior;
     mount({page,offset:el('content').scrollTop,focus});
@@ -440,7 +445,15 @@ async function connect() {
   }
 }
 
+function freezeRules(busy: boolean) {
+  savingRules = busy;
+  for (const control of sheet.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
+    '#app-rule, #append-rule, [data-action="remove-rule"], #finish-trial')) control.disabled = busy;
+  paint();
+}
+
 function addRule() {
+  if (savingRules || !editing()) return;
   if (value('app-rule').length > inputLimit.rule) return validation('app-rule','程序文件名过长，请核对后重试。');
   const name = value('app-rule');
   const rules = simulation.scope.excluded;
@@ -551,6 +564,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
       break;
     case 'append-rule': addRule(); break;
     case 'remove-rule': {
+      if (savingRules || !editing()) break;
       const index = Number(sender.dataset.index);
       simulation.scope.excluded.splice(index,1);
       paintRules(simulation.scope,editing());
@@ -561,11 +575,24 @@ async function choose(action: string, sender: HTMLButtonElement) {
       break;
     }
     case 'finish-trial': {
+      if (savingRules) break;
+      if (simulation.context !== s.context) {
+        message('授权或名单已变更。请返回后重新打开试算。');
+        break;
+      }
       if (editing() && value('app-rule')) { validation('app-rule','请先添加这个名称，或清空输入。'); break; }
       const excluded = [...simulation.scope.excluded];
       if (linkedTrial()) grant.scope.excluded = excluded;
       else if (editing() && JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded)) {
-        if (!await dispatch({ kind:'rules', excluded, context:simulation.context })) break;
+        const id = generation;
+        freezeRules(true);
+        const saved = await dispatch({ kind:'rules', excluded, context:simulation.context });
+        if (id !== generation || page !== 'simulate') break;
+        if (!saved) {
+          freezeRules(false);
+          el('finish-trial').focus();
+          break;
+        }
       }
       back();
       break;

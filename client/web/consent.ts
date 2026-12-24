@@ -82,7 +82,8 @@ export function scopePage(s: Snapshot, d: Draft) {
     ${s.isolated ? '<p class="fine">隔离试用不读取应用标题和屏幕，可使用合成桌面试算。</p>'
       : !s.windows ? '<p class="fine">仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。</p>' : ''}
     <button type="button" id="try-scope" data-action="try-scope" class="row-link">
-      ${icon('shield')}<span class="grow"><b>排除应用与试算</b><small id="excluded-count">${exclusionLine(d.scope)}</small></span>${icon('right',16)}</button>
+      ${icon('shield')}<span class="grow"><b>排除应用与试算</b><small id="excluded-count">${JSON.stringify(d.scope.excluded) === JSON.stringify(s.scope.excluded)
+        ? exclusionLine(d.scope) : d.scope.excluded.length ? `待保存 · 排除 ${d.scope.excluded.length} 个应用` : '待保存 · 清空排除名单'}</small></span>${icon('right',16)}</button>
     <label class="select-line" for="until"><b>自动停止</b><select id="until">${options(LIMITS,d.minutes,n => n === 0 ? '暂停或退出时' : period(n * 60) + '后')}</select></label>
     <p class="fine">${s.trayUnavailable ? '最小化后继续分享，点 × 退出。' : '收回托盘后继续分享。'}重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。</p>`;
 }
@@ -171,7 +172,7 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
       <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
       ${button('append-rule','添加','secondary','plus',16)}</form>` : `<p class="fine">${unavailable}</p>`}
     <ul id="rules" class="rules"></ul>
-    <p class="fine">${fromScope ? '只有排除名单会带回确认页，试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;
+    <p class="fine">${fromScope ? '名单改动将在确认开始时保存。试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;
 }
 
 export function paintRules(scope: Scope, editable: boolean) {

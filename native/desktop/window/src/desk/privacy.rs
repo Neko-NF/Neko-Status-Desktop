@@ -445,7 +445,13 @@ impl View<'_> {
         }
         line(ui, lane(area, y, 0.), p.rule);
         let count = self.d.grant.scope.excluded.len();
-        let desc = if count == 0 {
+        let desc = if self.d.grant.scope.excluded != s.scope.excluded {
+            if count == 0 {
+                "待保存 · 清空排除名单".into()
+            } else {
+                format!("待保存 · 排除 {count} 个应用")
+            }
+        } else if count == 0 {
             "尚未排除应用".into()
         } else {
             format!("已排除 {count} 个应用")
@@ -832,6 +838,15 @@ impl View<'_> {
             regular(13.),
             p.soft,
         ) + 11.;
+        if self.d.stack.last().is_some_and(|v| v.page == Consent) {
+            y += paragraph(
+                ui,
+                lane(area, y, 42.),
+                "名单改动将在确认开始时保存。试算勾选不会授权。",
+                regular(13.),
+                p.soft,
+            ) + 8.;
+        }
         let editable = self.d.trial.can_edit
             && !self.s.stage.active()
             && !self.d.busy
@@ -854,7 +869,9 @@ impl View<'_> {
             y += paragraph(
                 ui,
                 lane(area, y, 40.),
-                if self.s.storage_blocked {
+                if self.d.busy {
+                    "正在保存排除名单…"
+                } else if self.s.storage_blocked {
                     "设置读取受阻，排除名单暂时只读。"
                 } else if self.s.session_monitor_unavailable {
                     "锁屏检测不可用，排除名单暂时只读。"

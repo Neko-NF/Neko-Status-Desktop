@@ -1479,3 +1479,62 @@ fn an_ambiguous_login_item_allows_rechecking_but_never_editing() {
     v.idle();
     assert!(!v.desk.hits.iter().any(|(name, _, _)| name.contains("登录")));
 }
+
+#[test]
+fn editing_a_linked_trial_never_writes_until_confirmation_and_its_changes_are_labelled() {
+    let mut v = Viewport::layout();
+    v.ctx.enable_accesskit();
+    v.size = [520, 1010];
+    v.state.stage = Stage::Ready;
+    v.state.scope = Scope::default();
+    v.desk.begin(&v.state);
+    assert!(v.click("排除应用与试算").is_none());
+    v.desk.trial.rule = "Draft.exe".into();
+    assert!(v.click("添加").is_none());
+    assert!(v.click("返回核对范围").is_none());
+    v.idle();
+    assert_eq!(v.desk.place.page, Consent);
+    assert!(format!("{:?}", v.tree).contains("待保存 · 排除 1 个应用"));
+    assert!(v.state.scope.excluded.is_empty() && !v.desk.grant.basic);
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    v.desk.begin(&v.state);
+    assert!(v.desk.grant.scope.excluded.is_empty());
+
+    v.state.scope.excluded = vec!["Draft.exe".into()];
+    v.desk.reset();
+    v.desk.begin(&v.state);
+    assert!(v.click("排除应用与试算").is_none());
+    assert!(v.click("移除 Draft.exe").is_none());
+    assert!(v.click("返回核对范围").is_none());
+    v.idle();
+    assert!(format!("{:?}", v.tree).contains("待保存 · 清空排除名单"));
+    assert_eq!(v.state.scope.excluded, ["Draft.exe"]);
+}
+
+#[test]
+fn delayed_rules_save_does_not_navigate_away_from_a_new_page() {
+    let mut v = Viewport::layout();
+    v.size = [520, 960];
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.scope = Scope::default();
+    v.desk.enter(Trial, &v.state);
+    v.desk.trial.rule = "Draft.exe".into();
+    assert!(v.click("添加").is_none());
+    let Some(Effect::Send(Command::Rules { excluded, .. }, finish)) = v.click("保存排除名单")
+    else {
+        panic!("save should send only rules")
+    };
+    let generation = v.desk.generation;
+    v.desk.busy = true;
+    v.idle();
+    assert!(!v.at("正在保存…").1);
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    v.desk.enter(Preferences, &v.state);
+    v.state.context += 1;
+    v.state.scope.excluded = excluded;
+    v.desk.complete(generation, finish, answer(&v.state));
+    v.idle();
+    assert_eq!(v.desk.place.page, Preferences);
+    assert_eq!(v.state.scope.excluded, ["Draft.exe"]);
+}

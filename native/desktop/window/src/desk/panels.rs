@@ -111,7 +111,9 @@ impl View<'_> {
             Access => Target::new("撤回全部并停发", "shield", Danger)
                 .enabled(active || s.scope.title || s.scope.screen),
             Trial => Target::new(
-                if link {
+                if self.d.busy {
+                    "正在保存…"
+                } else if link {
                     "返回核对范围"
                 } else if self.d.trial.scope.excluded != s.scope.excluded && self.d.trial.can_edit {
                     "保存排除名单"

@@ -388,3 +388,9 @@
 - 旧窗口实测可编辑同名项，新增回归先失败，随后基于同一条命令检查和修复。独立内存桩验证参数、移位和并发替换，`python3 scripts/platform-lab/check.py` 五项私有 Wine 检查通过。Rust Core Linux 146、Wine 153，窗口两端 33 项通过。Linux、Windows MSVC Clippy 通过，Shell 探针仍只在一次性 Windows 运行。
 - TS 173 项通过，1 项 Windows 属性在本机跳过，Electron 冒烟通过。Playwright 的标记点击会等待禁用项启用，改用实际指针在可见标签上单击并核对命令仍只有读取。重跑 `npm run test:visual:next` 139 帧、84 次无障碍扫描通过。新增资料来源已登记，诊断契约 103 项通过。
 - 下一步检查托管安装包实测，再做前台进程与隐私试算。回退点 `2a9f248`，部署端未结问题检查未完成。
+
+## 排除名单和迟到回执
+
+- 将独立保存、带回确认页与纯试算分开。模拟保存中 Esc 返回并重新打开偏好设置，旧逻辑会跳回首页。回执改为核对发起页面和轮次，失效的草稿不能覆盖新名单。Rust 同步保存文案和未保存计数。
+- `npm run verify:next` 通过，合并工作树中 177 项通过，1 项 Windows 属性在 Linux 跳过。Electron 冒烟、139 幅截图、84 次无障碍扫描通过。`node scripts/visual-review/check.mjs` 逐像素核对 29 幅和 11 对历史对照。原生窗口 Linux、Wine 各 35 项，双目标 Clippy 通过。专用 Shell 测试只在一次性托管 Windows 启用。
+- 存档上轮 [Windows 实测窗口](rewrite/native-windows.md) 的客户区、外框与最小化恢复记录。下一步 `cargo test --locked -p neko-core` 核对前台身份与标题读取，回退点 `306f3a6`。部署端未结问题检查未完成。

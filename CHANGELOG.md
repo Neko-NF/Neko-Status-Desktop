@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 排除名单保存期间锁定编辑。Esc 离开后，回执不再跳转新打开的页面。范围确认页标明将保存或清空的名单，试算开关始终临时有效。
+
 - 区分 Windows 登录项为空、属于本安装、已有其他命令或读取受阻，停止覆盖归属不明确的项。修复登录项错误误报为用户配置损坏。
 
 - 扩展 Windows 托管窗口检查，按实际 DPI 核对三种客户区、逻辑焦点、最小化和最大化还原。

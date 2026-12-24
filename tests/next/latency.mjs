@@ -39,6 +39,54 @@ export async function latencyChecks(render) {
       assert.deepEqual(errors,[]);
     } finally { await context.close(); }
   }
+  for (const outcome of ['navigate','fail','save']) {
+    await scenario('first',async p => {
+      await hold(p,'rules');
+      await p.click('#secondary');
+      await p.fill('#app-rule','Draft.exe');
+      await p.press('#app-rule','Enter');
+      await p.click('#finish-trial');
+      await p.waitForFunction(()=>!!window.late.finish);
+      if (outcome === 'navigate') {
+        await p.keyboard.press('Escape');
+        await p.click('#preferences');
+        await finish(p);
+        await tick(p);
+        assert.equal(await p.locator('#surface').getAttribute('data-page'),'preferences');
+        assert.match(await p.innerText('#simulate'),/已排除 1/);
+      } else {
+        await tick(p);
+        await frozen(p,['finish-trial','app-rule','append-rule']);
+        assert.ok(await p.isDisabled('[data-action="remove-rule"]'));
+        assert.equal(await p.innerText('#finish-trial'),'正在保存…');
+        await finish(p,outcome === 'fail' ? 'storage' : undefined);
+        if (outcome === 'fail') {
+          await p.waitForSelector('#message');
+          assert.ok(await p.isEnabled('#finish-trial') && await p.isEnabled('#app-rule'));
+          assert.match(await p.innerText('#rules'),/Draft\.exe/);
+          assert.deepEqual(await p.evaluate(()=>window.scene.current().scope.excluded),[]);
+        } else {
+          await p.waitForSelector('#primary-action');
+          assert.deepEqual(await p.evaluate(()=>window.scene.current().scope.excluded),['Draft.exe']);
+        }
+      }
+      assert.equal(await p.evaluate(()=>window.late.count),1);
+      assert.equal(await stage(p),'local');
+    });
+  }
+  await scenario('ready', async p => {
+    await p.click('#primary-action');
+    await p.click('#try-scope');
+    await p.fill('#app-rule','Draft.exe');
+    await p.press('#app-rule','Enter');
+    await p.click('#finish-trial');
+    assert.match(await p.innerText('#excluded-count'),/待保存.*1/);
+    assert.equal(await p.isChecked('#basic'),false);
+    await p.keyboard.press('Escape');
+    await p.click('#primary-action');
+    assert.equal(await p.innerText('#excluded-count'),'尚未排除应用');
+    assert.ok(!(await commands(p)).some(n=>n==='rules'||n==='start'));
+  });
   for (const action of ['cancel','hide']) {
     await scenario('first',async page => {
       await hold(page,'pair');
