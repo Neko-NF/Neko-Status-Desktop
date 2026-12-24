@@ -20,6 +20,12 @@ pub(super) struct Scan {
 }
 
 impl Scan {
+    fn damaged(mut self) -> Self {
+        self.warning = true;
+        self.legacy = Legacy::Damaged;
+        self
+    }
+
     pub(super) fn apply(self, profile: &mut Profile) -> Result<(), Issue> {
         if self.legacy != Legacy::Available {
             return Err(Issue::Legacy);
@@ -181,29 +187,24 @@ pub(super) fn scan(files: &[PathBuf]) -> Scan {
     };
     for primary in files {
         for path in [primary, &files::backup(primary)] {
-            let parsed = match files::read(path, files::MAX_LEGACY) {
+            // A read failure, oversize file or unknown encoding may conceal
+            // newer exclusions. Only readable damage permits backup recovery.
+            let bytes = match files::read(path, files::MAX_LEGACY) {
                 Ok(None) => continue,
-                Ok(Some(bytes)) => {
-                    let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                    match structure::inspect(data) {
-                        structure::Structure::Checked => {
-                            serde_json::from_slice::<Fields>(data).ok()
-                        }
-                        structure::Structure::Damaged => None,
-                        structure::Structure::Ambiguous => {
-                            // A hidden exclusion must not be replaced with an
-                            // older backup or a different account's settings.
-                            found.warning = true;
-                            found.legacy = Legacy::Damaged;
-                            return found;
-                        }
-                    }
-                }
-                Err(_) => None,
+                Ok(Some(bytes)) => bytes,
+                Err(_) => return found.damaged(),
+            };
+            let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            if std::str::from_utf8(data).is_err() {
+                return found.damaged();
+            }
+            let parsed = match structure::inspect(data) {
+                structure::Structure::Checked => serde_json::from_slice::<Fields>(data).ok(),
+                structure::Structure::Damaged => None,
+                structure::Structure::Ambiguous => return found.damaged(),
             };
             let Some(old) = parsed.filter(|f| f.recognized) else {
-                found.warning = true;
-                found.legacy = Legacy::Damaged;
+                found = found.damaged();
                 continue;
             };
             found.prior_features = FEATURES
@@ -214,9 +215,7 @@ pub(super) fn scan(files: &[PathBuf]) -> Scan {
             let Ok(excluded) = old.excluded.transpose() else {
                 // An older backup can predate a rule. Never downgrade to it
                 // or silently move on to another account after a bad list.
-                found.legacy = Legacy::Damaged;
-                found.warning = true;
-                return found;
+                return found.damaged();
             };
             found.excluded = excluded.unwrap_or_default();
             found.theme = old.theme;

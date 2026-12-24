@@ -103,6 +103,46 @@ test('read-only backup detection prefers the first complete legacy source and ne
   assert.match(readFileSync(legacy + '.bak', 'utf8'), /First\.exe/);
 });
 
+for (const problem of ['access failure', 'over limit', 'invalid UTF-8']) {
+  test('legacy discovery and confirmation never bypass an unreadable source · ' + problem, t => {
+    for (const fallback of [false, true]) {
+      const { folder, legacy, vault } = setup(t);
+      const alternate = legacy + '.second';
+      const weak = '{"privacyRules":[],"enableScreenshot":true}';
+      const strict = '{"privacyRules":["Private.exe"]}';
+      writeFileSync(alternate, weak);
+      writeFileSync(legacy, fallback ? '{"themeMode":' : strict);
+      writeFileSync(legacy + '.bak', fallback ? strict : weak);
+      const store = new Store(folder, [legacy, alternate], vault);
+      assert.equal(store.read().legacy, 'available');
+      const target = fallback ? legacy + '.bak' : legacy;
+      const bytes = problem === 'over limit' ? Buffer.from(strict.padEnd(4 * 1024 * 1024 + 1))
+        : problem === 'invalid UTF-8' ? Buffer.concat([Buffer.from(strict), Buffer.from([0xff])])
+        : Buffer.from(strict);
+      writeFileSync(target, bytes);
+      const fs: typeof import('node:fs') = require('node:fs');
+      const open = fs.openSync;
+      const lock = problem === 'access failure' ? t.mock.method(fs, 'openSync', (path: string, flags: string) => {
+        if (path === target) throw new Error('synthetic access failure');
+        return open(path, flags);
+      }) : null;
+      try {
+        const view = store.read();
+        assert.equal(view.legacy, 'damaged');
+        assert.equal(view.warning, true);
+        assert.equal(view.storageBlocked, false);
+        assert.deepEqual(view.priorFeatures, []);
+        assert.throws(() => store.migration(true), issue('legacy'));
+        assert.throws(() => readdirSync(folder), { code: 'ENOENT' });
+      } finally { lock?.mock.restore(); }
+      assert.ok(readFileSync(target).equals(bytes));
+      assert.equal(readFileSync(alternate, 'utf8'), weak);
+      writeFileSync(target, strict);
+      assert.deepEqual(store.migration(true).excluded, ['Private.exe']);
+    }
+  });
+}
+
 for (const [name, invalid] of Object.entries({
   'truncated': '{"themeMode":',
   'non-object': '[]',
@@ -255,6 +295,35 @@ test('a stale or injected backup never supplies a credential and is never passed
   assert.equal(readout.profile.key, null);
   assert.equal(readout.profile.prefs.theme, 'dark');
   assert.equal(readout.warning, true);
+});
+
+test('non-UTF-8 profile bytes block replacement while a truncated UTF-8 file permits explicit recovery', t => {
+  for (const fallback of [false, true]) {
+    const { folder, primary, backup, store, vault } = setup(t);
+    store.write(paired);
+    const good = readFileSync(primary);
+    const bad = Buffer.from([0x7b, 0xff]);
+    writeFileSync(primary, fallback ? '{' : bad);
+    writeFileSync(backup, fallback ? bad : good);
+    const expected = fallback ? initial() : { ...paired, key: null };
+    assert.throws(() => store.checkPairing(expected), issue('storage'));
+    assert.throws(() => store.write(expected), issue('storage'));
+    const view = store.read();
+    assert.equal(view.storageBlocked, true);
+    assert.equal(view.warning, true);
+    assert.deepEqual(view.profile, expected);
+    assert.throws(() => store.migration(false), issue('storage'));
+    assert.deepEqual(readFileSync(primary), fallback ? Buffer.from('{') : bad);
+    assert.deepEqual(readFileSync(backup), fallback ? bad : good);
+
+    writeFileSync(primary, '{');
+    writeFileSync(backup, good);
+    assert.throws(() => store.write(initial()), issue('storage'));
+    const reopened = new Store(folder, [], vault);
+    assert.equal(reopened.read().storageBlocked, false);
+    assert.deepEqual(reopened.migration(false), { ...paired, key: null, migration: 'dismissed' });
+    assert.equal(JSON.parse(readFileSync(backup, 'utf8')).protectedKey, null);
+  }
 });
 
 test('duplicate primary members never authorize a credential or permit overwriting either copy', t => {

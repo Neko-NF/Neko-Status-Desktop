@@ -191,6 +191,59 @@ fn legacy_backup_not_another_account_and_no_repair_on_read() {
     assert_eq!(fs::read_to_string(backup).unwrap(), good);
 }
 
+fn reject_unreadable_legacy(data: Option<&[u8]>) {
+    for fallback in [false, true] {
+        let mut f = setup();
+        let second = f.old.with_extension("other");
+        let backup = files::backup(&f.old);
+        let weak = r#"{"privacyRules":[],"enableScreenshot":true}"#;
+        let strict = r#"{"privacyRules":["Private.exe"]}"#;
+        fs::write(&second, weak).unwrap();
+        f.store.legacy_files.push(second.clone());
+        fs::write(&f.old, if fallback { "{" } else { strict }).unwrap();
+        fs::write(&backup, if fallback { strict } else { weak }).unwrap();
+        assert_eq!(f.store.read().legacy, Legacy::Available);
+        let target = if fallback { &backup } else { &f.old };
+        if let Some(bytes) = data {
+            fs::write(target, bytes).unwrap();
+        } else {
+            // A portable read error, including when tests run as root.
+            fs::remove_file(target).unwrap();
+            fs::create_dir(target).unwrap();
+        }
+        let state = f.store.read();
+        assert_eq!(state.legacy, Legacy::Damaged);
+        assert!(state.warning && !state.storage_blocked && state.prior_features.is_empty());
+        assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+        assert!(!f.folder.exists());
+        if let Some(bytes) = data {
+            assert!(fs::read(target).unwrap() == bytes);
+        } else {
+            fs::remove_dir(target).unwrap();
+        }
+        assert_eq!(fs::read_to_string(second).unwrap(), weak);
+        fs::write(target, strict).unwrap();
+        assert_eq!(f.store.migration(true).unwrap().excluded, ["Private.exe"]);
+    }
+}
+
+#[test]
+fn legacy_read_error_blocks_weaker_backup_or_another_account() {
+    reject_unreadable_legacy(None);
+}
+
+#[test]
+fn oversized_legacy_blocks_weaker_backup_or_another_account() {
+    let mut bytes = br#"{"privacyRules":["Private.exe"]}"#.to_vec();
+    bytes.resize(files::MAX_LEGACY + 1, b' ');
+    reject_unreadable_legacy(Some(&bytes));
+}
+
+#[test]
+fn invalid_utf8_legacy_blocks_weaker_backup_or_another_account() {
+    reject_unreadable_legacy(Some(b"{\"privacyRules\":[\"Private.exe\"]}\xff"));
+}
+
 fn names() -> Vec<String> {
     (0..64).map(|i| format!("program{i}.exe")).collect()
 }
@@ -416,6 +469,47 @@ fn stale_backup_with_a_key_is_never_decrypted_even_when_primary_is_missing() {
     let state = f.store.read();
     assert!(state.profile.key.is_none() && state.warning);
     assert_eq!(state.profile.prefs.theme, Theme::Dark);
+}
+
+#[test]
+fn non_utf8_profiles_block_replacement_but_truncated_utf8_allows_explicit_recovery() {
+    for fallback in [false, true] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        let good = fs::read(&f.primary).unwrap();
+        let bad = b"{\xff";
+        let primary = if fallback { b"{".as_slice() } else { bad };
+        let backup = if fallback { bad.as_slice() } else { &good };
+        fs::write(&f.primary, primary).unwrap();
+        fs::write(&f.backup, backup).unwrap();
+        let expected = if fallback {
+            Profile::default()
+        } else {
+            Profile {
+                key: None,
+                ..paired()
+            }
+        };
+        assert_eq!(f.store.check_pairing(&expected), Err(Issue::Storage));
+        assert_eq!(f.store.write(&expected), Err(Issue::Storage));
+        let state = f.store.read();
+        assert!(state.warning && state.storage_blocked && state.profile.key.is_none());
+        assert_eq!(state.profile.excluded, expected.excluded);
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(fs::read(&f.primary).unwrap(), primary);
+        assert_eq!(fs::read(&f.backup).unwrap(), backup);
+
+        fs::write(&f.primary, b"{").unwrap();
+        fs::write(&f.backup, good).unwrap();
+        assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+        let reopened = Store::new(f.folder, vec![]);
+        assert!(!reopened.read().storage_blocked);
+        let recovered = reopened.migration(false).unwrap();
+        assert!(recovered.key.is_none());
+        assert_eq!(recovered.excluded, ["Private.exe"]);
+        assert_eq!(recovered.migration, Some(Legacy::Dismissed));
+        assert_eq!(json_from(&f.backup)["protectedKey"], Value::Null);
+    }
 }
 
 #[test]

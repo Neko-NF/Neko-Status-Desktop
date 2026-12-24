@@ -291,9 +291,11 @@ function legacySource(files: string[]): LegacySource {
     for (const file of [primary, primary + '.bak']) {
       const data = readFile(file, MAX_LEGACY);
       if (data.state === 'missing') continue;
-      // A duplicate may mask a newer exclusion. Neither an older backup
-      // nor another account can establish which rules apply.
-      if (data.state === 'ambiguous') return { legacy: 'damaged', priorFeatures: [], warning: true };
+      // Unlike a readable truncation, an unreadable or ambiguous file may
+      // contain current exclusions absent from backups and other accounts.
+      if (data.state === 'unreadable' || data.state === 'ambiguous') {
+        return { legacy: 'damaged', priorFeatures: [], warning: true };
+      }
       const value = data.state === 'ok' ? data.value : null;
       if (!record(value) || !oldFields.some(key => Object.hasOwn(value, key))) {
         warning = true;
