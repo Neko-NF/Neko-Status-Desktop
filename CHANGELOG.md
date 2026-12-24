@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- Windows 原生窗口按任务栏、实际外框与缩放安排首次打开和重建位置，短时返回保留手调尺寸。
+
 - 在一次性 Windows 运行器增加真实窗口分享验收，覆盖明确授权、丢回执、重试、撤回后静默和退出通知。
 
 - 在 Windows 读取标题长度前先确认授权和应用排除规则，截图后仅重读同一窗口。路径截断、身份变化或文本损坏时放弃本次采集。

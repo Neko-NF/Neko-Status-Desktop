@@ -50,6 +50,12 @@ public static class NekoNativeUi
         return Owned(owner, hwnd) && !IsWindowVisible(hwnd) && !IsIconic(hwnd);
     }
 
+    public static bool Released(Process owner, IntPtr hwnd)
+    {
+        return hwnd != IntPtr.Zero && !owner.HasExited &&
+            (GetWindowThreadProcessId(hwnd, out uint pid) == 0 || pid != owner.Id);
+    }
+
     public static IntPtr Find(Process owner)
     {
         if (owner.HasExited) throw new InvalidOperationException();
@@ -112,10 +118,26 @@ public static class NekoNativeUi
         public bool Constrained => Maximized ? Width > WorkWidth || Height > WorkHeight
             : FrameWidth > WorkWidth || FrameHeight > WorkHeight;
         public bool ClientInWorkArea => Work.Contains(Client.Left,Client.Top,Width,Height);
+        public bool FrameInWorkArea => Work.Contains(Frame.Left,Frame.Top,FrameWidth,FrameHeight);
         public bool Wide => (long)Width * 96 >= (long)860 * Dpi;
         public bool InClient(double x, double y, double w, double h) => Client.Contains(x,y,w,h);
         public bool OnDesktop(double x, double y, double w, double h) => Work.Contains(x,y,w,h);
         public int Pixels(int logical) => checked((int)Math.Round(logical * (Dpi / 96.0), MidpointRounding.AwayFromZero));
+
+        // Observe a natural open without issuing SetWindowPos. Account for
+        // real non-client extents, including invisible resize borders.
+        public bool FitsOpening(int logicalWidth, int logicalHeight)
+        {
+            if (Maximized || Client.Left < Frame.Left || Client.Right > Frame.Right ||
+                Client.Top < Frame.Top || Client.Bottom > Frame.Bottom) return false;
+            int availableW = WorkWidth - (FrameWidth - Width);
+            int availableH = WorkHeight - (FrameHeight - Height);
+            return Width == Math.Max(Pixels(344), Math.Min(Pixels(logicalWidth), availableW)) &&
+                Height == Math.Max(Pixels(401), Math.Min(Pixels(logicalHeight), availableH)) &&
+                Frame.Left >= Work.Left - 1 && Frame.Top >= Work.Top - 1 &&
+                (FrameWidth > WorkWidth ? Frame.Left <= Work.Left + 1 : Frame.Right <= Work.Right + 1) &&
+                (FrameHeight > WorkHeight ? Frame.Top <= Work.Top + 1 : Frame.Bottom <= Work.Bottom + 1);
+        }
 
         internal Geometry(int dpi, bool maximized, Box frame, Box client, Box work)
         {

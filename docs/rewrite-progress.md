@@ -406,3 +406,9 @@
 - 独立编写 [UI Automation 与本地协议联测](rewrite/native-windows.md)，严格核对授权和回执顺序。每次使用全新临时目录，进程仅连接合成环回服务，不操作真实配置或受保护内容。
 - `node --test scripts/native/sharing-fixture.test.mjs` 12 项通过。PowerShell 语法、两条离线模拟流程与异常处理通过。工作流解析通过。托管 Windows 交互待推送验证，不能用模拟代替。
 - 下一步 `gh pr checks 5` 检查托管结果，回退点 `fd610c9`。部署端未结问题检查未完成。
+
+## 工作区与完整窗口边界
+
+- 前次托管记录显示 716 高的客户区能放下，含标题栏和边框的窗口可能超出工作区。改用实际显示器工作区与隐藏窗口的外框差值，支持负坐标、任务栏变更与屏幕减少。见 [原生验收](rewrite/native-windows.md)。
+- 基于 `1b96526` 的独立副本叠加窗口源。Linux 38 项，Linux 与 MSVC Clippy 通过。PowerShell 解析、C# 编译及离线几何模拟通过。增加首次自然显示及等待释放后唤回检查，同时保留已通过的 344、520、960 三档强制客户区检查。
+- [同版本真实窗口分享检查](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51675749483/job/159740014414) 第一次在 Windows 完整跑通。下一步 `gh pr checks 5` 核对工作区实测。回退点 `1b96526`，部署端未结问题检查未完成。

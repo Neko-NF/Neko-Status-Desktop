@@ -175,7 +175,7 @@ function Add-NekoGeometry([string]$Phase, $Geometry) {
         framePx=@($Geometry.FrameWidth, $Geometry.FrameHeight)
         workPx=@($Geometry.WorkWidth, $Geometry.WorkHeight)
         maximized=$Geometry.Maximized; constrained=$Geometry.Constrained
-        clientInWorkArea=$Geometry.ClientInWorkArea
+        clientInWorkArea=$Geometry.ClientInWorkArea; frameInWorkArea=$Geometry.FrameInWorkArea
     })
 }
 
@@ -215,6 +215,25 @@ function Assert-NekoFooter($Geometry) {
         $right = Get-NekoButtonBounds '连接服务' $Geometry
         $left -and $right -and $left.Right -le $right.Left -and
             $left.Top -lt $right.Bottom -and $right.Top -lt $left.Bottom
+    }
+}
+
+function Assert-NekoOpening([string]$Phase, [int]$Width, [int]$Height) {
+    $script:requested = @($Width,$Height)
+    $script:stage = "layout-$Phase-natural"
+    # No Fit here. The very first measurement and the one after full
+    # renderer disposal must reflect the application's own placement.
+    $geometry = Wait-NekoState {
+        $sample = [NekoNativeUi]::Inspect($owner,$window)
+        if ($sample.FitsOpening($Width,$Height)) { return $sample }
+    }
+    Add-NekoGeometry $Phase $geometry
+    if ($geometry.ClientInWorkArea) {
+        $script:stage = "layout-$Phase-controls"
+        $null = Wait-NekoState { Get-NekoButtonBounds '设置' $geometry }
+        Assert-NekoFooter $geometry
+    } elseif (!$geometry.Constrained) {
+        throw 'Unexpected clipping'
     }
 }
 
@@ -318,7 +337,7 @@ function Assert-NekoDark {
     }
 }
 
-$owner = $second = $lab = $failure = $null
+$owner = $second = $third = $lab = $failure = $null
 $evidence = [Collections.Generic.List[object]]::new()
 $stage = 'candidate'
 try {
@@ -342,6 +361,7 @@ try {
     $window = Get-NekoVisibleWindow
     $stage = 'home-accessibility'
     Assert-NekoHome
+    Assert-NekoOpening 'initial' 520 716
     $stage = 'startup-profile'
     if ([IO.File]::Exists($profileFile)) { throw 'Unexpected startup write' }
 
@@ -368,6 +388,8 @@ try {
     Assert-NekoDark
     [NekoNativeUi]::Escape($owner, $window)
     Assert-NekoHome
+    $stage = 'layout-before-hide'
+    $previous = [NekoNativeUi]::Inspect($owner,$window)
     $stage = 'escape-hide'
     [NekoNativeUi]::Escape($owner, $window)
     $null = Wait-NekoState {
@@ -380,7 +402,36 @@ try {
     $window = Get-NekoVisibleWindow
     $stage = 'restored-home'
     Assert-NekoHome
+    $stage = 'layout-quick-return'
+    Add-NekoGeometry 'quickReturn' (Wait-NekoPlacement $previous $false)
     $stage = 'restored-theme'
+    Invoke-NekoButton '设置'
+    Assert-NekoDark
+
+    # Preserve the fast return check above. Now save a non-default width,
+    # wait for real HWND disposal and let the application rebuild unaided.
+    [NekoNativeUi]::Escape($owner,$window)
+    Assert-NekoHome
+    $stage = 'layout-before-release'
+    $requested = @(960,716)
+    $manual = [NekoNativeUi]::Fit($owner,$window,960,716,$false)
+    Add-NekoGeometry 'beforeRelease' $manual
+    Assert-NekoHome
+    $stage = 'layout-release-hide'
+    [NekoNativeUi]::Escape($owner,$window)
+    $null = Wait-NekoState { [NekoNativeUi]::Hidden($owner,$window) }
+    $stage = 'layout-release-window'
+    $null = Wait-NekoState {
+        [NekoNativeUi]::Released($owner,$window) -and [NekoNativeUi]::Find($owner) -eq [IntPtr]::Zero
+    } 32
+    $stage = 'third-launch'
+    $third = Start-NekoCandidate
+    if (!$third.WaitForExit(8000) -or $third.ExitCode -ne 0) { throw 'Not forwarded' }
+    $window = Get-NekoVisibleWindow
+    $stage = 'rebuilt-home'
+    Assert-NekoHome
+    Assert-NekoOpening 'rebuilt' 960 716
+    $stage = 'rebuilt-theme'
     Invoke-NekoButton '设置'
     Assert-NekoDark
     $stage = 'ordered-exit'
@@ -394,7 +445,7 @@ try {
         try { Add-NekoGeometry 'failure' ([NekoNativeUi]::Inspect($owner,$window)) } catch {}
     }
 } finally {
-    foreach ($proc in @($second, $owner)) {
+    foreach ($proc in @($third, $second, $owner)) {
         if ($null -eq $proc) { continue }
         try {
             if (!$proc.HasExited) {
@@ -417,5 +468,5 @@ if ($null -ne $failure) {
     editing='synthetic-cjk'; password='tab-and-role'; focus='restored'
     geometry=$evidence.ToArray(); history='header-and-rail'; keyboard='trial-tab-enter'
     minimize='pairing-retired'; maximize='size-restored'
-    activation='restored'; sharing='off'; exit='clean'
+    activation='restored'; rebuild='observed'; sharing='off'; exit='clean'
 } | ConvertTo-Json -Compress -Depth 4
