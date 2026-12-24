@@ -78,3 +78,8 @@
 - `npm run test:visual:next` 以 Chromium 合成状态记录 104 张实际帧、60 次 axe 扫描与键盘回归。修正长名称挤走暂停按钮、提示遮挡截图范围、到期后误报重试、试算失败残图、控件名称、键盘阅读和回执列表滚动。设备缩放 100/125/150/200% 是浏览器模拟。正式入口仍用上一版。开发体验 `npm run start:next`，受控本机协议替身 `node tests/next/server.mjs`。
 - 下一步在相同命令和夹具上实际迁移 Rust，独立验证 Windows 打包、全进程开销、可用性与更新边界。
 - [独立体验复核](rewrite/experience-review.md)后修正跨日双行回执遮挡截图说明。新增五个断点用例。类型检查、109 张界面截图和 60 次无障碍扫描通过。
+
+## 安装包边界与真实窗口
+
+- `2bfe589` 前后在 Linux 做了两种测量构建的 [X11 实际操作预检](rewrite/performance-linux.md)。原版同机正式组已完成 15 分钟托盘和三轮短测，剩余项目仍在采集。
+- 在专用测试目录下使用合成名称与指纹，阻断桌面捕获。`npm run build:next:linux && node tests/next/smoke.mjs --packaged` 实际打开并关闭发行目录程序，验证从旧版副本迁移、配对及全部收窗步骤。104 项单测通过。`npm run build:next:zip` 已生成 Windows 比较包并通过 ZIP 完整性检查，交叉生成未测试桌面操作。新增 [独立界面 CI](../.github/workflows/window.yml) 直接测试 Windows 便携包和中文浏览器场景，留作 PR 附件，禁止发布。

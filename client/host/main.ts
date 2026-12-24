@@ -241,7 +241,9 @@ function start() {
   } : null;
   const previous = () => win ? win.previous() : process.platform === 'win32' ? 'unknown' as const : 'clear' as const;
   const power = () => win?.power() ?? { ac: null, battery: null };
-  const identity = deviceIdentity();
+  const identity = isolated ? deviceIdentity({
+    name: 'Fixture', os: process.platform, arch: process.arch, cores: 8, bytes: 17179869184,
+  }) : deviceIdentity();
   const legacy = isolated ? [join(folder, 'legacy', 'neko-config.json')]
     : ['neko-status-desktop', 'NekoStatus', 'Neko Status', 'neko_status'].map(name => join(base, name, 'neko-config.json'));
   const sampler = new Sampler(system(power));
@@ -262,7 +264,7 @@ function start() {
       return readStartup();
     },
     source: {
-      locked: () => !win || asleep || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
+      locked: () => !!isolated || !win || asleep || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
       foreground: title => win?.foreground(title) ?? null,
       async thumbnail(signal) {
         signal.throwIfAborted();

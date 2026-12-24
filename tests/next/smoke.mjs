@@ -10,6 +10,10 @@ import { startServer } from './server.mjs';
 const home = await mkdtemp(join(tmpdir(),'neko-next-test-'));
 const env = {...process.env,NEKO_NEXT_HOME:home};
 delete env.ELECTRON_RUN_AS_NODE;
+const packaged = process.argv.includes('--packaged');
+const executablePath = process.platform === 'win32'
+  ? resolve('dist/electron-next/win-unpacked/NekoNextElectron.exe')
+  : resolve('dist/electron-linux/linux-unpacked/neko-next');
 let current;
 const errors = [], requests = [], answers = ['success','drop','success'];
 const service = await startServer({scenarios:answers, onRequest(req) {
@@ -30,7 +34,8 @@ const ready = async w => {
   await w.waitForSelector('#title');
 };
 async function launch(args = []) {
-  current = await _electron.launch({args:[resolve('dist/next'),...args],env,timeout:20000});
+  const launchOptions = packaged ? {executablePath,args} : {args:[resolve('dist/next'),...args]};
+  current = await _electron.launch({...launchOptions,env,timeout:20000});
   return current;
 }
 async function quit(app,w) {
@@ -97,6 +102,8 @@ try {
     ['undefined','undefined',['request','subscribe']]);
   const first = await command(w,{kind:'read'});
   assert.equal(first.state.stage,'local');
+  assert.equal(first.state.windows,process.platform === 'win32','native adapter must load');
+  assert.equal(first.state.device,'Fixture');
   assert.equal(first.state.legacy,'available');
   assert.ok(first.state.samples.at(-1).used > 0);
   assert.equal(requests.length,0);

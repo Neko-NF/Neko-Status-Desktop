@@ -113,3 +113,9 @@ python3 -B "$lab/summary.py" "$work/results" "$work/native" --require-series
 原版 `8334925` 在创建窗口后 1.8 秒再次执行显示。如果在首次可操作时立刻收起，首条隐藏记录之后 5 秒窗口重新出现。测试器在预热阶段报错并停止，未把弹回的窗口当作后台。独立用真实 BrowserWindow 重演的时间点为 152 ms 首显、558 ms 收起、1,877 ms 自动再现。
 
 据此从 `eb2b8f7` 的测量器修订一次启动步骤。所有版本都先在就绪后保持可见 3 秒，再收起一次。保持原有 35 秒预热以及每个样本对窗口映射的检查。未改变被测原版。首批短测和空闲保留为独立先导数据，正式组使用同一修订后脚本重新实测，不混用两轮摘要。首轮实时中断或托盘弹回的数据均未计入稳定段。
+
+### 新版的同负载操作
+
+使用 `npm run build:next:linux -- --bench --keep-window` 生成 `dist/bench-keep/linux-unpacked/neko-next`，省略 `--keep-window` 生成 `dist/bench-release/linux-unpacked/neko-next`。分别传入 `web`、`electron` 以及 `--actions scripts/performance/linux/web.json`。同一 [输入序列](../../scripts/performance/linux/web.json) 在 1280 × 840 窗口按 Ctrl + Enter，填写隔离服务地址与合成密钥，经过真实验证页，手动只勾选设备状态后开始。未绕过确认、读取用户输入或改动生产时钟。默认体验组不执行该序列。
+
+两份发行目录来自 `2bfe589`。在独立隔离显示上先各试一次，保留窗口版通过上报、收窗、重新启动唤回和退出，释放窗口版通过断线、单次恢复与退出。预检不计入正式数据。

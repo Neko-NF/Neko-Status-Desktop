@@ -1,0 +1,6 @@
+[
+  ["key","Control_L","Return"], ["wait",300],
+  ["click",520,181], ["key","Control_L","a"], ["type","origin"],
+  ["click",520,331], ["type","key"], ["click",754,795], ["wait",900],
+  ["click",466,198], ["click",754,795]
+]
