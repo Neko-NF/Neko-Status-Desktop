@@ -32,6 +32,7 @@ function Close-SeriesClient($Run) {
     if ($Run.Group -eq 'common') {
         if (!$counts.confirmed) { throw 'No acknowledgements' }
         if ($Run.Variant -eq 'Baseline' -and $counts.exits -ne 1) { throw 'Expected close receipt' }
+        if ($Run.Variant -ne 'Baseline' -and $counts.exits) { throw 'Unexpected lifecycle on session shutdown' }
         if ($Run.Variant -ne 'Baseline' -and !$counts.authorizations) { throw 'Missing validation' }
     }
 }

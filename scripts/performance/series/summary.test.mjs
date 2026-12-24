@@ -10,7 +10,7 @@ import { summarize, markdown } from './summary.mjs';
 const variants = ['Web', 'Tauri', 'Electron', 'Baseline', 'Native'];
 const blank = () => ({ reports: 0, confirmed: 0, images: 0, exits: 0,
   metricProbes: 0, authorizations: 0, metadata: 0, unexpected: 0 });
-const host = mode => ({ kind: 'host', schema: 1, mode, revision: 'b'.repeat(40),
+const host = mode => ({ kind: 'host', schema: 2, mode, revision: 'b'.repeat(40),
   logical: 4, ramMiB: 8192, build: '10.0.26100.0', pwsh: '7.6.0', periodMs: 1000 });
 
 function recording(mode, variant, group, round) {
@@ -52,6 +52,7 @@ function recording(mode, variant, group, round) {
     counts.confirmed += reports;
     atMs += 20;
     rows.push({ kind: 'phase', name, startMs, atMs, durationMs: seconds * 1000,
+      confirmedMs: Array.from({length:reports}, (_,i) => i*10000+5000),
       counts: { ...blank(), reports, confirmed: reports } });
   }
   tick('launch', null, false, false);
@@ -89,7 +90,7 @@ function recording(mode, variant, group, round) {
     }
   }
   action('exit', 100);
-  if (common) ++counts.exits;
+  if (common && variant === 'Baseline') ++counts.exits;
   for (let i = 0; i < 2; ++i) {
     atMs += 1000;
     tick('drain', null, false, false);
@@ -234,6 +235,7 @@ test('a lower reporting cadence or missing release evidence blocks the affected 
       const active = items.find(t => t.kind === 'phase' && t.name === 'active');
       active.counts.reports -= 3;
       active.counts.confirmed -= 3;
+      for (const index of [50, 30, 10]) active.confirmedMs.splice(index,1);
     } else {
       const hide = items.find(t => t.phase === 'hide');
       const reopen = items.find(t => t.phase === 'reopen');
@@ -289,9 +291,36 @@ test('all lifecycles require ordered actions, visible and interactive times, no 
   }
 });
 
+test('session-end messages never produce user exit events and a live background needs regular confirmations', () => {
+  const common = recording('Probe','Native','common',1);
+  common.at(-1).counts.exits = 1;
+  assert(summarize([host('Probe'),...common]).warnings.includes('unexpected-session-exit'));
+  for (const [category, change] of [
+    ['background-gap', row => row.confirmedMs.fill(50)],
+    ['insufficient-confirmations', row => {
+      row.counts.confirmed = 1;
+      row.confirmedMs = [5000];
+    }],
+    ['excess-reports', row => row.counts.reports += 2],
+  ]) {
+    const list = recording('Full','Electron','common',1);
+    const row = list.find(t=>t.name==='tray');
+    change(row);
+    const result = summarize([host('Full'),...list]).runs[0];
+    assert(!result.qualified);
+    assert(result.warnings.includes(category),category);
+  }
+  const earlier = fixture();
+  earlier[0].schema = 1;
+  for (const item of earlier) delete item.confirmedMs;
+  assert(summarize(earlier).qualified);
+});
+
 test('reject unregistered fields, unknown variants, orders outside the plan, bad counter types and transition data', () => {
   for (const alter of [
-    rows => { rows[0].schema = 2; },
+    rows => { rows[0].schema = 3; },
+    rows => { rows.find(t=>t.kind==='phase').confirmedMs = [42]; },
+    rows => { rows.find(t=>t.kind==='phase').confirmedMs = null; },
     rows => { rows[0].periodMs = 500; },
     rows => { rows[0].revision = 'a'.repeat(41); },
     rows => { rows[1].round = 2; },

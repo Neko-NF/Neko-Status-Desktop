@@ -24,7 +24,7 @@ function fields(row, names) {
 
 function headerOf(head) {
   fields(head, 'kind schema mode revision logical ramMiB build pwsh periodMs');
-  check(head.kind === 'host' && head.schema === 1 && ['Probe', 'Full', 'Soak'].includes(head.mode));
+  check(head.kind === 'host' && [1,2].includes(head.schema) && ['Probe', 'Full', 'Soak'].includes(head.mode));
   check(typeof head.revision === 'string' && /^[0-9a-f]{40}$/.test(head.revision));
   check([head.logical, head.ramMiB].every(n => uint(n) && n > 0) && head.periodMs === 1000);
   check([head.build, head.pwsh].every(s => typeof s === 'string' && /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(s)));
@@ -136,14 +136,27 @@ function session(header, identity, rows, end) {
       tail.push(item);
       if (tail.length > 2) tail.shift();
     } else if (item.kind === 'phase') {
-      fields(item, 'kind name startMs durationMs atMs counts');
+      fields(item, 'kind name startMs durationMs atMs counts' + (header.schema === 2 ? ' confirmedMs' : ''));
       check(phases.includes(item.name) && !markers[item.name] && (!pending || pending === item.name));
       check(uint(item.startMs) && item.startMs <= item.atMs && uint(item.durationMs)
         && item.durationMs >= 1000 && item.durationMs <= 3_600_000);
       if (item.durationMs !== durations[item.name] || item.atMs - item.startMs < item.durationMs) {
         errors.add('duration-mismatch');
       }
-      markers[item.name] = { ...item, counts: countsOf(item.counts) };
+      const counts = countsOf(item.counts);
+      let confirmationGapMs = null;
+      if (header.schema === 2) {
+        const offsets = item.confirmedMs, span = item.atMs - item.startMs;
+        check(Array.isArray(offsets) && offsets.length <= 1000 && offsets.length === counts.confirmed);
+        let last = 0, gap = 0;
+        for (const at of offsets) {
+          check(uint(at) && at >= last && at <= span);
+          gap = Math.max(gap, at - last);
+          last = at;
+        }
+        if (common) confirmationGapMs = Math.max(gap, span - last);
+      }
+      markers[item.name] = { counts, startMs:item.startMs, durationMs:item.durationMs, confirmationGapMs };
       timeline.push(item.name);
       lastCompleted = item.atMs;
       pending = null;
@@ -194,6 +207,7 @@ function session(header, identity, rows, end) {
     if (common && !counts.confirmed) errors.add('no-confirmations');
     if (common && identity.variant === 'Baseline' && counts.exits !== 1) errors.add('baseline-exit-unverified');
     if (common && identity.variant !== 'Baseline' && !counts.authorizations) errors.add('validation-unverified');
+    if (identity.variant !== 'Baseline' && counts.exits) errors.add('unexpected-session-exit');
   }
   const windows = {};
   for (const name of phases) {
@@ -204,15 +218,21 @@ function session(header, identity, rows, end) {
     const shown = name === 'idle' || name === 'active';
     const data = metrics(ticks, { variant: identity.variant, shown, startMs, durationMs, periodMs: header.periodMs });
     const actual = marker?.counts ?? null;
+    const confirmationGapMs = marker?.confirmationGapMs ?? null;
     const expectedConfirmations = common && durationMs >= 10_000 ? Math.floor(durationMs / 10_000) : null;
     if (actual) {
       if (actual.confirmed > actual.reports) errors.add('inconsistent-counts');
+      if (expectedConfirmations) {
+        if (actual.confirmed < expectedConfirmations * 0.90) errors.add('insufficient-confirmations');
+        if (actual.reports > expectedConfirmations + 1) errors.add('excess-reports');
+        if (confirmationGapMs == null || confirmationGapMs > 25000) errors.add('background-gap');
+      }
       if (expectedConfirmations && actual.confirmed < expectedConfirmations) {
         data.warnings.push('below-expected-confirmations');
         if (!actual.confirmed) errors.add('silent-steady-phase');
       }
     }
-    windows[name] = { startMs, durationMs, counts: actual, expectedConfirmations,
+    windows[name] = { startMs, durationMs, counts: actual, expectedConfirmations, confirmationGapMs,
       confirmationRate: rate(actual), ...data };
     for (const reason of data.warnings) warnings.add(reason);
     if (!data.qualified) warnings.add('insufficient-steady-coverage');
@@ -440,11 +460,11 @@ export function markdown(report) {
       n?.authorizations, n?.metricProbes, n?.images, n?.exits, n?.unexpected]);
   }
   section('共同任务分段确认',
-    '长段按每 10 秒一次列出预期，短缺需核查调度与响应耗时。这是服务端观测，不能据此推算客户端实际采样次数、送达回执或语义去重。',
-    ['候选 · 轮次 · 阶段', '状态请求', '已确认', '预期', '成功率', '授权检查']);
+    '长段按每 10 秒一次列出预期。确认间隔按秒级外部轮询估计，计入首尾。确认少于 90%、间隔超过 25 秒或请求多出一条以上均需复核。这是服务端观测，不能据此推算本机读数成功率或回执到达率。',
+    ['候选 · 轮次 · 阶段', '状态请求', '已确认', '预期', '成功率', '授权检查', '最大确认间隔 ms']);
   for (const { run, name, data: d } of windows.filter(w => w.run.group === 'common')) {
     row([[run.variant, run.round, phaseLabel[name]].join(' · '), d.counts?.reports, d.counts?.confirmed,
-      d.expectedConfirmations, percent(d.confirmationRate), d.counts?.authorizations]);
+      d.expectedConfirmations, percent(d.confirmationRate), d.counts?.authorizations, d.confirmationGapMs]);
   }
   section('会话与清理',
     '退出需要主进程正常结束，并在最后连续两次观测中都没有已归属进程或待核查的残留。过渡期缺行、归属异常和采样峰值详见同目录 JSON。采样间隙内的短命进程可能无法观察。',

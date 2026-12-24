@@ -236,3 +236,8 @@
 
 - [首轮预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51659696592)通过 UIA 编译、PerfProc、原版源码核对及隔离 ASAR 构建。新包构建直接调用 Node 时缺少 Windows 的 npm 启动路径，出现 `spawn npm ENOENT`。新增 `npm run compare:next:windows`，沿用 npm 提供的 CLI 路径。本机完成两个 Windows 目录交叉打包，比对 ASAR 只有收起函数不同，两者均无测量管道。
 - 加强对零进程残留计数、启动与退出时序、缺少转发、验证或退出回执的拒绝。PowerShell 221 + 138 + 171 + 67 项、Node 50 组通过，另通过 599 行模拟采集到汇总的流程验证。部署端未结问题检查未完成。
+
+## 上报连续性核实
+
+- 在 Windows 长测启动前补上[确认时间分布](../scripts/performance/series/format.md)。共同负载首次收起期间必须出现新确认，长段要求至少 90% 计划确认、无超过 25 秒的观察空窗、无异常密集发送。记录按秒轮询观察到的确认偏移，禁止写入完整请求。系统会话结束未获用户明确退出意图时不允许发送退出事件。
+- PowerShell 232 + 138 + 171 + 67 项和 Node 51 组通过。旧探针若缺少间隔证据，仅能判断流程是否成立。部署端未结问题检查未完成。

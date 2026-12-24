@@ -85,4 +85,33 @@ foreach ($variant in 'Baseline','Native') {
     }
     Assert-SeriesTest (!$context.Service -and !$context.Unsafe) 'fixture-exit'
 }
+# Exercise the real timeline and JSON serializer with an in-memory
+# monotonic clock. Never wait for a desktop or consume real samples here.
+& {
+    function Confirm-SeriesWindow($Run, $Shown) { if ($Shown) { throw 'Unexpected visible phase' } }
+    function Invoke-SeriesService($Context) {
+        $counter = Get-SeriesZero
+        $counter.reports = $counter.confirmed = [long][math]::Floor($Context.Clock.ElapsedMilliseconds / 10000)
+        $Context.Counts = $counter
+        $counter
+    }
+    function Add-HostedTick($Run, $Phase, $Start) {
+        if ($Phase -ne 'tray' -or $Start -ne 0L) { throw 'Unexpected timing' }
+        $Run.Clock.ElapsedMilliseconds += 50
+    }
+    function Start-Sleep([int]$Milliseconds) { $clock.ElapsedMilliseconds += $Milliseconds }
+    $script:periodMs = 1000
+    foreach ($duration in 6000,10000,60000) {
+        $clock = @{ ElapsedMilliseconds = 0L }
+        $script:writer = [IO.StringWriter]::new()
+        try {
+            Measure-SeriesPeriod @{Group='common';Clock=$clock} 'tray' $duration $false
+            $row = ConvertFrom-Json -InputObject $script:writer.ToString()
+            Assert-SeriesTest ($row.confirmedMs -is [array]) 'offset-list'
+            Assert-SeriesTest ($row.confirmedMs.Count -eq [math]::Floor($duration/10000)) 'offset-count'
+            Assert-SeriesTest ($row.counts.confirmed -eq $row.confirmedMs.Count) 'offset-alignment'
+            if ($duration -ge 10000) { Assert-SeriesTest ($row.confirmedMs[-1] -eq $duration + 50) 'offset-end' }
+        } finally { $script:writer.Dispose() }
+    }
+}
 Write-Host "Series tests passed ($checks checks)."

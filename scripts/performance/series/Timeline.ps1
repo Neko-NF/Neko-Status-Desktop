@@ -87,6 +87,8 @@ function Measure-SeriesPeriod($Run, [string]$Phase, [int]$Duration, [bool]$Shown
     $Run.Stage = $Phase
     $measured = $Phase -in @('idle','active','tray','resident')
     $before = Invoke-SeriesService $Run
+    $confirmations = [Collections.Generic.List[long]]::new()
+    $track = $measured -and $Run.Group -eq 'common'
     $begin = $Run.Clock.ElapsedMilliseconds
     $next = 0L
     while ($true) {
@@ -96,6 +98,15 @@ function Measure-SeriesPeriod($Run, [string]$Phase, [int]$Duration, [bool]$Shown
         Confirm-SeriesWindow $Run $Shown
         if ($measured) {
             Add-HostedTick $Run $Phase $begin
+            if ($track) {
+                # Check the separate loopback service, never the measured
+                # client. Retain only arrival offsets to detect silent gaps.
+                $observed = (Invoke-SeriesService $Run).confirmed - $before.confirmed
+                if ($observed -gt 1000) { throw 'Unexpected report volume' }
+                while ($confirmations.Count -lt $observed) {
+                    $confirmations.Add($Run.Clock.ElapsedMilliseconds - $begin)
+                }
+            }
             if ($elapsed -ge $Duration) { break }
         } else { Add-HostedTick $Run $Phase }
         $after = $Run.Clock.ElapsedMilliseconds - $begin
@@ -103,10 +114,11 @@ function Measure-SeriesPeriod($Run, [string]$Phase, [int]$Duration, [bool]$Shown
     }
     Confirm-SeriesWindow $Run $Shown
     if ($measured) {
-        $difference = Get-SeriesDifference $before (Invoke-SeriesService $Run)
+        $afterCounts = if ($track) { $Run.Counts } else { Invoke-SeriesService $Run }
+        $difference = Get-SeriesDifference $before $afterCounts
         Write-HostedRecord ([ordered]@{
             kind='phase'; name=$Phase; startMs=$begin; durationMs=$Duration; atMs=$Run.Clock.ElapsedMilliseconds
-            counts=$difference
+            counts=$difference; confirmedMs=$confirmations
         })
     }
 }
@@ -119,8 +131,13 @@ function Measure-SeriesCycle($Run, $Plan, [int]$Number) {
     Wait-SeriesTask $Run 'hide' $watch $pending
     Write-SeriesAction $Run 'hide' $pending.GetAwaiter().GetResult()
     if ($Number -eq 1) {
+        $hidden = Invoke-SeriesService $Run
         Measure-SeriesPeriod $Run 'grace' $Plan.Grace $false
         Measure-SeriesPeriod $Run $Plan.Phase $Plan.Hidden $false
+        $Run.Stage = 'background'
+        if ($Run.Group -eq 'common' -and (Invoke-SeriesService $Run).confirmed -le $hidden.confirmed) {
+            throw 'No background acknowledgement'
+        }
     } else {
         # Mix short turns with three more complete window teardown cycles.
         $delay = if ($Number % 10 -eq 0) { $Plan.Grace } else { 2500 }
