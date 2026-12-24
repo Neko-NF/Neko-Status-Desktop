@@ -107,10 +107,10 @@ export function priorFeatures(features: Snapshot['priorFeatures']) {
 export function handoff(s: Snapshot, canPreview: boolean) {
   const reason = { clear:'未发现已知旧版冲突', running:'旧版或活动代理仍在运行', configured:'检测到旧版启动项', unknown:'无法确定旧版运行状态' };
   const help = {
-    clear: '可以继续使用本版本。重新打开旧版可能自动分享，切换前请先暂停并退出本版本。',
-    running: '请先在正在运行的旧版暂停上报、关闭关注动态和自动启动，再从托盘退出旧版与活动代理。',
-    configured: '请先在 Windows 启动应用中核对旧版和活动代理。即使已禁用，系统仍可能保留启动项。重新打开旧版可能自动分享。',
-    unknown: '未能完整检查进程或启动项。请在任务管理器中核对旧版和活动代理，再重新检查。',
+    clear: '可以继续使用本版本。旧版启动时可能自动上报。如需打开旧版，请先暂停并退出本版本，再断网操作。',
+    running: '请先断网，在旧版暂停上报、关闭关注动态和自动启动。从托盘退出旧版与活动代理后再联网，避免延迟上报。',
+    configured: '请先核对 Windows 启动应用中的旧版与活动代理。禁用后仍可能保留启动项。旧版可能自动上报，如需打开请先断网。',
+    unknown: '未能完整检查进程或启动项。请在任务管理器核对旧版与活动代理，再重新检查。如需打开旧版，请先断网。',
   };
   const migrating = ['available','damaged','dismissed'].includes(s.legacy);
   return `<h2 class="question">${reason[s.previous]}</h2>

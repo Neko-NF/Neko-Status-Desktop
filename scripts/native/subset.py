@@ -25,6 +25,8 @@ def alphabet():
     for folder, glob in [(NATIVE / "src", "*.rs"), (ROOT / "client/web", "*.ts")]:
         for path in folder.rglob(glob):
             text += path.read_text(encoding="utf8")
+    # The trial displays fixed application titles from the core.
+    text += (NATIVE.parent / "core/src/privacy.rs").read_text(encoding="utf8")
     return set(range(32, 127)) | {ord(char) for char in text if ord(char) > 126}
 
 

@@ -1,0 +1,97 @@
+name: Isolated review of synthetic desktop frames
+
+on:
+  push:
+    branches: [rewrite-v2-lab]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+  TZ: Asia/Shanghai
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: node:24-trixie-slim
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Use Debian 13 system fonts and Chromium
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-core fonts-liberation python3 ca-certificates
+          chromium --version
+          node --version
+          npm ci --ignore-scripts --no-fund
+      - name: Verify the browser and service boundaries
+        run: |
+          npm run check:next
+          npm run test:next
+          node scripts/next.mjs web
+      - name: Render every reference including changed views
+        run: node scripts/visual-review/check.mjs
+      - name: Inspect synthetic RGBA differences
+        if: always()
+        run: python3 -B scripts/visual-review/lab-output.py web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-synthetic
+          path: dist/visual-review/
+          if-no-files-found: error
+          retention-days: 5
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Regenerate OFL subsets from pinned inputs
+        run: |
+          docker run --rm -v "$PWD:/app" -w /app python:3.13-slim-trixie sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends fonts-noto-cjk
+            pip install --disable-pip-version-check fonttools==4.61.1
+            python -B scripts/native/subset.py
+          '
+          python3 -B scripts/visual-review/lab-output.py fonts
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/target
+          key: native-ui-v1-${{ runner.os }}-${{ hashFiles('native/desktop/Cargo.lock') }}
+          restore-keys: native-ui-v1-${{ runner.os }}-
+      - name: Check formatting independently
+        id: styles
+        working-directory: native/desktop
+        run: cargo fmt --all -- --check
+      - name: Check Rust clippy
+        if: always()
+        working-directory: native/desktop
+        run: cargo clippy --locked -p neko-native -p neko-core --all-targets --all-features -- -D warnings
+      - name: Render the real egui software surfaces
+        if: always()
+        working-directory: native/desktop
+        run: NEKO_NATIVE_EVIDENCE="$GITHUB_WORKSPACE/dist/native" cargo test --locked -p neko-native -p neko-core --all-targets
+      - name: Inspect the synthetic native frames
+        if: always()
+        run: python3 -B scripts/visual-review/lab-output.py native
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-synthetic
+          path: |
+            dist/native
+            native/desktop/window/assets/*.otf
+            native/desktop/window/assets/chars.txt
+          if-no-files-found: error
+          retention-days: 5

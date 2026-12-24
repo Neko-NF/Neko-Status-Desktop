@@ -20,13 +20,13 @@ ShowUninstDetails show
 !define MUI_UNICON "neko.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 ${PRODUCT}"
-!define MUI_WELCOMEPAGE_TEXT "请先从托盘退出正在使用的版本。$\r$\n$\r$\n仅安装到当前用户的应用目录，并在开始菜单创建入口。旧版数据和偏好都会保留。$\r$\n$\r$\n安装过程不联网，不启动应用，不开启登录时启动。"
+!define MUI_WELCOMEPAGE_TEXT "请先从托盘退出正在使用的版本。旧版可能自动上报，如需打开旧版，请先断网。$\r$\n$\r$\n仅安装到当前用户的应用目录，并在开始菜单创建入口。旧版数据和偏好都会保留。$\r$\n$\r$\n安装过程不联网，不启动应用，不开启登录时启动。"
 !define MUI_FINISHPAGE_TITLE "安装完成"
 !define MUI_FINISHPAGE_TEXT "从开始菜单打开 ${PRODUCT}。$\r$\n$\r$\n第一次打开只在本机查看，是否分享由你决定。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载 ${PRODUCT} 会移除本版本的应用文件和入口。旧版数据、偏好和已保存的设备密钥会保留。需要移除密钥时，请先在应用中忘记设备。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载 ${PRODUCT} 会移除本版本的应用文件和入口。旧版数据、偏好和已保存的设备密钥会保留。需要移除密钥时，请先打开“管理配对”，选择“移除本机配对”。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
