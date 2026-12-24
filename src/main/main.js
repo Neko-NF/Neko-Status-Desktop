@@ -1202,9 +1202,12 @@ app.whenReady().then(async () => {
     sendToRenderer(IPC_EVENTS.SERVICE_TICK, data);
     refreshTrayMenu();
   });
+  let wasReporting = statusService.isRunning;
   statusService.setStatusChangeCallback((isRunning, serviceState) => {
     sendToRenderer(IPC_EVENTS.SERVICE_STATUS_CHANGED, { isRunning, serviceState });
     refreshTrayMenu();
+    if (wasReporting === isRunning) return;
+    wasReporting = isRunning;
     showNotification('服务状态变更', isRunning ? '上报服务已启动' : '上报服务已停止');
   });
   statusService.setKeyStatusCallback((code, message) => {
@@ -1260,36 +1263,24 @@ app.whenReady().then(async () => {
     });
   }, 30 * 60 * 1000);
 
-  // 应用启动后同步设备元数据（兜底机制，防止渲染进程未能正常触发 syncMeta）
-  // 正常情况下 app:init 回调已在渲染进程侧完成首次同步，此处仅在延迟后补发一次确保万无一失
-  setTimeout(() => {
-    const deviceKey = configStore.get('deviceKey');
-    if (deviceKey) {
-      const serverUrl = configStore.getServerUrl();
-      const reportEnabled = statusService.isRunning;
-      const captureEnabled = configStore.get('enableScreenshot') === true;
-      fetch(`${serverUrl}/api/device/meta`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceKey, reportEnabled, captureEnabled, clientVersion: APP_VERSION, appVersion: APP_VERSION }),
-        signal: AbortSignal.timeout(8000),
-      }).then(r => {
-        if (r.ok) console.log('[Meta] 启动元数据同步成功');
-        else console.warn(`[Meta] 启动元数据同步失败: HTTP ${r.status}`);
-      }).catch(e => console.warn('[Meta] 启动元数据同步异常:', e.message));
-    }
-  }, 10000);
+  // Metadata is owned by device:syncMeta. A second startup timer can race
+  // with an explicit stop or a change of destination.
 
-  // 定期采集系统指标（5s 一次，配合 1m 区间每 5s 刷新），延迟首次采集等窗口渲染完成
+  // Keep sampling while the window is hidden. A slow platform call cannot
+  // create parallel workers or add the same sample to history twice.
   setTimeout(() => {
+    let sampling = false;
     setInterval(async () => {
+      if (sampling || isQuitting) return;
+      sampling = true;
       try {
         const m = await systemUtils.getSystemMetrics();
+        if (isQuitting) return;
         m.timestamp = Date.now();
         metricsHistory.push(m);
         if (metricsHistory.length > MAX_METRICS_HISTORY) metricsHistory.shift();
         sendToRenderer(IPC_EVENTS.SYSTEM_METRICS_UPDATE, m);
-      } catch { /* 指标采集失败静默处理 */ }
+      } catch { /* Missing sample */ } finally { sampling = false; }
     }, 5000);
   }, 3000);
 }).catch((error) => {

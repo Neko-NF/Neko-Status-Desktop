@@ -743,7 +743,13 @@ function blurScreenshotBuffer(buffer, options = {}) {
 let _prevNetStats = null;
 let _prevNetTime = 0;
 
-async function getSystemMetrics() {
+let currentSample;
+function getSystemMetrics() {
+  currentSample ??= sampleMetrics().finally(() => { currentSample = null; });
+  return currentSample;
+}
+
+async function sampleMetrics() {
   const os = require('os');
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
@@ -756,6 +762,7 @@ async function getSystemMetrics() {
     setTimeout(() => {
       const cpus2 = os.cpus();
       let idleDelta = 0, totalDelta = 0;
+      if (cpus1.length !== cpus2.length) return resolve(null);
       for (let i = 0; i < cpus2.length; i++) {
         const t1 = cpus1[i].times, t2 = cpus2[i].times;
         idleDelta += t2.idle - t1.idle;
@@ -766,13 +773,9 @@ async function getSystemMetrics() {
     }, 500);
   });
 
-  // Network latency: measure an actual configured server response.
-  let networkLatency = -1;
-  try {
-    const apiService = require('./api-service');
-    const result = await apiService.testConnection();
-    networkLatency = result && result.ok ? result.latencyMs : -1;
-  } catch { /* 网络检测失败 */ }
+  // This sample is strictly local. Only the explicit connection check
+  // contacts a server. -1 is the original renderer's unavailable sentinel.
+  const networkLatency = -1;
 
   // 网络速度：通过 PowerShell 读取网络接口计数器
   let netDownBps = 0, netUpBps = 0;
