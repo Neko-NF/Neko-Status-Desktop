@@ -237,7 +237,11 @@ function createAppShell(deps) {
     return developerModeWindow;
   }
 
-  function createWindow() {
+  function createWindow({ revealAfter = isAutoStart ? null : 1800 } = {}) {
+    // A second instance can arrive while the startup update check is pending.
+    const existing = getMainWindow();
+    if (getIsQuitting() || (existing && !existing.isDestroyed())) return;
+
     const savedScale = configStore.get('uiScale') || 100;
     const zoomFactor = Math.max(0.5, Math.min(3.0, savedScale / 100));
 
@@ -265,17 +269,22 @@ function createAppShell(deps) {
     setMainWindow(mainWindow);
     attachMainWindowShortcutPolicy(mainWindow);
     mainWindow.setMenuBarVisibility(false);
-    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
 
-    const revealIfNeeded = () => {
-      const currentWindow = getMainWindow();
-      if (isAutoStart || !currentWindow || currentWindow.isDestroyed()) return;
-      if (currentWindow.isMinimized()) currentWindow.restore();
-      currentWindow.show();
-      currentWindow.focus();
-    };
+    // Ready and timeout share one initial reveal. A later visibility choice
+    // (including closing to the tray) takes precedence over either callback.
+    let revealTimer = null;
+    function cancelInitialReveal() {
+      if (revealTimer === null) return;
+      clearTimeout(revealTimer);
+      revealTimer = null;
+      mainWindow.removeListener('ready-to-show', revealOnce);
+    }
+    function revealOnce() {
+      if (revealTimer === null) return;
+      cancelInitialReveal();
+      if (getMainWindow() === mainWindow && !mainWindow.isDestroyed()) showWindow();
+    }
 
-    mainWindow.once('ready-to-show', revealIfNeeded);
     mainWindow.webContents.on('did-finish-load', () => {
       if (process.env.NEKO_STARTUP_TRACE === '1') {
         console.log('[StartupTrace] main window did-finish-load');
@@ -289,8 +298,6 @@ function createAppShell(deps) {
         console.log(`[Renderer:${level}] ${message} (${sourceId}:${line})`);
       });
     }
-
-    setTimeout(revealIfNeeded, 1800);
 
     mainWindow.webContents.on('render-process-gone', (_event, details) => {
       console.error('[MainWindow] renderer process gone:', details?.reason || 'unknown');
@@ -309,6 +316,8 @@ function createAppShell(deps) {
     });
 
     mainWindow.on('closed', () => {
+      cancelInitialReveal();
+      if (getMainWindow() !== mainWindow) return;
       if (process.env.NEKO_STARTUP_TRACE === '1') {
         console.log('[StartupTrace] main window closed');
       }
@@ -322,18 +331,22 @@ function createAppShell(deps) {
       if (configStore.get('debugEnabled')) openDeveloperModeWindow();
     });
     mainWindow.on('show', () => {
+      cancelInitialReveal();
       if (configStore.get('debugEnabled')) openDeveloperModeWindow();
     });
     mainWindow.on('minimize', () => {
+      cancelInitialReveal();
       const panel = getDeveloperModeWindow();
       if (panel) panel.hide();
     });
     mainWindow.on('hide', () => {
+      cancelInitialReveal();
       const panel = getDeveloperModeWindow();
       if (panel) panel.hide();
     });
 
     mainWindow.on('close', (event) => {
+      cancelInitialReveal();
       if (getIsQuitting()) return;
 
       const action = configStore.get('closeAction');
@@ -369,20 +382,18 @@ function createAppShell(deps) {
       }
     });
 
+    if (revealAfter !== null) {
+      revealTimer = setTimeout(revealOnce, revealAfter);
+      mainWindow.once('ready-to-show', revealOnce);
+    }
+    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
   }
 
   function showWindow() {
+    if (getIsQuitting()) return;
     const mainWindow = getMainWindow();
     if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow();
-      setTimeout(() => {
-        const currentWindow = getMainWindow();
-        if (currentWindow && !currentWindow.isDestroyed()) {
-          if (currentWindow.isMinimized()) currentWindow.restore();
-          currentWindow.show();
-          currentWindow.focus();
-        }
-      }, 250);
+      createWindow({ revealAfter: 250 });
       return;
     }
     if (mainWindow.isMinimized()) mainWindow.restore();
