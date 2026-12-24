@@ -570,102 +570,99 @@ impl View<'_> {
         )
     }
 
-    // The illustration contains only a synthetic note and overlapping windows.
-    // Draw the allowed result cell by cell so there is no real desktop input,
-    // hidden capture or original screenshot behind a translucent overlay.
-    fn sample(&self, ui: &mut Ui, frame: Rect, result: Option<Frame>) {
-        let p = self.p;
-        let palette = if self.contrast {
-            [
-                p.paper, p.ink, p.paper, p.ink, p.paper, p.ink, p.paper, p.ink,
-            ]
-        } else {
-            [
-                Color32::from_rgb(167, 195, 231),
-                Color32::from_rgb(245, 248, 254),
-                Color32::from_rgb(255, 220, 158),
-                Color32::from_rgb(202, 217, 240),
-                Color32::from_rgb(238, 176, 102),
-                Color32::from_rgb(65, 98, 163),
-                Color32::from_rgb(153, 180, 222),
-                Color32::from_rgb(124, 154, 198),
-            ]
-        };
-        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(frame));
-        let u = frame.width() / 16.;
-        let v = frame.height() / 10.;
-        let section = |x: f32, y: f32, w: f32, h: f32| {
-            rect(frame.left() + x * u, frame.top() + y * v, w * u, h * v)
-        };
-        match result {
-            Some(Frame::Mosaic) => {
-                let grid = [
-                    b"0000000000000000",
-                    b"0111111112222000",
-                    b"0133333312442000",
-                    b"0133333312222000",
-                    b"0111115555555500",
-                    b"0133335666666500",
-                    b"0111115666666500",
-                    b"0000005555555500",
-                    b"0000000000000000",
-                    b"7777777777777777",
-                ];
-                for (j, row) in grid.iter().enumerate() {
-                    for (i, n) in row.iter().enumerate() {
-                        painter.rect_filled(
-                            section(i as f32, j as f32, 1., 1.).expand(0.35),
-                            0,
-                            palette[(n - b'0') as usize],
-                        );
-                    }
-                }
+    // This asset is an array expression in both JSON and Rust. Including
+    // the integer data at compile time avoids a file read or a JSON parser.
+    pub(super) fn trial_pixels() -> Option<neko_core::privacy::Thumbnail> {
+        const LAYERS: &[[u8; 7]] = &include!("../../../../../client/assets/trial.json");
+        let mut pixels = Zeroizing::new(vec![0; 160 * 100 * 4]);
+        for &[x, y, w, h, r, g, b] in LAYERS {
+            let [x, y, w, h] = [x, y, w, h].map(usize::from);
+            if w == 0 || h == 0 || x + w > 160 || y + h > 100 {
+                return None;
             }
-            None => {
-                painter.rect_filled(frame, 5., palette[0]);
-                painter.rect_filled(section(1., 1., 8., 6.), 4., palette[1]);
-                painter.rect_filled(section(9.5, 1., 3.5, 3.), 3., palette[2]);
-                painter.rect_filled(section(10., 1.8, 2., 0.3), 1., palette[4]);
-                for i in 0..4 {
-                    painter.rect_filled(
-                        section(1.8, 2. + i as f32 * 1.1, 5.4 - i as f32 * 0.5, 0.28),
-                        1.,
-                        palette[3],
-                    );
-                }
-                painter.rect_filled(section(6., 4.1, 8., 3.9), 4., palette[5]);
-                painter.rect_filled(section(6.6, 5.1, 6.8, 2.3), 2., palette[6]);
-                painter.rect_filled(section(0., 9., 16., 1.), 0., palette[7]);
-            }
-            _ => {
-                painter.rect_filled(frame, 5., p.wash);
-                self.art.glyph(
-                    &painter,
-                    frame.center() - vec2(0., 10.),
-                    22.,
-                    "shield",
-                    p.accent,
-                );
-                painter.text(
-                    frame.center() + vec2(0., 13.),
-                    Align2::CENTER_CENTER,
-                    "不附图",
-                    bold(13.),
-                    p.ink,
-                );
+            for row in y..y + h {
+                let start = (row * 160 + x) * 4;
+                pixels[start..start + w * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .fill([b, g, r, 255]);
             }
         }
-        painter.rect_stroke(frame, 2., Stroke::new(1_f32, p.edge), StrokeKind::Inside);
-        let name = if result.is_some() {
-            "模拟结果，未发送"
+        Some(neko_core::privacy::Thumbnail {
+            width: 160,
+            height: 100,
+            pixels,
+        })
+    }
+
+    // Display the actual RGB cells from the production encoder. Any error
+    // suppresses the image. There is no fallback to the unprotected source.
+    pub(super) fn trial_mosaic(source: &neko_core::privacy::Thumbnail) -> Option<egui::ColorImage> {
+        let protected = neko_core::privacy::protect(source).ok()?;
+        let decoder = png::Decoder::new(std::io::Cursor::new(protected.bytes()));
+        let mut reader = decoder.read_info().ok()?;
+        let mut rgb = [0; 16 * 10 * 3];
+        let info = reader.next_frame(&mut rgb).ok()?;
+        if (info.width, info.height) != (16, 10)
+            || info.color_type != png::ColorType::Rgb
+            || info.bit_depth != png::BitDepth::Eight
+        {
+            return None;
+        }
+        Some(egui::ColorImage::from_rgb([16, 10], &rgb))
+    }
+
+    // Cache only the two fixed, synthetic textures. Never cache permissions,
+    // decisions, foreground names or any data from a user's desktop.
+    fn trial_texture(ui: &Ui, mosaic: bool) -> Option<egui::TextureHandle> {
+        let id = Id::new(("trial-art", mosaic));
+        if let Some(texture) = ui.data_mut(|data| data.get_temp(id)) {
+            return Some(texture);
+        }
+        let mut source = Self::trial_pixels()?;
+        let image = if mosaic {
+            Self::trial_mosaic(&source)?
         } else {
-            "合成桌面"
+            for pixel in source.pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            egui::ColorImage::from_rgba_unmultiplied([160, 100], &source.pixels)
         };
+        let texture = ui
+            .ctx()
+            .load_texture("trial", image, egui::TextureOptions::NEAREST);
+        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+        Some(texture)
+    }
+
+    fn sample(&self, ui: &mut Ui, frame: Rect, texture: Option<&egui::TextureHandle>, label: &str) {
+        let p = self.p;
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(frame));
+        if let Some(texture) = texture {
+            painter.image(texture.id(), frame, rect(0., 0., 1., 1.), Color32::WHITE);
+        } else {
+            painter.rect_filled(frame, 5., p.wash);
+            self.art.glyph(
+                &painter,
+                frame.center() - vec2(0., 10.),
+                22.,
+                "shield",
+                p.accent,
+            );
+            painter.text(
+                frame.center() + vec2(0., 13.),
+                Align2::CENTER_CENTER,
+                "不附图",
+                bold(13.),
+                p.ink,
+            );
+        }
+        painter.rect_stroke(frame, 2., Stroke::new(1_f32, p.edge), StrokeKind::Inside);
         text(
             ui,
             frame.center_bottom() + vec2(0., 6.),
             Align2::CENTER_TOP,
-            name,
+            label,
             regular(13.),
             p.soft,
         );
@@ -674,10 +671,16 @@ impl View<'_> {
     pub(super) fn trial(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = self.p;
         let mut y = area.top();
+        let status = if self.s.stage.active() {
+            "分享任务照常继续，试算不改变授权。"
+        } else {
+            "本版本当前未分享，试算不会开启分享。"
+        };
+        y += paragraph(ui, lane(area, y, 42.), status, bold(14.), p.ink) + 3.;
         y += paragraph(
             ui,
-            lane(area, y, 60.),
-            "只使用合成画面。不会查看电脑内容或发送数据。",
+            lane(area, y, 42.),
+            "只用合成画面试算，示例不会上传。",
             regular(14.),
             p.ink,
         ) + 12.;
@@ -708,32 +711,45 @@ impl View<'_> {
         {
             self.d.trial.example = chosen;
         }
-        let result = example(&self.d.trial.scope, self.d.trial.example);
+        let trial = &self.d.trial;
+        let mut result = example(&trial.scope, trial.example);
+        let source = Self::trial_texture(ui, false);
+        let output = if result.screen == Frame::Mosaic {
+            let image = source.as_ref().and_then(|_| Self::trial_texture(ui, true));
+            if image.is_none() {
+                result.screen = Frame::Unavailable;
+            }
+            image
+        } else {
+            None
+        };
         y += 59.;
         let w = (half - 18.).min(193.);
         let h = w * 10. / 16.;
         let x = area.center().x;
-        self.sample(ui, rect(x - w - 18., y, w, h), None);
+        self.sample(ui, rect(x - w - 18., y, w, h), source.as_ref(), "合成桌面");
         self.art
             .glyph(ui.painter(), pos2(x, y + h / 2.), 17., "arrow", p.quiet);
-        self.sample(ui, rect(x + 18., y, w, h), Some(result.screen));
+        self.sample(ui, rect(x + 18., y, w, h), output.as_ref(), "试算结果");
         y += h + 37.;
         let verdict = format!(
             "{}  ·  {}",
             title(result.title),
             image(result.screen, ImageResult::None)
         );
-        y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 9.;
-        if self.d.trial.example == Example::Private && self.d.trial.scope.excluded.is_empty() {
-            y += paragraph(
-                ui,
-                lane(area, y, 40.),
-                "尚未排除任何程序。此处使用 Notes.exe。",
-                regular(13.),
-                p.alert,
-            ) + 9.;
+        y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 6.;
+        let mut note = match trial.example {
+            Example::Regular => "模拟前台为 Editor.exe。".into(),
+            Example::Unavailable => "无法识别前台，跳过标题和整张图。".into(),
+            Example::Private => match trial.scope.excluded.first() {
+                Some(name) => format!("模拟前台为 {name}。"),
+                None => "Notes.exe 未被排除，按上方勾选项试算。".into(),
+            },
+        };
+        if output.is_some() {
+            note.push_str("16 × 10 色块仍可能透露配色和布局。");
         }
-        y += 10.;
+        y += paragraph(ui, lane(area, y, 42.), &note, regular(13.), p.soft) + 16.;
         line(ui, lane(area, y, 0.), p.rule);
         y += 15.;
         text(
@@ -752,8 +768,10 @@ impl View<'_> {
             regular(13.),
             p.soft,
         ) + 11.;
-        let editable =
-            self.d.trial.can_edit && !self.d.busy && self.d.trial.context == self.s.context;
+        let editable = self.d.trial.can_edit
+            && !self.s.stage.active()
+            && !self.d.busy
+            && self.d.trial.context == self.s.context;
         if editable {
             let mut edit = lane(area, y, 65.);
             edit.set_right(area.right() - 85.);
@@ -776,8 +794,10 @@ impl View<'_> {
                     "锁屏检测不可用，排除名单暂时只读。"
                 } else if self.s.locked_credential {
                     "请先处理受锁凭据。"
-                } else {
+                } else if self.s.stage.active() {
                     "请先暂停，再重新打开试算调整名单。"
+                } else {
+                    "请重新打开试算，再调整排除名单。"
                 },
                 regular(13.),
                 p.soft,

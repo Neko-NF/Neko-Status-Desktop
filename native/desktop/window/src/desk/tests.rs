@@ -895,3 +895,73 @@ fn assistive_text_replacement_is_write_only_scoped_and_cannot_submit() {
     v.idle();
     assert!(v.desk.pairing.secret.is_empty());
 }
+
+#[test]
+fn privacy_trial_matches_the_shared_bgra_and_all_160_protected_cells() {
+    // The web regression pins these same two FNV-1a checksums. PNG
+    // compression and scanline filters are allowed to differ.
+    fn checksum(bytes: impl Iterator<Item = u8>) -> u32 {
+        bytes.fold(2166136261, |h, n| (h ^ u32::from(n)).wrapping_mul(16777619))
+    }
+    let mut source = View::trial_pixels().unwrap();
+    assert_eq!((source.width, source.height), (160, 100));
+    assert!(source.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    assert_eq!(checksum(source.pixels.iter().copied()), 0x4545fb1e);
+    let output = View::trial_mosaic(&source).unwrap();
+    assert_eq!(output.size, [16, 10]);
+    let rgb = output.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]);
+    assert_eq!(checksum(rgb), 0x5a3d8b45);
+    source.pixels[3] = 127;
+    assert!(View::trial_mosaic(&source).is_none());
+}
+
+#[test]
+fn privacy_trial_never_paints_cached_cells_when_the_example_withholds_the_image() {
+    let mut v = Viewport::new();
+    v.ctx.enable_accesskit();
+    v.state.scope.screen = true;
+    v.state.scope.excluded = vec!["Notes.exe".into()];
+    let grant = v.state.scope.clone();
+    v.desk.enter(Trial, &v.state);
+    let pixels =
+        |v: &Viewport, rgb: u32| v.pixels.iter().filter(|&&c| c & 0x00ff_ffff == rgb).count();
+    for (mode, screen, include, reason) in [
+        (Example::Regular, true, true, "仅保护图"),
+        (Example::Private, true, false, "截图已排除"),
+        (Example::Unavailable, true, false, "截图保护性跳过"),
+        (Example::Regular, false, false, "截图关闭"),
+        (Example::Regular, true, true, "仅保护图"),
+    ] {
+        v.desk.trial.example = mode;
+        v.desk.trial.scope.screen = screen;
+        v.idle();
+        assert!(pixels(&v, 0xa8cae9) > 500, "synthetic desktop");
+        assert_eq!(pixels(&v, 0xb0d0f0) > 500, include, "protected sky");
+        let labels = format!("{:?}", v.tree);
+        assert!(labels.contains("分享任务照常继续"));
+        assert!(labels.contains("只用合成画面试算"));
+        assert!(labels.contains(reason));
+        assert!(v.state.scope == grant);
+    }
+    v.state.stage = Stage::Expired;
+    v.state.context += 1;
+    v.idle();
+    let labels = format!("{:?}", v.tree);
+    assert!(labels.contains("本版本当前未分享"));
+    assert!(!labels.contains("请先暂停"));
+    v.desk.reset();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.scope = Scope::default();
+    v.contrast = Some(Palette::contrast(
+        Color32::BLACK,
+        Color32::WHITE,
+        Color32::YELLOW,
+        Color32::BLACK,
+    ));
+    v.desk.enter(Trial, &v.state);
+    v.idle();
+    assert!(pixels(&v, 0xb0d0f0) > 500);
+    assert!(format!("{:?}", v.tree).contains("本版本当前未分享"));
+    assert!(v.state.scope == Scope::default());
+}

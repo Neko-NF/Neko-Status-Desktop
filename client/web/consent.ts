@@ -1,6 +1,7 @@
 import { LIMITS, active, type Example, type Limit, type Scope, type Selection, type Snapshot } from '../shared/model';
 import { button, callout, disabled, el, escape, options, text } from './dom';
 import { icon } from './icons';
+import layers from '../assets/trial.json';
 import { imageResult, period, time, titleResult } from './status';
 
 export interface Draft {
@@ -107,25 +108,37 @@ export function accessPage(s: Snapshot) {
     <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会立即取消在途操作。已经发出的内容可能仍被服务接收，撤回不能清除对方保存的旧图或记录。</p>`;
 }
 
-// The sample contains only a desk, notes and a blank mail window drawn here.
-// The result uses the same selection function as a real host request.
-function picture() {
-  const grid = [
-    '0000000000000000','0111111112222000','0133333312442000','0133333312222000',
-    '0111115555555500','0133335666666500','0111115666666500','0000005555555500',
-    '0000000000000000','7777777777777777',
-  ];
-  return `<div class="mockdesk" aria-hidden="true">
-    <div class="fake-screen"><div class="note-sheet">示例笔记<i></i><i></i><i></i></div><div class="memo"></div><div class="mail">草稿<i></i><i></i></div></div>
-    <div class="mosaic">${grid.join('').split('').map(c => `<i class="c${c}"></i>`).join('')}</div>
-    <div class="omitted">${icon('shield',28)}<b>不附图</b></div>
-  </div>`;
+// Decoded offline from client/host/privacy.protect. Each triplet is one
+// cell's three channel levels (0..7). Tests compare every rendered color
+// to the production PNG without bundling Node, a decoder or a capture API.
+const protectedExample = [
+  '567567567567567567567567567567567567567567567567',
+  '567667666677677677677677677567664763763763566567',
+  '567566777667666666777777777456665753763763556567',
+  '456566777666666666777777777456655653653764456456',
+  '456567777777777777344334123123123123123234345456',
+  '456567777777777777233333123234123112112112234456',
+  '356667777566566777233123234233334334223112234356',
+  '356456556566566566223123123122122122112112234356',
+  '356356356356356356345234234234234234234234345356',
+  '123123123123123123345234333235123123123123123123',
+];
+
+// Rust consumes these same source rectangles as opaque BGRA. SVG geometry
+// and fill attributes require no external resource or inline style.
+function deskImage(mosaic = false) {
+  const data = mosaic ? protectedExample.flatMap((row,y) =>
+    (row.match(/[0-7]{3}/g) ?? []).map((rgb,x) => [x,y,1,1,...[...rgb].map(c => Number(c) * 32 + 16)])) : layers;
+  const tiles = data.map(([x,y,w,h,r,g,b]) =>
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="rgb(${r},${g},${b})"/>`);
+  return `<svg class="${mosaic ? 'mosaic' : 'fake-screen'}" viewBox="0 0 ${mosaic ? '16 10' : '160 100'}" shape-rendering="crispEdges" aria-hidden="true">${tiles.join('')}</svg>`;
 }
 
 export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot) {
   const unavailable = state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
     : state.lockedCredential ? '请先处理受锁凭据。' : '请先暂停分享，再调整排除名单。';
-  return `<p class="lead">只使用合成画面。不会查看电脑内容或发送数据。</p>
+  const status = active(state.stage) ? '分享任务照常继续，试算不改变授权。' : '本版本当前未分享，试算不会开启分享。';
+  return `<p class="lead"><strong>${status}</strong><br>只用合成画面试算，示例不会上传。</p>
     <div class="test-options">
       ${callout('test-title','模拟允许标题','','check',d.scope.title)}
       ${callout('test-screen','模拟允许截图','','check',d.scope.screen)}
@@ -135,8 +148,11 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
         `<button type="button" data-action="example" data-value="${item}" aria-pressed="${item === d.example}">${['编辑器','排除示例','无法识别'][i]}</button>`).join('')}
     </div>
     <div id="simulation">
-      <div class="sim-pair"><figure>${picture()}<figcaption>合成桌面</figcaption></figure>
-        <span>${icon('arrow',18)}</span><figure id="output-example">${picture()}<figcaption>可发送内容</figcaption></figure></div>
+      <div class="sim-pair">
+        <figure><div class="mockdesk">${deskImage()}</div><figcaption>合成桌面</figcaption></figure>
+        <span>${icon('arrow',18)}</span>
+        <figure id="output-example" class="indeterminate"><div class="mockdesk" id="example-image" aria-hidden="true"></div><figcaption>试算结果</figcaption></figure>
+      </div>
       <output id="verdict" aria-live="polite">正在试算…</output>
       <p id="example-note" class="fine"></p>
     </div>
@@ -158,14 +174,29 @@ export function resetExample(failed = false) {
   const output = el('output-example');
   output.classList.remove('included');
   output.classList.add('indeterminate');
+  el('example-image').replaceChildren();
   text('verdict',failed ? '未能试算，请切换示例重试。' : '正在试算…');
   text('example-note','');
 }
+
+export function trialResult(d: Draft, result: Selection) {
+  const name = d.example === 'regular' ? 'Editor.exe' : (d.scope.excluded[0] ?? 'Notes.exe');
+  const included = result.screen === 'mosaic';
+  const picture = included
+    ? deskImage(true)
+    : `<div class="omitted">${icon('shield',22)}<b>不附图</b></div>`;
+  const detail = d.example === 'unavailable' ? '无法识别前台，跳过标题和整张图。'
+    : d.example === 'private' && !d.scope.excluded.length ? 'Notes.exe 未被排除，按上方勾选项试算。'
+    : `模拟前台为 ${name}。`;
+  const note = detail + (included ? '16 × 10 色块仍可能透露配色和布局。' : '');
+  return { included, picture, note, verdict: `${titleResult(result)} · ${imageResult(result)}` };
+}
+
 export function paintExample(d: Draft, result: Selection) {
+  const view = trialResult(d,result);
+  el('example-image').innerHTML = view.picture;
   el('output-example').classList.remove('indeterminate');
-  const name = d.example === 'unavailable' ? '无法识别' : d.example === 'regular' ? 'Editor.exe' : (d.scope.excluded[0] ?? 'Notes.exe');
-  el('output-example').classList.toggle('included',result.screen === 'mosaic');
-  text('verdict', `${titleResult(result)} · ${imageResult(result)}`);
-  text('example-note', d.example === 'private' && !d.scope.excluded.length
-    ? 'Notes.exe 未被排除。添加到下方名单再试。' : `前台为 ${name}。试算只判断本机选择，不代表服务器确认。`);
+  el('output-example').classList.toggle('included',view.included);
+  text('verdict',view.verdict);
+  text('example-note',view.note);
 }
