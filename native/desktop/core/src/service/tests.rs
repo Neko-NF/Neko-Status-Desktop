@@ -357,6 +357,39 @@ async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() 
     );
 }
 
+#[tokio::test]
+async fn a_takeover_after_a_post_stops_without_retrying_or_claiming_refusal() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let owner = service(dir.path(), |_| {});
+    let c = &owner.client;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    accepted(c, &listener).await;
+    run(c, start(c)).await;
+    check(&listener).await;
+    let (reply, _) = receive(&listener, "POST /api/v2/status/report ").await;
+    confirm(reply, OK).await;
+    let previous = status(c, Stage::Confirmed).await;
+    assert!(previous.last_ack.is_some());
+    run(c, Command::Pause {}).await;
+    run(c, start(c)).await;
+    check(&listener).await;
+    let (reply, _) = receive(&listener, "POST /api/v2/status/report ").await;
+    confirm(reply, r#"{"success":true,"takeover":{"occurred":true}}"#).await;
+    let halted = status(c, Stage::Denied).await;
+    assert_eq!(halted.last_ack, previous.last_ack);
+    assert_eq!(halted.receipts[0].outcome, Outcome::Unknown);
+    assert_eq!(halted.receipts[0].acknowledged_at, None);
+    assert_eq!(halted.receipts[1].outcome, Outcome::Confirmed);
+    assert_eq!(halted.issue, Some(Issue::Denied));
+    assert_eq!(halted.next_at, None);
+    assert_eq!(halted.until, None);
+    refused(c, Command::Retry {}, Issue::Busy).await;
+    refused(c, start(c), Issue::Denied).await;
+    silent(&listener).await;
+    owner.close(None);
+}
+
 #[test]
 fn saturation_reserves_stop_commands_and_keeps_send_order() {
     let (inbox, mut rx) = mpsc::channel(40);

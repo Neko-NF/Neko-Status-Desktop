@@ -114,6 +114,7 @@ impl Wire {
 enum Answer {
     Wire(Vec<u8>),
     Echo,
+    EchoWith(Value),
     Disconnect,
 }
 
@@ -176,6 +177,10 @@ impl Fixture {
                 let wire = Wire::read(&mut socket).await;
                 let reply = match answer {
                     Answer::Echo => ok(json!({"success":true, "eventId":wire.json()["eventId"]})),
+                    Answer::EchoWith(mut body) => {
+                        body["eventId"] = wire.json()["eventId"].clone();
+                        ok(body)
+                    }
                     other => other,
                 };
                 if let Answer::Wire(bytes) = reply {
@@ -293,6 +298,10 @@ async fn temporary_login_exchanges_credentials_once_and_logs_out_on_every_outcom
             Err(Issue::Denied),
         ),
         (
+            ok(json!({"success":true,"deviceKey":KEY,"ok":0})),
+            Err(Issue::Denied),
+        ),
+        (
             ok(json!({"success":true,"deviceKey":"invalid token"})),
             Err(Issue::Denied),
         ),
@@ -322,10 +331,19 @@ async fn temporary_login_exchanges_credentials_once_and_logs_out_on_every_outcom
                 "username":"fixture", "password":"synthetic", "clientInstanceId":SESSION, "clientVersion":VERSION
             })
         );
+        let platform = if cfg!(target_os = "windows") {
+            "Windows"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            std::env::consts::OS
+        };
         assert_eq!(
             wire[1].json(),
             json!({
-                "deviceName":"Fixture", "platform":"Windows", "deviceFingerprint":"synthetic"
+                "deviceName":"Fixture", "platform":platform, "deviceFingerprint":"synthetic"
             })
         );
         assert_eq!(wire[2].json(), json!({"refreshToken":"test-refresh"}));
@@ -339,6 +357,7 @@ async fn invalid_login_with_a_refresh_token_is_revoked_without_an_exchange() {
     for denied in [
         json!({"success":true,"accessToken":"a","user":{},"refreshToken":"test-refresh"}),
         json!({"success":false,"user":{"id":1},"accessToken":"a","refreshToken":"test-refresh"}),
+        json!({"success":true,"accepted":"false","user":{"id":1},"accessToken":"a","refreshToken":"test-refresh"}),
         json!({"success":true,"user":{"id":1},"accessToken":"bad\n","token":"fallback","refreshToken":"test-refresh"}),
     ] {
         let (result, wire) = f
@@ -510,6 +529,74 @@ async fn image_is_required_for_mosaic_and_has_an_independent_receipt() {
 }
 
 #[tokio::test]
+async fn post_send_takeover_is_not_proof_of_a_rejected_upload() {
+    let f = Fixture::new().await;
+    let mut capture = basic();
+    capture.selection.screen = Frame::Mosaic;
+    capture.png = Some(protected());
+    for (occurred, expected) in [
+        (true, ReportReceipt::Takeover),
+        (false, ReportReceipt::Confirmed(ImageResult::Stored)),
+    ] {
+        let (result, wire) = f
+            .run(
+                f.api.submit(&f.auth, &capture, Power::default()),
+                [ok(json!({
+                    "success": true, "takeover": {"occurred": occurred},
+                    "screenshot": {"uploaded": true, "error": null}
+                }))],
+            )
+            .await;
+        assert_eq!(result, Ok(expected));
+        let data = wire[0].report(Some(capture.png.as_ref().unwrap().bytes()));
+        assert_eq!(data["deviceFingerprint"], "");
+    }
+}
+
+#[tokio::test]
+async fn optional_confirmation_fields_are_strict_booleans_at_each_boundary() {
+    let f = Fixture::new().await;
+    for field in ["accepted", "ok"] {
+        for value in [
+            json!(false),
+            json!(0),
+            json!(1),
+            json!("false"),
+            json!("true"),
+            json!(null),
+            json!([]),
+            json!({}),
+            json!(true),
+        ] {
+            let reply = json!({
+                "success":true, "valid":true, "fingerprintMatch":true, (field):value
+            });
+            let expected = if value == true {
+                Ok(())
+            } else {
+                Err(Issue::Unconfirmed.into())
+            };
+            let (auth, _) = f.run(f.api.authorize(&f.auth), [ok(reply.clone())]).await;
+            assert_eq!(auth, expected);
+            let (sent, _) = f
+                .run(
+                    f.api.send(&f.auth, &basic(), Power::default()),
+                    [ok(reply.clone())],
+                )
+                .await;
+            assert_eq!(sent, expected.map(|()| ImageResult::None));
+            let (exit, _) = f
+                .run(
+                    f.api.exit(&f.auth, ExitSource::Tray),
+                    [Answer::EchoWith(reply)],
+                )
+                .await;
+            assert_eq!(exit, expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn explicit_exits_are_unique_and_require_matching_acknowledgement() {
     let f = Fixture::new().await;
     let mut ids = Vec::new();
@@ -535,8 +622,21 @@ async fn explicit_exits_are_unique_and_require_matching_acknowledgement() {
         assert!(!ids.contains(&event_id));
         ids.push(event_id);
     }
+    let (duplicate, _) = f
+        .run(
+            f.api.exit(&f.auth, ExitSource::Tray),
+            [Answer::EchoWith(
+                json!({"success":true, "deduplicated":true}),
+            )],
+        )
+        .await;
+    assert_eq!(duplicate, Ok(()));
     for invalid in [
         json!({"success":false}),
+        json!({"success":true}),
+        json!({"success":true,"eventId":null}),
+        json!({"success":true,"eventId":1}),
+        json!({"success":true,"eventId":""}),
         json!({"success":true,"eventId":"wrong"}),
     ] {
         let (result, _) = f

@@ -67,7 +67,7 @@ export function heading(s: Snapshot, now: number) {
     case 'ready': line = '已配对，等你选择分享内容'; break;
     case 'paused': title = '已暂停'; line = '不会自动恢复分享'; break;
     case 'expired': title = '时间到了'; line = '分享已按时停止'; break;
-    case 'denied': title = '验证已失效'; line = '已停止分享，请重新配对'; break;
+    case 'denied': title = '设备验证异常'; line = '已停发，请核对绑定后重新配对'; break;
     case 'limited': title = '服务限流'; line = next; break;
     case 'waiting':
       title = s.issue === 'timeout' ? '回应超时' : s.issue === 'unconfirmed' ? '未获确认' : '连接中断';
@@ -95,7 +95,7 @@ export function heading(s: Snapshot, now: number) {
   }
   const ack = s.lastAck == null ? '尚无服务器确认' : `上次确认 ${stamp(s.lastAck, now)}${expiredAck ? ' · 已过期' : ''}`;
   const signal = idle && !!sent && sent.outcome === 'pending' ? '本次待确认' :
-    sent?.outcome === 'unknown' ? '本次结果未知' :
+    sent?.outcome === 'unknown' ? (s.stage === 'denied' ? '内容可能已送达' : live ? '本次结果未知' : '上次发送结果未知') :
     sent?.outcome === 'rejected' ? '本次被拒绝' :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
     sent && sent.screen !== 'off' ? imageResult(sent) : '';

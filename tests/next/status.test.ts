@@ -35,6 +35,17 @@ test('a local pause never makes a privacy claim about a previous instance', () =
   assert.equal(heading({...s,previous:'clear'},0).title,'只在本机');
 });
 
+test('the service may have received the last upload even when the binding changed', () => {
+  const s = {stage:'denied', previous:'clear', receipts:[{outcome:'unknown'}], now:1} as Snapshot;
+  const denied = heading(s,1);
+  assert.equal(denied.title,'设备验证异常');
+  assert.equal(denied.signal,'内容可能已送达');
+  assert.equal(denied.live,false);
+  assert.equal(denied.uncertain,true);
+  assert.equal(heading({...s,stage:'paused'},1).signal,'上次发送结果未知');
+  assert.equal(heading({...s,stage:'waiting'},1).signal,'本次结果未知');
+});
+
 test('receipt is distinct from permission, routine preflight and current sample freshness', () => {
   const test = {stage:'confirmed', prefs:{interval:10}, receipts:[],lastAck:10000,now:12100} as unknown as Snapshot;
   assert.equal(heading(test,12100).title,'正在分享');

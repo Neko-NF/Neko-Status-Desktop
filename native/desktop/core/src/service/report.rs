@@ -4,6 +4,7 @@ use crate::{
     model::*,
     platform::{self, Desktop},
     privacy::{self, Capture, Collection, Foreground, Thumbnail},
+    protocol::ReportReceipt,
     session::Moment,
 };
 use std::sync::{
@@ -15,7 +16,7 @@ use uuid::Uuid;
 pub(super) enum Report {
     Authorized,
     Captured(Collection, Power),
-    Acknowledged(ImageResult),
+    Received(ReportReceipt),
 }
 
 pub(super) type Progress = Result<Report, Fault>;
@@ -142,12 +143,15 @@ impl Actor<'_> {
                 }
                 self.session.pending(item.selection, now);
                 self.report = Some(Box::pin(async move {
-                    api.send(&auth, &item, power)
-                        .await
-                        .map(Report::Acknowledged)
+                    api.submit(&auth, &item, power).await.map(Report::Received)
                 }));
             }
-            Ok(Report::Acknowledged(image)) => self.session.success(image, time),
+            Ok(Report::Received(ReportReceipt::Confirmed(image))) => {
+                self.session.success(image, time)
+            }
+            // Halt interrupts the pending receipt, preserving unknown delivery
+            // and the last trustworthy acknowledgment without retrying.
+            Ok(Report::Received(ReportReceipt::Takeover)) => self.session.halt(Stage::Denied),
             Err(fault) => self.session.failure(fault, time, jitter()),
         }
     }

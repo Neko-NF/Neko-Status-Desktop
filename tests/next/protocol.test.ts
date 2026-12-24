@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { startServer, type Received } from './server.mjs';
-import { Protocol, type Identity } from '../../client/host/protocol';
+import { Protocol, ReportTakeover, type Identity } from '../../client/host/protocol';
 import { protect } from '../../client/host/privacy';
 import { Fault } from '../../client/shared/validate';
 import type { PairCommand } from '../../client/shared/model';
@@ -19,6 +19,19 @@ async function start(t: TestContext, scenarios: string[] = [], received?: () => 
   return { api: new Protocol(identity, 4000), s, requests, pair, auth };
 }
 
+// Change only the JSON receipt after the real loopback fixture processed the
+// request. Preserve its origin so the normal transport checks still run.
+function rewriteReceipt(t: TestContext, change: (data: Record<string, unknown>, route: string) => void) {
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    const original = await request(...args);
+    if (!original.ok) return original;
+    const body = await original.json() as Record<string, unknown>;
+    change(body, new URL(original.url).pathname);
+    return Object.defineProperty(Response.json(body), 'url', { value: original.url });
+  });
+}
+
 test('preflight only validates a key. Login exchanges credentials once, then ends the account session', async t => {
   const { api, s, pair, requests } = await start(t);
   assert.equal(await api.pair(pair, signal()), s.key);
@@ -28,11 +41,70 @@ test('preflight only validates a key. Login exchanges credentials once, then end
   assert.deepEqual(requests[1]?.data, {
     username: 'fixture', password: 'synthetic', clientInstanceId: identity.session, clientVersion: NEKO_VERSION,
   });
-  assert.deepEqual(requests[2]?.data, { deviceName: 'Fixture', platform: 'Windows', deviceFingerprint: 'synthetic' });
+  const platform = process.platform === 'win32' ? 'Windows' : process.platform === 'linux' ? 'Linux'
+    : process.platform === 'darwin' ? 'macOS' : process.platform;
+  assert.deepEqual(requests[2]?.data, { deviceName: 'Fixture', platform, deviceFingerprint: 'synthetic' });
   assert.deepEqual(requests[3]?.data, { refreshToken: 'test-refresh' });
   assert.equal(s.counts.reports, 0);
   await assert.rejects(api.pair({ ...pair, secret: 'invalid' }, signal()), /denied/);
   await assert.rejects(api.pair({ ...pair, method: 'login', user: 'invalid' }, signal()), /denied/);
+});
+
+test('optional confirmation fields must be true booleans at each endpoint', async t => {
+  const { api, auth, pair, requests } = await start(t);
+  let fields: Record<string, unknown> = {};
+  let target = '';
+  rewriteReceipt(t, (data, route) => { if (!target || target === route) Object.assign(data, fields); });
+  for (const key of ['accepted', 'ok']) {
+    for (const bad of [false, 0, 1, 'false', 'true', null, [], {}]) {
+      fields = { [key]: bad };
+      await assert.rejects(api.authorize(auth, signal()), /unconfirmed/);
+      await assert.rejects(api.send(auth, basic, power, signal()), /unconfirmed/);
+      await assert.rejects(api.exit(auth, 'window_close'), /unconfirmed/);
+    }
+  }
+  fields = { accepted: true, ok: true };
+  await api.authorize(auth, signal());
+  assert.equal(await api.send(auth, basic, power, signal()), 'none');
+  await api.exit(auth, 'tray');
+  const login = { ...pair, method: 'login' as const, user: 'fixture', secret: 'synthetic' };
+  fields = { accepted: 'false' };
+  for (target of ['/api/auth/login', '/api/auth/device-key']) {
+    const before = requests.length;
+    await assert.rejects(api.pair(login, signal()), /denied/);
+    assert.deepEqual(requests.slice(before).map(r => r.route), target === '/api/auth/login'
+      ? ['/api/auth/login', '/api/auth/logout']
+      : ['/api/auth/login', '/api/auth/device-key', '/api/auth/logout']);
+  }
+});
+
+test('a contradictory takeover can arrive after a protected image was accepted', async t => {
+  const { api, auth, requests, s } = await start(t);
+  let occurred = true;
+  rewriteReceipt(t, data => { data.takeover = { occurred }; });
+  const png = protect({ width: 32, height: 32, pixels: Buffer.alloc(4096, 255) });
+  const capture = { title: 'off', screen: 'mosaic', png } as const;
+  await assert.rejects(api.send(auth, capture, power, signal()), e => e instanceof ReportTakeover && e.issue === 'denied');
+  assert.equal(requests[0]?.data.deviceFingerprint, '');
+  assert.equal(s.counts.images, 1);
+  assert.equal(s.counts.confirmed, 1);
+  occurred = false;
+  assert.equal(await api.send(auth, capture, power, signal()), 'stored');
+});
+
+test('a lifecycle response must echo this exact event, including on deduplication', async t => {
+  const { api, auth, s } = await start(t);
+  let eventId: unknown;
+  rewriteReceipt(t, data => {
+    data.deduplicated = true;
+    if (eventId !== 'echo') data.eventId = eventId;
+  });
+  for (eventId of [undefined, null, '', 1, 'another-event']) {
+    await assert.rejects(api.exit(auth, 'tray'), /unconfirmed/);
+  }
+  eventId = 'echo';
+  await api.exit(auth, 'tray');
+  assert.equal(s.counts.exits, 6);
 });
 
 test('a plain V2 report contains exactly the established fields and no local performance data', async t => {

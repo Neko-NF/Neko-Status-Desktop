@@ -206,6 +206,19 @@ async function verifyFailureAndFocus() {
       }));
     } finally { await paused.context.close(); }
   }
+  const forget = await render('protected',{width:360,height:440});
+  try {
+    const p=forget.page;
+    await p.locator('#preferences').click();
+    await p.locator('#forget').click();
+    await p.locator('#forget-now').waitFor({state:'visible'});
+    await p.keyboard.press('Control+Period');
+    await p.waitForSelector('#scene[data-stage="paused"]');
+    assert.equal(await p.locator('#forget-now').count(),0);
+    assert.match(await p.innerText('#message'),/重新打开管理配对/);
+    assert.equal(await p.evaluate(()=>window.scene.current().paired),true);
+    assert.deepEqual(forget.errors,[]);
+  } finally { await forget.context.close(); }
   const old = await render('old',{width:344,height:401});
   try {
     const p=old.page;

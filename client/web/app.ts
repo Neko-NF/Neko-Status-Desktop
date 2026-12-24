@@ -109,8 +109,9 @@ function back() {
 }
 
 function pause() {
+  const previousPage = page;
   void dispatch({ kind:'pause' }).then(reply => {
-    if (!reply) return;
+    if (!reply || (previousPage === 'forget' && page !== previousPage)) return;
     if (page === 'access' || page === 'simulate') move('home',false);
     // Home already gives the result and the live region announces the new
     // stage. A duplicate banner would move the control under the pointer.
@@ -264,6 +265,11 @@ function receive(state: Snapshot) {
   if (!running || background || document.hidden) return;
   if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
     text('announce',heading(s,s.now).title);
+  }
+  if (page === 'forget' && s.paired && screenContext !== s.context) {
+    move('home',false);
+    message('配对或分享状态已变，请重新打开管理配对。');
+    return;
   }
   if (page === 'access' && (screenContext !== state.context || before?.until !== state.until ||
       !!document.getElementById('stopping-at') !== (active(state.stage) && state.until != null) ||

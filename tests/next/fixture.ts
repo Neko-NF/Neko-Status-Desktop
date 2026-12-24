@@ -56,6 +56,9 @@ function scenario(kind: string) {
       break;
     case 'expired': case 'denied': case 'paused':
       Object.assign(state,{ stage:kind, nextAt:null, issue:kind === 'denied' ? 'denied' : null }); break;
+    case 'binding-change':
+      scenario('offline');
+      Object.assign(state,{stage:'denied',nextAt:null,issue:'denied'}); break;
     case 'offline': case 'limited':
       Object.assign(state,{stage:kind === 'limited' ? 'limited':'waiting',issue:kind === 'limited' ? 'limited':'offline',
         nextAt:at+30000,lastAck:at-192000,scope:{ ...state.scope,screen:true }});

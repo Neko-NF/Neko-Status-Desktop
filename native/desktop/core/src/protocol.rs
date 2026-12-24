@@ -85,9 +85,20 @@ struct Lifecycle<'a> {
 
 struct Reply(Value);
 
+/// A reported takeover can follow a committed write. It invalidates the
+/// binding but is not a rejection of the submitted data.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReportReceipt {
+    Confirmed(ImageResult),
+    Takeover,
+}
+
 impl Reply {
     fn accepted(&self) -> bool {
-        self.0["success"] == true && self.0["ok"] != false && self.0["accepted"] != false
+        self.0["success"] == true
+            && ["ok", "accepted"]
+                .iter()
+                .all(|field| self.0.get(*field).is_none_or(|v| v == true))
     }
 }
 
@@ -216,7 +227,12 @@ impl Protocol {
             .request(HttpMethod::POST, origin, "/api/auth/device-key", Some(jwt))?
             .json(&Exchange {
                 device_name: &self.identity.device,
-                platform: "Windows",
+                platform: match std::env::consts::OS {
+                    "windows" => "Windows",
+                    "linux" => "Linux",
+                    "macos" => "macOS",
+                    other => other,
+                },
                 device_fingerprint: &self.identity.fingerprint,
             });
         let reply = self.perform(request).await?;
@@ -230,12 +246,27 @@ impl Protocol {
         Ok(Zeroizing::new(key.to_owned()))
     }
 
+    /// Single-shot callers must stop using this credential on denial.
+    /// The session uses submit() to distinguish an ambiguous takeover from
+    /// an explicit HTTP refusal when recording delivery history.
     pub async fn send(
         &self,
         auth: &Auth,
         capture: &Collection,
         power: Power,
     ) -> Result<ImageResult, Fault> {
+        match self.submit(auth, capture, power).await? {
+            ReportReceipt::Confirmed(image) => Ok(image),
+            ReportReceipt::Takeover => Err(Issue::Denied.into()),
+        }
+    }
+
+    pub(crate) async fn submit(
+        &self,
+        auth: &Auth,
+        capture: &Collection,
+        power: Power,
+    ) -> Result<ReportReceipt, Fault> {
         self.require_identity()?;
         if !valid_key(&auth.key) {
             return Err(Issue::Invalid.into());
@@ -280,23 +311,23 @@ impl Protocol {
             )?
             .multipart(form);
         let reply = self.perform(request).await?;
+        if present(&reply.0["takeover"]["occurred"]) {
+            return Ok(ReportReceipt::Takeover);
+        }
         if !reply.accepted() {
             return Err(Issue::Unconfirmed.into());
         }
-        if present(&reply.0["takeover"]["occurred"]) {
-            return Err(Issue::Denied.into());
-        }
-        if !attach {
-            return Ok(ImageResult::None);
-        }
         let image = &reply.0["screenshot"];
-        if present(&image["error"]) || image["uploaded"] == false {
-            return Ok(ImageResult::Failed);
-        }
-        if image["uploaded"] == true {
-            return Ok(ImageResult::Stored);
-        }
-        Ok(ImageResult::Unknown)
+        let result = if !attach {
+            ImageResult::None
+        } else if present(&image["error"]) || image["uploaded"] == false {
+            ImageResult::Failed
+        } else if image["uploaded"] == true {
+            ImageResult::Stored
+        } else {
+            ImageResult::Unknown
+        };
+        Ok(ReportReceipt::Confirmed(result))
     }
 
     pub async fn exit(&self, auth: &Auth, source: ExitSource) -> Result<(), Fault> {
@@ -323,7 +354,7 @@ impl Protocol {
             });
         let reply = self.perform(request).await?;
         let id = &reply.0["eventId"];
-        if !reply.accepted() || (!id.is_null() && id != &event_id) {
+        if !reply.accepted() || id != &event_id {
             return Err(Issue::Unconfirmed.into());
         }
         Ok(())

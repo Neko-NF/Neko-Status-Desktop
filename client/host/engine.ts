@@ -4,7 +4,7 @@ import {
 } from '../shared/model';
 import { endpoint, Fault, issueOf, parse } from '../shared/validate';
 import { collect, example, type CaptureSource } from './privacy';
-import type { Auth, ExitSource, Power, Protocol } from './protocol';
+import { ReportTakeover, type Auth, type ExitSource, type Power, type Protocol } from './protocol';
 import type { Profile, Store } from './store';
 import type { Updater } from './update';
 
@@ -49,7 +49,7 @@ export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 
   const plan = state.until != null && state.nextAt != null && state.until <= state.nextAt ? '到时停止' : '将重试';
   const label = state.stage === 'waiting' ? '连接中断，' + plan
     : state.stage === 'limited' ? '服务限流，' + plan
-    : state.stage === 'denied' ? '凭据失效，已停发'
+    : state.stage === 'denied' ? '设备验证异常，已停发'
     : state.stage === 'paused' ? '分享已暂停'
     : state.stage === 'expired' ? '分享已到期'
     : sharing ? (state.stage === 'confirmed' ? '分享中' : '正在确认') : '只在本机';
@@ -239,7 +239,9 @@ export class Engine {
     } catch (error) {
       if (!this.current(op)) return;
       const issue = issueOf(error);
-      if (op.receipt) op.receipt.outcome = ['denied','limited'].includes(issue) ? 'rejected' : 'unknown';
+      // A binding conflict in a report reply can follow a successful write.
+      const rejected = issue === 'limited' || (issue === 'denied' && !(error instanceof ReportTakeover));
+      if (op.receipt) op.receipt.outcome = rejected ? 'rejected' : 'unknown';
       if (issue === 'denied') {
         this.halt('denied');
         this.notify();

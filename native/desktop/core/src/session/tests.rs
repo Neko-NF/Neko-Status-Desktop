@@ -168,6 +168,35 @@ fn interrupted_upload_is_not_an_ack_and_will_never_be_reused() {
 }
 
 #[test]
+fn disputed_binding_and_explicit_denial_stop_with_different_delivery_evidence() {
+    for disputed in [true, false] {
+        let mut s = linked();
+        s.start(grant(), 15, START);
+        s.begin_attempt();
+        s.pending(CONTENT, START);
+        s.success(ImageResult::Stored, after(200));
+        s.begin_attempt();
+        s.pending(CONTENT, after(10200));
+        if disputed {
+            s.halt(Stage::Denied);
+        } else {
+            s.failure(Issue::Denied.into(), after(10400), 1000);
+        }
+        let expected = if disputed {
+            Outcome::Unknown
+        } else {
+            Outcome::Rejected
+        };
+        assert_eq!(s.state.receipts[0].outcome, expected);
+        assert_eq!(s.state.receipts[0].image_result, ImageResult::Unknown);
+        assert_eq!(s.state.receipts[0].acknowledged_at, None);
+        assert_eq!(s.state.last_ack, Some(after(200).wall));
+        assert_eq!(s.state.stage, Stage::Denied);
+        assert!(!s.due(after(3_600_000)));
+    }
+}
+
+#[test]
 fn preflight_failure_does_not_invent_a_receipt_or_replace_an_ack() {
     let mut s = linked();
     s.start(grant(), 30, START);

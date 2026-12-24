@@ -4,6 +4,7 @@ import { setImmediate as idle } from 'node:timers/promises';
 import { Engine, trayLine, type Environment } from '../../client/host/engine';
 import { DEFAULTS, emptyScope, type ImageResult, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
+import { ReportTakeover } from '../../client/host/protocol';
 import type { Profile } from '../../client/host/store';
 
 const seconds = 1000;
@@ -205,6 +206,35 @@ test('expiry is checked at every async boundary on either clock, even before a t
     assert.equal(f.state().receipts.length, 0);
     assert.equal(f.state().nextAt, null);
     assert.equal(f.state().until, null);
+  }
+});
+
+test('a takeover reply stops sharing but cannot mark the sent image rejected or acknowledged', async () => {
+  for (const conflict of [true, false]) {
+    const f = fixture({ saved: true });
+    await f.start(15);
+    const previous = await f.step();
+    assert.equal(previous.receipts[0]?.outcome, 'confirmed');
+    let sends = 0;
+    f.env.api.send = async (_, capture) => {
+      sends++;
+      assert.ok(capture.png);
+      throw conflict ? new ReportTakeover() : new Fault('denied');
+    };
+    const stopped = await f.step(10000);
+    assert.equal(stopped.stage, 'denied');
+    assert.equal(trayLine(stopped), '设备验证异常，已停发');
+    assert.equal(stopped.issue, 'denied');
+    assert.equal(stopped.receipts[0]?.outcome, conflict ? 'unknown' : 'rejected');
+    assert.equal(stopped.receipts[0]?.imageResult, 'unknown');
+    assert.equal(stopped.receipts[0]?.acknowledgedAt, null);
+    assert.equal(stopped.lastAck, previous.lastAck);
+    assert.equal(stopped.nextAt, null);
+    assert.equal(stopped.until, null);
+    assert.equal((await f.start()).issue, 'denied');
+    await f.step(100000);
+    assert.equal(sends, 1);
+    assert.equal(f.logs.filter(x => x === 'thumbnail').length, 2);
   }
 });
 

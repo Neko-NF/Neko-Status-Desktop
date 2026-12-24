@@ -10,7 +10,23 @@ export type ExitSource = 'tray' | 'window_close';
 
 const MAX_REPLY = 96 * 1024;
 const token = (x: unknown): x is string => typeof x === 'string' && /^[!-~]{1,8192}$/u.test(x);
-const okay = (r: Record<string, unknown>) => r.success === true && r.ok !== false && r.accepted !== false;
+const okay = (r: Record<string, unknown>) => r.success === true &&
+  (!Object.hasOwn(r, 'ok') || r.ok === true) && (!Object.hasOwn(r, 'accepted') || r.accepted === true);
+
+// The report endpoint can claim a takeover only after processing the payload.
+// Stop this binding, but never tell the user that the upload was rejected.
+export class ReportTakeover extends Fault {
+  constructor() { super('denied'); }
+}
+
+function platformName(): string {
+  switch (process.platform) {
+    case 'win32': return 'Windows';
+    case 'linux': return 'Linux';
+    case 'darwin': return 'macOS';
+    default: return process.platform;
+  }
+}
 function retryAfter(value: string | null): number | undefined {
   if (!value) return;
   const seconds = /^\d+$/u.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
@@ -114,7 +130,7 @@ export class Protocol {
     try {
       if (!okay(login) || !token(jwt) || !record(login.user) || login.user.id == null) throw new Fault('denied');
       const device = await this.request(cmd.endpoint, '/api/auth/device-key', jwt, {
-        deviceName: this.identity.device, platform: 'Windows', deviceFingerprint: this.identity.fingerprint,
+        deviceName: this.identity.device, platform: platformName(), deviceFingerprint: this.identity.fingerprint,
       }, signal);
       if (!okay(device) || !token(device.deviceKey) || device.deviceKey.length > 2048 || device.warning) throw new Fault('denied');
       return device.deviceKey;
@@ -144,8 +160,8 @@ export class Protocol {
     form.append('data', JSON.stringify(data));
     if (capture.screen === 'mosaic') form.append('screenshot', checkedImage(capture.png), 'screenshot.png');
     const reply = await this.request(endpoint, '/api/v2/status/report', key, form, signal);
+    if (record(reply.takeover) && reply.takeover.occurred) throw new ReportTakeover();
     if (!okay(reply)) throw new Fault('unconfirmed');
-    if (record(reply.takeover) && reply.takeover.occurred) throw new Fault('denied');
     if (capture.screen !== 'mosaic') return 'none';
     if (!record(reply.screenshot)) return 'unknown';
     if (reply.screenshot.error || reply.screenshot.uploaded === false) return 'failed';
@@ -158,6 +174,6 @@ export class Protocol {
       eventId, eventType: 'client_exit', reason: 'user_requested', source,
       runtimeSessionId: this.identity.session, occurredAt: new Date().toISOString(), clientVersion: NEKO_VERSION,
     }, new AbortController().signal, 1200);
-    if (!okay(receipt) || (receipt.eventId != null && receipt.eventId !== eventId)) throw new Fault('unconfirmed');
+    if (!okay(receipt) || receipt.eventId !== eventId) throw new Fault('unconfirmed');
   }
 }

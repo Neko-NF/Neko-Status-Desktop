@@ -25,7 +25,7 @@ impl Presentation {
             Stage::Limited if self.stops_before_retry => "服务限流，到时停止",
             Stage::Waiting => "连接中断，将重试",
             Stage::Limited => "服务限流，将重试",
-            Stage::Denied => "凭据失效，已停发",
+            Stage::Denied => "设备验证异常，已停发",
             Stage::Paused => "分享已暂停",
             Stage::Expired => "分享已到期",
             Stage::Confirmed => "分享中",
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(text(Stage::Ready, true), "只在本机");
         assert_eq!(text(Stage::Sending, true), "正在确认 · 允许保护图");
         assert_eq!(text(Stage::Confirmed, false), "分享中 · 截图关闭");
-        assert_eq!(text(Stage::Denied, true), "凭据失效，已停发");
+        assert_eq!(text(Stage::Denied, true), "设备验证异常，已停发");
         assert_eq!(text(Stage::Paused, true), "分享已暂停");
         assert!(text(Stage::Waiting, true).contains("连接中断"));
         assert!(text(Stage::Limited, false).contains("限流"));
