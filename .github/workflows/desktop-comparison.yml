@@ -64,9 +64,21 @@ jobs:
             ~/.cargo/registry/cache
             native/desktop/tauri/target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/restore@v5
+        id: native-cache
+        with:
+          path: native/desktop/target
+          key: compare-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+      - name: Build the release-mode Rust client
+        run: cargo build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native
+      - uses: actions/cache/save@v5
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: native/desktop/target
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Compare isolated defaults on this host
         run: |
-          ./scripts/performance/hosted/Compare.ps1 -Tauri native/desktop/tauri/target/release/NekoNextTauri.exe -Electron dist/electron-next/win-unpacked/NekoNextElectron.exe -Results dist/hosted
+          ./scripts/performance/hosted/Compare.ps1 -Tauri native/desktop/tauri/target/release/NekoNextTauri.exe -Native native/desktop/target/release/NekoNextNative.exe -Electron dist/electron-next/win-unpacked/NekoNextElectron.exe -Results dist/hosted
       - name: Summarize completed measurements
         if: always() && hashFiles('dist/hosted/summary.md') != ''
         run: Get-Content -LiteralPath dist/hosted/summary.md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

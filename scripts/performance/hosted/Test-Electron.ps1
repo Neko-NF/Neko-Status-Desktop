@@ -9,6 +9,11 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:RUNNER_OS -ne 'Windo
 }
 . "$PSScriptRoot/Driver.ps1"
 Add-Type -Path "$PSScriptRoot/Desktop.cs"
+if ([Neko.Hosted.Desktop]::StartupCategory('Uncaught Exception EPERM at X:\synthetic\do-not-log') -cne
+        'runtime-error-EPERM-Uncaught_Exception' -or
+    [Neko.Hosted.Desktop]::StartupCategory('private synthetic placeholder') -cne 'runtime-error') {
+    throw 'Expected fixed startup diagnostic categories'
+}
 $program=(Resolve-Path -LiteralPath $Binary).Path
 if ([IO.Path]::GetFileName($program) -cne 'NekoNextElectron.exe' -or
     [Diagnostics.FileVersionInfo]::GetVersionInfo($program).ProductName -cne 'Neko Next') { throw 'Unexpected executable' }
@@ -23,7 +28,7 @@ try {
     do {
         Start-Sleep -Milliseconds 150
         $stage=[Neko.Hosted.Desktop]::StartupState($process)
-        if ($stage -in @('start-failed','already-running','navigation-failed','runtime-error','early-exit')) {
+        if ($stage -like 'runtime-error*' -or $stage -in @('start-failed','already-running','navigation-failed','early-exit')) {
             throw 'Unexpected startup dialog or exit'
         }
         if ($start.ElapsedMilliseconds -gt 35000) { throw 'Timed out' }

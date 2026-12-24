@@ -189,3 +189,5 @@
 
 - [运行、截图、第一轮对照与工程边界](rewrite/rust-window.md) · [独立审图](rewrite/native-review.md) · [Windows UI Automation](rewrite/native-windows.md)。原生视图共享现有后台。日间雾蓝与杏色、夜间墨蓝与月色，无持续动画。收起后释放视图，授权任务仍由后台维护。
 - 四轮打磨。修正短窗隐藏接收方、敏感确认默认焦点、密钥的无障碍语义、跨日未知结果和新回执挤走正在阅读的行等问题。实际软件渲染 36 个场景，1,800 种高度、状态和宽度组合另作断言。Linux 与 Windows GNU 目标 Wine 各 14 项通过，Linux 和 MSVC 目标严格 Clippy 通过。Linux release 合成回环上报、收起与唤醒探针通过。尚待 Windows 桌面、长期资源与实机安装验证。部署端未结问题检查未完成。
+
+- [第二轮托管 Windows 对照](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51653858990)发现 Electron 在创建临时运行目录前已有 Error 弹窗。预检只对本次进程的系统错误框提取固定类别，不输出异常、路径或标识。加入第三个纯 Rust 程序，构建与对照均为 release。PowerShell 32 + 45、Node 7 项、脱敏分类样例通过。独立复核正在收紧计数缺口规则，此阶段尚无足够的同机对照结果。部署端未结问题检查未完成。
