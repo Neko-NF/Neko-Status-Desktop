@@ -86,6 +86,37 @@ $failed = $false
 try { $null = Get-NekoProcessSample @($survivor,$survivor) @() $target $state 4 } catch { $failed = $true }
 Assert-That $failed 'Duplicate PID is a bad snapshot'
 
+# Profiles are interpreted identically by the standalone and hosted collector.
+$descendants = @(
+    Row 31 0 100 'App'
+    Row 32 31 110 'msedgewebview2'
+    Row 33 32 120 'powershell'
+    Row 34 0 115 'msedgewebview2#1'
+)
+$foreign = @(
+    Meta 31 $target.Name $target.Application
+    Meta 32 'msedgewebview2.exe' 'C:\other' '--user-data-dir="C:\lab\my profile2" --type=renderer'
+    Meta 34 'msedgewebview2.exe' 'C:\other' '--user-data-dir="C:\lab\my profile"junk'
+)
+$state = @{Previous=@{};Serial=0}
+$family = @(Get-NekoProcessSample $descendants $foreign $target $state 4)
+Assert-That ($family.Count -eq 2 -and @($family | Where-Object shared).Count -eq 1) 'A foreign profile blocks attribution of its entire branch'
+Assert-That ($state.Previous.ContainsKey('32@110') -and !$state.Previous.ContainsKey('34@115')) 'Detached malformed profile never matches'
+$foreign[1].CommandLine = ''
+$family = @(Get-NekoProcessSample $descendants $foreign $target $state 4)
+Assert-That ($family.Count -eq 2 -and @($family | Where-Object shared).Count -eq 1) 'A lost command cannot silently resolve an explicit conflict'
+$foreign[1].CommandLine = '"--user-data-dir=C:\lab\my profile\EBWebView" --type=renderer'
+$family = @(Get-NekoProcessSample $descendants $foreign $target $state 4)
+Assert-That ($family.Count -eq 3 -and $family.role -contains 'webview-renderer' -and $family.role -contains 'shell') 'An exact profile reestablishes the branch'
+Assert-That ((ConvertTo-Json $family) -notmatch 'Source|Serial|Span|EBWebView|CommandLine|my profile') 'Attribution details remain local'
+$failed = $false
+try { $null = Get-NekoProcessSample $descendants @($foreign[0],$foreign[0]) $target $state 4 } catch { $failed = $true }
+Assert-That $failed 'Duplicate metadata identities are ambiguous'
+$failed = $false
+$descendants[0].CpuTime = -1
+try { $null = Get-NekoProcessSample $descendants $foreign $target $state 4 } catch { $failed = $true }
+Assert-That $failed 'Missing CPU time cannot become an idle sample'
+
 $temp = [IO.Directory]::CreateTempSubdirectory('neko-perf-test-')
 try {
     $spec = Get-Content "$PSScriptRoot/example.json" -Raw | ConvertFrom-Json -AsHashtable

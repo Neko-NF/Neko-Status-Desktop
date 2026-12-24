@@ -64,7 +64,7 @@ try {
     $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
     $writer.AutoFlush = $true
     Write-HostedRecord ([ordered]@{
-        kind='host'; schema=1; revision=$env:GITHUB_SHA; artifacts=$artifacts
+        kind='host'; schema=2; revision=$env:GITHUB_SHA; artifacts=$artifacts
         build=[Environment]::OSVersion.Version.ToString(); logical=$logical; ramMiB=[math]::Round($machine.TotalPhysicalMemory / 1MB)
         pwsh=$PSVersionTable.PSVersion.ToString(); periodMs=$periodMs; steadyMs=$steadyMs
     })

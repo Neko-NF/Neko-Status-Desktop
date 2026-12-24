@@ -44,6 +44,16 @@ function New-HostedStartInfo([string]$Program, [string]$Variant, [string]$Direct
             if ($_ -like '--host-resolver-rules=*') { '--host-resolver-rules="' + $_.Substring(22) + '"' } else { $_ }
         }) -join ' '
     } elseif ($Variant -eq 'Electron') {
+        # Native Chromium startup uses the shell account before main.cjs can
+        # relocate the profile. Keep the disposable runner's folder mapping
+        # consistent while explicitly isolating Chromium and all app data.
+        if ($IsWindows -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            foreach ($name in 'USERPROFILE','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH') {
+                $value = [Environment]::GetEnvironmentVariable($name)
+                if ($value) { $info.Environment[$name] = $value }
+            }
+        }
+        $info.ArgumentList.Add('--user-data-dir=' + (Join-Path $Directory 'runtime'))
         foreach ($switch in $switches) { $info.ArgumentList.Add($switch) }
     }
     return $info
@@ -53,26 +63,27 @@ function Write-HostedRecord($Item) {
     $script:writer.WriteLine((ConvertTo-Json -InputObject $Item -Depth 7 -Compress))
 }
 
-function Add-HostedTick($Run, [string]$Phase) {
+function Add-HostedTick($Run, [string]$Phase, [Nullable[long]]$PhaseStartMs = $null) {
     $at = $Run.Clock.ElapsedMilliseconds
     $failure = 'counters'
     $point = $null
     try {
         $rows = Get-NekoRawCounters
         $failure = 'metadata'
-        $meta = @(Get-CimInstance Win32_Process -Filter $Run.Filter -OperationTimeoutSec 3 -Property Name,ProcessId,ExecutablePath,CommandLine)
+        $meta = @(Get-CimInstance Win32_Process -Filter $Run.Filter -OperationTimeoutSec 3 -Property Name,ProcessId,ExecutablePath,CommandLine,CreationDate -ErrorAction Stop)
         $failure = 'projection'
         $ownerId = if ($Run.Owner.HasExited) { 0 } else { $Run.Owner.Id }
         $point = Get-HostedPoint $rows $meta $Run.Target $Run.State $ownerId $script:logical
         $failure = $null
     } catch {
         # Never include a CIM error, a command line, an instance name or a path.
-        $Run.State.Previous = @{}
+        # Preserve PID + creation-time attribution across a missed provider
+        # read. Break CPU continuity so no delta spans the missing sample.
         $Run.State.KeysAtLastTick = ''
     }
     $Run.LastPoint = $point
     Write-HostedRecord ([ordered]@{
-        kind='tick'; phase=$Phase; atMs=$at; readMs=($Run.Clock.ElapsedMilliseconds - $at)
+        kind='tick'; phase=$Phase; phaseStartMs=$PhaseStartMs; atMs=$at; readMs=($Run.Clock.ElapsedMilliseconds - $at)
         failure=$failure; point=$point
     })
 }
@@ -88,15 +99,23 @@ function Measure-HostedTransition($Run, [string]$Phase, $Watch) {
 }
 
 function Measure-HostedInterval($Run, [string]$Phase, [int]$Duration, [bool]$Shown) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $begin = $Run.Clock.ElapsedMilliseconds
+    $measured = $Phase -in @('visible','tray','again')
     $next = 0L
-    while ($clock.ElapsedMilliseconds -lt $Duration) {
-        $delay = $next - $clock.ElapsedMilliseconds
+    while ($true) {
+        $elapsed = $Run.Clock.ElapsedMilliseconds - $begin
+        $delay = $next - $elapsed
         if ($delay -gt 0) { Start-Sleep -Milliseconds $delay; continue }
+        if (!$measured -and $elapsed -ge $Duration) { break }
         if (![Neko.Hosted.Desktop]::Matches($Run.Owner, $Shown)) { throw 'Unexpected window state' }
-        Add-HostedTick $Run $Phase
+        if ($measured) {
+            # Sample both boundaries. N full CPU intervals need N+1 points.
+            Add-HostedTick $Run $Phase $begin
+            if ($elapsed -ge $Duration) { break }
+        } else { Add-HostedTick $Run $Phase }
         # Skip missed periods. Never present a burst of catch-up samples.
-        $next = [long][math]::Min($Duration, ([math]::Floor($clock.ElapsedMilliseconds / $script:periodMs) + 1) * $script:periodMs)
+        $after = $Run.Clock.ElapsedMilliseconds - $begin
+        $next = [long][math]::Min($Duration, ([math]::Floor($after / $script:periodMs) + 1) * $script:periodMs)
     }
     if (![Neko.Hosted.Desktop]::Matches($Run.Owner, $Shown)) { throw 'Window state changed' }
 }
@@ -107,7 +126,7 @@ function Wait-HostedDrain($Run) {
     while ($clock.ElapsedMilliseconds -lt 15000) {
         Add-HostedTick $Run 'drain'
         $point = $Run.LastPoint
-        if ($null -ne $point -and !$point.processes -and !$point.ambiguous -and !$point.missingRows) {
+        if (Test-HostedQuiet $point) {
             if (++$quiet -ge 2) { $Run.Times.drain = $clock.ElapsedMilliseconds; return }
         } else { $quiet = 0 }
         Start-Sleep -Milliseconds $script:periodMs
@@ -141,6 +160,7 @@ function Invoke-HostedRound([string]$Program, [string]$Variant, [int]$Round) {
         $stage = 'launch'
         $run.Clock = [Diagnostics.Stopwatch]::StartNew()
         $run.Owner = [Neko.Hosted.Desktop]::Launch($info)
+        $run.State.OwnerStart = $run.Owner.StartTime
         Measure-HostedTransition $run 'launch' $run.Clock
         $stage = 'visible'
         Measure-HostedInterval $run 'settle' 4000 $true

@@ -201,3 +201,6 @@
 
 - 独立复审后先用真正的 egui 粘贴和存储失败回调复现两个失败，再同步修复 Rust 与 Web 窗口。超长服务地址不会截成另一个可用地址。登录前显示要交给服务的字段，凭据移除失败明确提示磁盘记录的风险，提供安全重试入口。[画面与验证](rewrite/visual-review.md#配对之前与异常之后)。
 - Linux 与 Windows GNU 目标 Wine 各 16 项，Linux、MSVC 严格 Clippy，TypeScript 130 项，真实 Electron 隔离回环冒烟，111 个画面和 62 次无障碍扫描通过。部署端未结问题检查未完成。
+
+- [Windows 实测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51655452624)中 Tauri 的 MSVC 评审包通过首次安装、占用回滚、升级降级、便携版和安装版收起与唤回、卸载及保留配置。另验证随包 SHA-256 和 ZIP 完整性。会话与电源事件为模拟，未签名。
+- [Windows 对照脚本复审](rewrite/performance-hosted.md#第二版采样与启动复核)修复 1,512 毫秒空隙被误判成 511 毫秒、缺行后孤立进程丢失、WebView2 目录冲突与角色误判。保留旧数据解析。39 + 67 项 PowerShell 与 27 项 Node 合成检查通过。部署端未结问题检查未完成。

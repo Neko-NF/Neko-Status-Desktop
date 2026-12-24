@@ -24,9 +24,11 @@ export function median(values) {
 
 function validateHeader(h) {
   keys(h,'kind schema revision artifacts build logical ramMiB pwsh periodMs steadyMs');
-  check(h.kind==='host' && h.schema===1 && /^[0-9a-f]{40}$/.test(h.revision));
+  check(h.kind==='host' && [1,2].includes(h.schema) && typeof h.revision==='string' && /^[0-9a-f]{40}$/.test(h.revision));
   check([h.build,h.pwsh].every(v=>typeof v==='string' && /^\d+(?:\.\d+){1,3}$/.test(v)));
-  check(h.steadyMs===7000 && h.periodMs===500 && [h.logical,h.ramMiB].every(v=>uint(v)&&v>0));
+  check(h.periodMs===500 && [h.logical,h.ramMiB].every(v=>uint(v)&&v>0));
+  check(uint(h.steadyMs) && h.steadyMs>=7000 && h.steadyMs<=3600000 && h.steadyMs%h.periodMs===0);
+  if (h.schema===1) check(h.steadyMs===7000);
   check(Array.isArray(h.artifacts));
   const order=h.artifacts.map(a=>{
     keys(a,'variant binary asar');
@@ -39,58 +41,102 @@ function validateHeader(h) {
   return order;
 }
 
-function validateTick(tick, prior) {
-  keys(tick,'kind phase atMs readMs failure point');
+function validateTick(tick, prior, h) {
+  const detailed=h.schema===2;
+  keys(tick,'kind phase atMs readMs failure point'+(detailed?' phaseStartMs':''));
   const {phase,atMs,readMs,failure,point:p}=tick;
   check(phases.includes(phase) && uint(atMs) && uint(readMs));
   if (prior) check(atMs>=prior.atMs && phases.indexOf(phase)>=phases.indexOf(prior.phase));
+  if (detailed) {
+    if (windows.includes(phase)) {
+      check(uint(tick.phaseStartMs) && tick.phaseStartMs<=atMs);
+      if (prior?.phase===phase) check(prior.phaseStartMs===tick.phaseStartMs);
+      else if (prior) check(tick.phaseStartMs>=prior.atMs);
+    } else check(tick.phaseStartMs===null);
+  }
   if (failure!==null) { check(['counters','metadata','projection'].includes(failure) && p===null); return; }
-  keys(p,'owner processes ambiguous missingRows unreadableWeb web webHosts profileMatches renderers privateWs privateBytes threads handles cpuPct');
+  const extra=' missingAppRows missingWebRows staleRows conflicts profileHosts treeWeb cachedWeb unknownWeb cpuSpan100ns';
+  keys(p,'owner processes ambiguous missingRows unreadableWeb web webHosts profileMatches renderers privateWs privateBytes threads handles cpuPct'+(detailed?extra:''));
   check(typeof p.owner==='boolean' && (p.cpuPct===null || (Number.isFinite(p.cpuPct) && p.cpuPct>=0 && p.cpuPct<=100)));
-  for(const k of Object.keys(p)) if(!['owner','cpuPct'].includes(k)) check(uint(p[k]));
+  for(const k of Object.keys(p)) if(!['owner','cpuPct','cpuSpan100ns'].includes(k)) check(uint(p[k]));
   check(p.web<=p.processes && p.webHosts<=p.web && p.renderers<=p.processes && (!p.owner||p.processes>0));
+  if (detailed) {
+    check(p.missingAppRows+p.missingWebRows===p.missingRows && p.conflicts<=p.ambiguous);
+    check(p.profileMatches+p.treeWeb+p.cachedWeb===p.web && p.profileHosts<=Math.min(p.webHosts,p.profileMatches));
+    check(p.unknownWeb+p.webHosts<=p.web);
+    if (p.cpuPct===null) check(p.cpuSpan100ns===null);
+    else check(uint(p.cpuSpan100ns) && p.cpuSpan100ns>0 && p.processes>0);
+  }
+}
+
+function uncertain(p) {
+  return Boolean(p.ambiguous || p.missingRows || p.staleRows || p.unknownWeb);
 }
 
 function interval(ticks, phase, variant, h) {
   const warnings=new Set();
   const stable=ticks.filter(t=>t.phase===phase);
   const points=[];
-  let last=null, cpuMs=0, integrated=0, maxGap=0;
-  for (const {point:p,atMs,readMs} of stable) {
+  const detailed=h.schema===2;
+  const planned=h.steadyMs/h.periodMs+(detailed?1:0);
+  // Older records have no explicit boundaries and omit the final observation.
+  const begin=stable[0]?.phaseStartMs ?? stable[0]?.atMs ?? 0;
+  const end=begin+h.steadyMs;
+  let previous=null, lastValid=begin, maxGap=0, integrated=0, cpuMs=0, cpuIntervals=0;
+  for (const tick of stable) {
+    const {point:p,atMs,readMs}=tick;
     if (readMs>=h.periodMs) warnings.add('slow-collector');
-    if (!p) { warnings.add('missing-tick'); last=null; continue; }
+    if (!p) { warnings.add('missing-tick'); previous=null; continue; }
     if (p.unreadableWeb) warnings.add('unreadable-webview-metadata');
     if (p.ambiguous) warnings.add('ambiguous-process');
     if (p.missingRows) warnings.add('missing-counter-row');
+    if (p.staleRows) warnings.add('process-identity-mismatch');
+    if (p.conflicts) warnings.add('conflicting-process-metadata');
+    if (p.unknownWeb) warnings.add('unknown-webview-role');
     if (!p.owner) warnings.add('owner-unobserved');
     const shown=phase!=='tray';
     const missingBrowser=shown && variant==='Tauri' && (!p.webHosts || p.web<2);
     const missingRenderer=shown && variant!=='Native' && !p.renderers;
+    // A single match elsewhere in the window cannot validate this sample.
+    const missingProfile=variant==='Tauri' && (shown || p.web>0) && !(detailed?p.profileHosts:p.profileMatches);
     if (missingBrowser) warnings.add('webview-host-missing');
     if (missingRenderer) warnings.add('renderer-missing');
-    if (!p.owner || p.missingRows || p.ambiguous || missingBrowser || missingRenderer) { last=null; continue; }
+    if (missingProfile) warnings.add('isolated-webview-profile-unconfirmed');
+    const outside=atMs>end+h.periodMs;
+    if (outside) warnings.add('late-boundary');
+    if (!p.owner || uncertain(p) || missingBrowser || missingRenderer || missingProfile || outside) {
+      // Break the CPU chain only. Retain the preceding valid time for gaps.
+      previous=null;
+      continue;
+    }
     points.push(p);
-    if (last!==null) {
-      const dt=atMs-last;
-      maxGap=Math.max(maxGap,dt);
-      if (dt>0 && dt<=2*h.periodMs && p.cpuPct!==null) {
-        integrated+=p.cpuPct*dt;
-        cpuMs+=dt;
+    maxGap=Math.max(maxGap,atMs-lastValid);
+    lastValid=atMs;
+    if (previous) {
+      const dt=atMs-previous.atMs;
+      const span=detailed?p.cpuSpan100ns/10000:dt;
+      // The PerfProc observation must lie within the two provider reads.
+      // Allow 2 ms for integer stopwatch truncation and clock quantization.
+      const plausible=span>=dt-previous.readMs-2 && span<=dt+readMs+2;
+      if (dt>0 && dt<=2*h.periodMs && span>0 && span<=2*h.periodMs && plausible && p.cpuPct!==null) {
+        integrated+=p.cpuPct*span;
+        cpuMs+=span;
+        cpuIntervals++;
       } else warnings.add('cpu-interval-skipped');
     }
-    last=atMs;
+    previous=tick;
   }
-  const profileMissing=phase!=='tray' && variant==='Tauri' && !points.some(p=>p.profileMatches);
-  if (profileMissing) warnings.add('isolated-webview-profile-unconfirmed');
-  const planned=h.steadyMs/h.periodMs;
-  const cpuCoverage=Math.min(1, cpuMs / (h.steadyMs-h.periodMs));
+  maxGap=Math.max(maxGap,end-lastValid);
+  const cpuCoverage=Math.min(1,cpuMs/((planned-1)*h.periodMs));
+  const cpuWindowCoverage=Math.min(1,cpuMs/h.steadyMs);
   if (points.length<planned*0.85 || maxGap>h.periodMs*3) warnings.add('low-sample-coverage');
   if (cpuCoverage<0.75) warnings.add('low-cpu-coverage');
-  const qualified=!profileMissing && !warnings.has('low-sample-coverage') && !warnings.has('low-cpu-coverage');
+  const qualified=!warnings.has('low-sample-coverage') && !warnings.has('low-cpu-coverage');
   const middle=key=>median(points.map(p=>p[key]));
   return {
     qualified, warnings:[...warnings], planned, observed:stable.length, used:points.length,
-    cpuCoverage:round(cpuCoverage), cpuMs, maxGapMs:maxGap,
+    cpuCoverage:round(cpuCoverage), cpuWindowCoverage:round(cpuWindowCoverage), cpuIntervals,
+    cpuMs:round(cpuMs), maxGapMs:maxGap,
     privateWsMiB:points.length ? mib(middle('privateWs')) : null,
     privateMiB:points.length ? mib(middle('privateBytes')) : null,
     cpuPct:cpuMs ? round(integrated / cpuMs) : null,
@@ -102,28 +148,44 @@ function finish(run, end, h) {
   keys(end,'kind times ownerExit forwardExit failure');
   check(end.failure===null || [...phases,'isolation','cleanup'].includes(end.failure));
   check([end.ownerExit,end.forwardExit].every(n=>n===null || Number.isSafeInteger(n)));
+  check(end.times && typeof end.times==='object' && !Array.isArray(end.times));
   check(Object.entries(end.times).every(([k,v])=>moments.includes(k) && uint(v)));
   const {variant,round:index,ticks}=run;
   const windowsByName=Object.fromEntries(windows.map(p=>[p,interval(ticks,p,variant,h)]));
   const warnings=[];
   const tail=ticks.filter(t=>t.phase==='drain').slice(-2);
-  if (tail.length!==2 || tail.some(t=>!t.point || t.point.processes || t.point.ambiguous || t.point.missingRows)) {
+  if (tail.length!==2 || tail[1].atMs-tail[0].atMs<h.periodMs-1 ||
+      tail.some(t=>!t.point || t.point.processes || uncertain(t.point) || t.point.unreadableWeb)) {
     warnings.push('exit-unverified');
   }
   if (end.failure || end.ownerExit!==0 || end.forwardExit!==0) warnings.push('lifecycle-failed');
   if (!moments.every(key=>uint(end.times[key])) || !phases.every(phase=>ticks.some(t=>t.phase===phase))) {
     warnings.push('incomplete-timeline');
   }
+  // Lifecycle, stable-window coverage and sampled transition peaks have
+  // separate validity rules. A transition race does not invalidate a later window.
   const complete=!warnings.length;
   if (ticks.some(t=>!t.point)) warnings.push('missing-snapshots');
-  if (ticks.some(t=>t.point?.ambiguous || t.point?.missingRows)) warnings.push('attribution-gaps');
-  const peaks={};
+  if (ticks.some(t=>t.point && uncertain(t.point))) warnings.push('attribution-gaps');
+  if (ticks.some(t=>t.point?.unreadableWeb)) warnings.push('unreadable-webview-metadata');
+  const peaks={}, transitions={};
   for (const [label,group] of Object.entries({launch:['launch','settle'], hide:['hide','grace'], reopen:['reopen','resettle'], exit:['exit','drain']})) {
-    const points=ticks.filter(t=>group.includes(t.phase) && t.point?.owner && !t.point.ambiguous && !t.point.missingRows);
-    peaks[label]=points.length ? mib(Math.max(...points.map(t=>t.point.privateWs))) : null;
+    const samples=ticks.filter(t=>group.includes(t.phase));
+    // Exit can leave a verified browser family after the owner has disappeared.
+    const points=samples.filter(t=>t.point && !uncertain(t.point) && (label==='exit'?t.point.processes:t.point.owner));
+    peaks[label]=points.length ? mib(points.reduce((n,t)=>Math.max(n,t.point.privateWs),0)) : null;
+    const sum=key=>samples.reduce((n,t)=>n+(t.point?.[key]??0),0);
+    transitions[label]={
+      observed:samples.length, missing:samples.filter(t=>!t.point).length,
+      uncertain:samples.filter(t=>t.point && uncertain(t.point)).length,
+      unreadable:samples.filter(t=>t.point?.unreadableWeb).length,
+      missingRows:sum('missingRows'),
+      missingAppRows:h.schema===2?sum('missingAppRows'):null,
+      missingWebRows:h.schema===2?sum('missingWebRows'):null,
+    };
   }
   return {variant,round:index,complete,failure:end.failure,ownerExit:end.ownerExit,forwardExit:end.forwardExit,
-    times:end.times,observedPeakPrivateWsMiB:peaks,windows:windowsByName,warnings};
+    times:end.times,observedPeakPrivateWsMiB:peaks,transitions,windows:windowsByName,warnings};
 }
 
 export function report(lines) {
@@ -140,7 +202,7 @@ export function report(lines) {
       run={variant:item.variant,round,ticks:[]};
     } else if (item.kind==='tick') {
       check(run);
-      validateTick(item,run.ticks.at(-1));
+      validateTick(item,run.ticks.at(-1),header);
       run.ticks.push(item);
     } else {
       check(item.kind==='end' && run);
@@ -170,7 +232,7 @@ export function markdown(summary) {
   const row=fields=>'| '+fields.map(number).join(' | ')+' |';
   const names={visible:'首次可见',tray:'收起后',again:'再次可见'};
   const text=[
-    '# Windows 同机短测',
+    header.steadyMs===7000?'# Windows 同机短测':'# Windows 同机测量',
     '',
     '提交 '+header.revision.slice(0,12)+'，Windows '+header.build+'，'+header.logical+' 个逻辑处理器，'+header.ramMiB+' MiB 内存。',
     '',
@@ -198,12 +260,26 @@ export function markdown(summary) {
     const coverage=windows.map(phase=>{
       const w=run.windows[phase];
       if (w.warnings.length) warnings.push(phase+' '+w.warnings.join(', '));
-      return w.used+'/'+w.planned+' · '+Math.round(w.cpuCoverage*100)+'%';
+      return w.used+'/'+w.planned+' · '+(w.cpuWindowCoverage*100).toFixed(1)+'% · '+w.maxGapMs+' ms';
     });
     text.push(row([run.round,run.variant,...coverage,run.ownerExit,run.forwardExit,warnings.join(' · ')||'无']));
   }
-  text.push('', '各阶段依次列出可用样本数与计划样本数、CPU 时间覆盖率。处于交接期的瞬时变化可能发生在两次采样之间。',
-    '', '全新临时配置，默认关闭分享。首次可见按窗口显示计时，不代表完成交互或系统冷启动。每段只采 7 秒，不能推断长期耗电、泄漏、真实分享负载或物理电脑上的排名。', '');
+  text.push('', '各阶段依次列出可用样本数与计划样本数、CPU 时间占完整测量窗口的比例、有效样本最大间隔。有效样本不足 85%、间隔超过三个采样周期或可计算的 CPU 时间不足计划差分时长的 75% 时，该轮对应阶段不参与比较。',
+    '', header.schema===2
+      ?'每段包括起止两端。全机 CPU 按同一组进程的相邻 PerfProc 计数器时间差加权，跳过成员变化、时钟异常和漏采。'
+      :'旧版记录没有结束时刻的样本。CPU 按相邻采集开始时间差加权，计划差分时长为 6.5 秒。阶段边界从首次观测估算。',
+    '', '## 过渡阶段观测', '',
+    row(['轮次','候选','阶段','专用工作集采样峰值 MiB','采集失败','归属不确定','WebView 信息不可读','缺行合计','应用缺行','WebView 缺行']),
+    '|---:|---|---|---:|---:|---:|---:|---:|---:|---:|');
+  const labels={launch:'启动',hide:'收起及等待',reopen:'再次打开',exit:'退出及清理'};
+  for (const run of runs) {
+    for (const [phase,t] of Object.entries(run.transitions)) {
+      if (t.observed) text.push(row([run.round,run.variant,labels[phase],run.observedPeakPrivateWsMiB[phase],
+        t.missing,t.uncertain,t.unreadable,t.missingRows,t.missingAppRows,t.missingWebRows]));
+    }
+  }
+  text.push('', '失败、归属不确定与信息不可读按采样次数计，缺行按当次缺失的计数器行数累计。过渡阶段单独评估，采样间隙内的瞬时峰值和短命进程可能遗漏。退出阶段包含可归属的残留子进程。',
+    '', '每段测量 '+header.steadyMs/1000+' 秒，使用全新临时配置，默认关闭分享。收起后等待 24 秒才进入稳态测量。首次可见按窗口显示计时，不代表完成交互或系统冷启动。这项实验无法证明长期耗电、内存泄漏、真实分享负载或物理电脑上的排名。', '');
   return text.join('\n');
 }
 
