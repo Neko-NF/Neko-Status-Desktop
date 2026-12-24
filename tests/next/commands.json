@@ -1,0 +1,24 @@
+{
+  "valid": [
+    {"kind":"read"}, {"kind":"pause"}, {"kind":"retry"}, {"kind":"cancel"}, {"kind":"hide"}, {"kind":"exit"},
+    {"kind":"checkUpdate"}, {"kind":"download"}, {"kind":"install"}, {"kind":"rollback"},
+    {"kind":"pair","method":"key","endpoint":"https://demo.example","user":"","secret":"test-only","remember":false,"context":0},
+    {"kind":"pair","method":"login","endpoint":"http://127.0.0.1:9876","user":"mock","secret":"test-only","remember":true,"context":2},
+    {"kind":"start","scope":{"title":true,"screen":false,"excluded":["私人笔记.exe"]},"minutes":30,"context":4},
+    {"kind":"preview","example":"private","scope":{"title":true,"screen":true,"excluded":["Notes.exe"]}},
+    {"kind":"withdraw","item":"title","context":1}, {"kind":"forget","context":4},
+    {"kind":"settings","prefs":{"theme":"system","reduced":false,"interval":10,"channel":"stable"},"context":2},
+    {"kind":"startup","enabled":false}, {"kind":"migrate","apply":true}
+  ],
+  "invalid": [
+    {"kind":"read","extra":1}, {"kind":"exec","path":"unused"}, {"kind":"pause","context":10},
+    {"kind":"pair","method":"key","endpoint":"http://demo.example","user":"","secret":"example","context":1,"remember":true},
+    {"kind":"pair","method":"login","endpoint":"https://demo.example","user":"","secret":"sample","context":2,"remember":false},
+    {"kind":"start","scope":{"title":"false","screen":false,"excluded":[]},"minutes":0,"context":1},
+    {"kind":"start","scope":{"title":false,"screen":true,"excluded":["*"]},"minutes":0,"context":1},
+    {"kind":"start","scope":{"title":false,"screen":false,"excluded":[]},"minutes":90,"context":1},
+    {"kind":"withdraw","item":"none","context":1}, {"kind":"forget","context":-1},
+    {"kind":"settings","prefs":{"theme":"auto","reduced":false,"interval":10,"channel":"stable"},"context":1},
+    {"kind":"startup","enabled":1}, {"kind":"preview","example":"secret"}, null, []
+  ]
+}

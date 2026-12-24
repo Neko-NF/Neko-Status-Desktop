@@ -1,0 +1,75 @@
+// Bundle only the candidate. No beta renderer, activity agent or test scenarios enter this directory.
+import { build } from 'esbuild';
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, writeFile, copyFile, readdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+process.chdir(root);
+const command = process.argv[2] ?? 'build';
+const out = join(root, 'dist', 'next');
+const web = join(out, 'web');
+const tests = join(root, 'dist', 'test-next');
+const version = JSON.parse(await readFile('client/version.json', 'utf8')).version;
+const banner = { js: '// Neko Status Desktop · isolated candidate' };
+const common = { bundle: true, legalComments: 'none', banner, define: { NEKO_VERSION: JSON.stringify(version) } };
+const host = { ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] };
+
+async function run(binary, args, env = {}) {
+  return new Promise((ok, fail) => {
+    const child = spawn(binary, args, { stdio: 'inherit', env: { ...process.env, ...env } });
+    child.once('error', fail);
+    child.once('exit', (code, signal) => code === 0 ? ok() : fail(new Error(`process ended with ${signal || code}`)));
+  });
+}
+
+async function buildWeb() {
+  await mkdir(web, { recursive: true });
+  await build({ ...common, entryPoints: ['client/web/app.ts'], outfile: join(web, 'app.js'),
+    platform: 'browser', target: 'chrome120', format: 'iife', minify: true });
+  await copyFile('client/web/index.html', join(web, 'index.html'));
+}
+async function buildApp() {
+  await buildWeb();
+  await build({ ...host, entryPoints: ['client/host/main.ts', 'client/host/preload.ts'],
+    outdir: out, outExtension: { '.js': '.cjs' } });
+  await copyFile('assets/app_icon.png', join(out, 'icon.png'));
+  await copyFile('assets/app_icon.ico', join(out, 'icon.ico'));
+  const meta = { name: 'neko-next', productName: 'Neko Next', main: 'main.cjs', version,
+    description: 'Neko • 设备状态与分享', author: 'NF Team', license: 'ISC' };
+  await writeFile(join(out, 'package.json'), JSON.stringify(meta, null, 2));
+}
+async function test() {
+  const suites = (await readdir('tests/next')).filter(p => p.endsWith('.test.ts')).sort();
+  if (!suites.length) throw new Error('No candidate tests registered');
+  await build({ ...host, entryPoints: suites.map(p => 'tests/next/' + p), outdir: tests, outExtension: { '.js': '.cjs' } });
+  await run(process.execPath, ['--test', ...suites.map(p => join(tests, p.replace(/\.ts$/, '.cjs')))]);
+}
+
+switch (command) {
+  case 'web': await buildWeb(); break;
+  case 'build': await buildApp(); break;
+  case 'test': await test(); break;
+  case 'run': {
+    await buildApp();
+    const args = process.argv.slice(3);
+    await run(require('electron'), [out, ...args]); break;
+  }
+  case 'pack': {
+    await buildApp();
+    const { build: pack, Platform, Arch } = require('electron-builder');
+    await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget(['zip'], Arch.x64), publish: 'never',
+      config: { appId: 'com.koirin.neko.next.electron', productName: 'Neko Next',
+        electronVersion: require('electron/package.json').version,
+        directories: { output: resolve(root, 'dist/electron-next') },
+        files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.*', 'main.cjs', 'preload.cjs'],
+        win: { executableName: 'NekoNextElectron', icon: resolve(root, 'assets/app_icon.ico'),
+          signAndEditExecutable: process.platform === 'win32', artifactName: 'NekoNext-Electron-${version}-win-x64.${ext}' } },
+    });
+    break;
+  }
+  default: throw new Error('Unsupported candidate build command');
+}

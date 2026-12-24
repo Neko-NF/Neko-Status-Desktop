@@ -34,13 +34,26 @@
     "test:visual:update": "node tests/visual/run-visual-tests.js --update",
     "test:watch": "node --test --watch \"tests/unit/*.test.js\"",
     "test:coverage": "node --test --experimental-test-coverage \"tests/unit/*.test.js\"",
-    "verify": "npm run lint && npm run test"
+    "verify": "npm run lint && npm run test",
+    "start:next": "node scripts/next.mjs run",
+    "build:next": "npm run check:next && node scripts/next.mjs build",
+    "build:next:zip": "npm run check:next && node scripts/next.mjs pack",
+    "check:next": "tsc -p client/tsconfig.json",
+    "test:next": "node scripts/next.mjs test",
+    "test:smoke:next": "node scripts/next.mjs build && node tests/next/smoke.mjs",
+    "test:visual:next": "node scripts/next.mjs web && node tests/next/visual.mjs",
+    "verify:next": "npm run check:next && npm run test:next && npm run test:smoke:next && npm run test:visual:next"
   },
   "keywords": [],
   "devDependencies": {
+    "@types/node": "22.20.8",
+    "axe-core": "4.14.1",
     "electron": "^40.8.0",
     "electron-builder": "^25.1.8",
-    "electron-reload": "^2.0.0-alpha.1"
+    "electron-reload": "^2.0.0-alpha.1",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.62.1",
+    "typescript": "5.9.3"
   },
   "build": {
     "appId": "com.koirin.neko-status",
