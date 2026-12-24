@@ -1,0 +1,682 @@
+use super::*;
+
+#[test]
+fn store_can_stay_on_one_actor() {
+    fn thread_safe<T: Send + Sync>() {}
+    thread_safe::<Store>();
+}
+
+use super::vault::Vault;
+use crate::model::{Channel, Theme};
+use serde_json::json;
+use std::{fs, sync::Mutex};
+use tempfile::TempDir;
+
+// This stand-in is an index into an ephemeral in-memory list. A fresh
+// instance cannot open old indices. No device or user data is read.
+#[derive(Default)]
+struct Memory(Mutex<Vec<Zeroizing<Vec<u8>>>>);
+
+impl Vault for Memory {
+    fn seal(&self, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        let mut values = self.0.lock().unwrap();
+        values.push(Zeroizing::new(input.to_vec()));
+        Ok(Zeroizing::new(values.len().to_le_bytes().to_vec()))
+    }
+    fn open(&self, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        let slot = usize::from_le_bytes(input.try_into().map_err(|_| Issue::Secret)?);
+        self.0
+            .lock()
+            .unwrap()
+            .get(slot.wrapping_sub(1))
+            .cloned()
+            .ok_or(Issue::Secret)
+    }
+}
+
+struct Fixture {
+    _root: TempDir,
+    folder: PathBuf,
+    primary: PathBuf,
+    backup: PathBuf,
+    old: PathBuf,
+    store: Store,
+}
+
+fn setup() -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("独立目录");
+    let old = root.path().join("neko-config.json");
+    let primary = folder.join("profile.v1.json");
+    let backup = files::backup(&primary);
+    let store = Store {
+        file: primary.clone(),
+        legacy_files: vec![old.clone()],
+        vault: Some(Box::<Memory>::default()),
+    };
+    Fixture {
+        _root: root,
+        folder,
+        primary,
+        backup,
+        old,
+        store,
+    }
+}
+
+const KEY: &str = "synthetic-device-key";
+
+fn paired() -> Profile {
+    Profile {
+        prefs: Preferences {
+            theme: Theme::Dark,
+            ..Default::default()
+        },
+        endpoint: "https://device.example".to_owned(),
+        excluded: vec!["Private.exe".to_owned()],
+        key: Some(Zeroizing::new(KEY.to_owned())),
+        migration: None,
+    }
+}
+
+fn json_from(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn first_read_and_failed_migration_have_no_writes() {
+    let f = setup();
+    let state = f.store.read();
+    assert_eq!(state.profile.endpoint, DEFAULT_ENDPOINT);
+    assert_eq!(state.profile.prefs, Preferences::default());
+    assert!(state.profile.key.is_none() && state.profile.excluded.is_empty());
+    assert!(state.prior_features.is_empty() && !state.warning && !state.locked);
+    assert_eq!(state.legacy, Legacy::None);
+    assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+    assert!(!f.folder.exists());
+}
+
+#[test]
+fn all_shared_profiles_migrate_once_and_only_copy_the_allowlist() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../../../../tests/next/profiles.json")).unwrap();
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 5);
+    for case in cases {
+        let f = setup();
+        let old = serde_json::to_vec(&case["legacy"]).unwrap();
+        fs::write(&f.old, &old).unwrap();
+        let state = f.store.read();
+        assert_eq!(state.legacy, Legacy::Available);
+        assert_eq!(
+            serde_json::to_value(state.prior_features).unwrap(),
+            case["priorFeatures"]
+        );
+        assert_eq!(state.profile.prefs, Preferences::default());
+        assert!(state.profile.key.is_none() && state.profile.excluded.is_empty());
+        assert!(!state.warning && !state.locked && !f.folder.exists());
+
+        let p = f.store.migration(true).unwrap();
+        assert!(p.key.is_none());
+        assert_eq!(p.migration, Some(Legacy::Imported));
+        assert_eq!(p.endpoint, DEFAULT_ENDPOINT);
+        assert_eq!(serde_json::to_value(p.prefs).unwrap(), case["prefs"]);
+        assert_eq!(serde_json::to_value(p.excluded).unwrap(), case["excluded"]);
+        assert_eq!(
+            json_from(&f.primary),
+            json!({
+                "version":1,"prefs":case["prefs"],"endpoint":DEFAULT_ENDPOINT,
+                "excluded":case["excluded"],"migration":"imported","protectedKey":null
+            })
+        );
+        assert_eq!(fs::read(&f.old).unwrap(), old);
+        let migrated = f.store.read();
+        assert!(migrated.prior_features.is_empty() && !migrated.warning);
+        assert_eq!(migrated.legacy, Legacy::Imported);
+        let before = fs::read(&f.primary).unwrap();
+        fs::write(&f.old, "broken").unwrap();
+        assert_eq!(
+            f.store.migration(false).unwrap().migration,
+            Some(Legacy::Imported)
+        );
+        assert_eq!(
+            f.store.migration(true).unwrap().migration,
+            Some(Legacy::Imported)
+        );
+        assert_eq!(fs::read(&f.primary).unwrap(), before);
+        assert!(!f.backup.exists());
+    }
+}
+
+#[test]
+fn explicit_dismissal_persists_across_restarts() {
+    let f = setup();
+    let old = br#"{"themeMode":"dark","privacyRules":["Skip.exe"]}"#;
+    fs::write(&f.old, old).unwrap();
+    f.store.migration(false).unwrap();
+    let restarted = Store::new(f.folder, vec![f.old.clone()]);
+    assert_eq!(restarted.read().legacy, Legacy::Dismissed);
+    let p = restarted.migration(true).unwrap();
+    assert_eq!(p.prefs, Preferences::default());
+    assert!(p.excluded.is_empty());
+    assert_eq!(fs::read(f.old).unwrap(), old);
+}
+
+#[test]
+fn legacy_backup_not_another_account_and_no_repair_on_read() {
+    let mut f = setup();
+    let broken = b"{\"themeMode\":";
+    fs::write(&f.old, broken).unwrap();
+    let backup = files::backup(&f.old);
+    let good =
+        "\u{feff}{\"themeMode\":\"light\",\"privacyRules\":[\"第一.exe\"],\"deviceKey\":\"old\"}";
+    fs::write(&backup, good).unwrap();
+    let second = f.old.with_extension("other");
+    fs::write(
+        &second,
+        r#"{"themeMode":"dark","privacyRules":["Other.exe"]}"#,
+    )
+    .unwrap();
+    f.store.legacy_files.push(second);
+    let found = f.store.read();
+    assert_eq!(found.legacy, Legacy::Available);
+    assert!(found.warning);
+    let p = f.store.migration(true).unwrap();
+    assert_eq!(p.prefs.theme, Theme::Light);
+    assert_eq!(p.excluded, ["第一.exe"]);
+    assert!(p.key.is_none());
+    assert_eq!(fs::read(f.old).unwrap(), broken);
+    assert_eq!(fs::read_to_string(backup).unwrap(), good);
+}
+
+fn names() -> Vec<String> {
+    (0..64).map(|i| format!("program{i}.exe")).collect()
+}
+
+#[test]
+fn malformed_unknown_oversized_or_non_utf8_legacy_is_never_imported() {
+    for data in [
+        b"{".to_vec(),b"[]".to_vec(),br#"{"orphan":true}"#.to_vec(),
+        b"{\"themeMode\":\"dark\",\"other\":\"\xff\"}".to_vec(),
+        br#"{"themeMode":"dark","other":""#.iter().chain(vec![b'a';files::MAX_LEGACY].iter()).chain(b"\"}").copied().collect()
+    ] {
+        let f=setup();
+        fs::write(&f.old,&data).unwrap();
+        let state=f.store.read();
+        assert_eq!(state.legacy,Legacy::Damaged);
+        assert!(state.warning);
+        assert!(matches!(f.store.migration(true),Err(Issue::Legacy)));
+        assert!(!f.primary.exists());
+        assert_eq!(f.store.migration(false).unwrap().migration,Some(Legacy::Dismissed));
+        assert_eq!(fs::read(f.old).unwrap(),data);
+    }
+}
+
+#[test]
+fn invalid_or_ambiguous_rules_block_fallback_to_weaker_backup() {
+    let mut overflow = names();
+    overflow.push("Extra.exe".to_owned());
+    for doc in [
+        r#"{"privacyRules":["One.exe","bad/path.exe"]}"#.to_owned(),
+        r#"{"privacyRules":null}"#.to_owned(),
+        r#"{"privacyRules":[5]}"#.to_owned(),
+        r#"{"privacyRules":"Error.exe"}"#.to_owned(),
+        r#"{"privacyRules":["One.exe"],"privacyRules":[]}"#.to_owned(),
+        json!({"privacyRules":overflow}).to_string(),
+    ] {
+        let f = setup();
+        fs::write(&f.old, &doc).unwrap();
+        fs::write(files::backup(&f.old), r#"{"privacyRules":[]}"#).unwrap();
+        assert_eq!(f.store.read().legacy, Legacy::Damaged);
+        assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+        assert!(!f.folder.exists());
+    }
+}
+
+#[test]
+fn import_combines_restrictions_and_preserves_destination_key_channel_and_motion() {
+    let f = setup();
+    let mut p = paired();
+    p.prefs.channel = Channel::Beta;
+    p.prefs.reduced = true;
+    f.store.write(&p).unwrap();
+    fs::write(
+        &f.old,
+        json!({
+            "themeMode":"light","reportInterval":60,
+            "serverUrlProd":"https://legacy.example","deviceKey":"stale",
+            "updateChannel":"nightly","privacyRules":["private.EXE","Second.exe"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    f.store.migration(true).unwrap();
+    let after = f.store.read().profile;
+    assert_eq!(
+        after.prefs,
+        Preferences {
+            theme: Theme::Light,
+            interval: 60,
+            ..p.prefs
+        }
+    );
+    assert_eq!(after.excluded, ["Private.exe", "Second.exe"]);
+    assert_eq!(after.endpoint, p.endpoint);
+    assert!(after.key == p.key);
+}
+
+#[test]
+fn union_overflow_fails_without_discarding_a_rule_or_overwriting_the_profile() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let before = fs::read(&f.primary).unwrap();
+    fs::write(&f.old, json!({"privacyRules":names()}).to_string()).unwrap();
+    assert!(matches!(f.store.migration(true), Err(Issue::Legacy)));
+    assert_eq!(fs::read(&f.primary).unwrap(), before);
+    assert!(!f.backup.exists());
+}
+
+#[test]
+fn key_is_bound_to_the_normalized_destination_including_port_and_origin_boundary() {
+    let f = setup();
+    let mut p = paired();
+    p.endpoint = "https://DEVICE.example:443/".to_owned();
+    f.store.write(&p).unwrap();
+    let state = f.store.read();
+    assert!(state.profile.key == p.key && !state.locked && !state.warning);
+    assert_eq!(state.profile.endpoint, "https://device.example");
+    let mut stored = json_from(&f.primary);
+    assert!(!stored.to_string().contains(KEY));
+    for origin in [
+        "https://changed.example",
+        "https://device.example:9443",
+        "https://device.exam",
+    ] {
+        stored["endpoint"] = json!(origin);
+        fs::write(&f.primary, stored.to_string()).unwrap();
+        let changed = f.store.read();
+        assert!(changed.profile.key.is_none() && changed.warning && changed.locked);
+    }
+}
+
+#[test]
+fn missing_vault_is_not_an_instruction_to_forget() {
+    let mut f = setup();
+    f.store.write(&paired()).unwrap();
+    let before = fs::read(&f.primary).unwrap();
+    fs::write(&f.old, r#"{"themeMode":"system"}"#).unwrap();
+    f.store.vault = None;
+    assert!(!f.store.can_save());
+    let state = f.store.read();
+    assert!(state.profile.key.is_none() && state.locked && state.warning);
+    for apply in [true, false] {
+        assert!(matches!(f.store.migration(apply), Err(Issue::Secret)));
+    }
+    assert_eq!(f.store.write(&paired()), Err(Issue::Secret));
+    assert_eq!(fs::read(f.primary).unwrap(), before);
+    assert!(!f.backup.exists());
+}
+
+#[test]
+fn explicit_forget_works_without_the_vault_and_has_no_recovery_credential() {
+    let mut f = setup();
+    f.store.write(&paired()).unwrap();
+    f.store.vault = None;
+    f.store
+        .write(&Profile {
+            key: None,
+            ..paired()
+        })
+        .unwrap();
+    for path in [&f.primary, &f.backup] {
+        assert_eq!(json_from(path).get("protectedKey"), Some(&Value::Null));
+    }
+    assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
+    assert!(!f.store.read().locked);
+    fs::write(&f.primary, "truncated").unwrap();
+    let state = f.store.read();
+    assert!(state.profile.key.is_none() && !state.locked && state.warning);
+    assert_eq!(state.profile.excluded, ["Private.exe"]);
+    assert_eq!(fs::read_to_string(f.primary).unwrap(), "truncated");
+}
+
+struct NoCalls;
+impl Vault for NoCalls {
+    fn seal(&self, _: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        panic!("unexpected seal")
+    }
+    fn open(&self, _: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        panic!("unexpected open")
+    }
+}
+
+#[test]
+fn stale_backup_with_a_key_is_never_decrypted_even_when_primary_is_missing() {
+    let mut f = setup();
+    f.store.write(&paired()).unwrap();
+    fs::rename(&f.primary, &f.backup).unwrap();
+    f.store.vault = Some(Box::new(NoCalls));
+    let state = f.store.read();
+    assert!(state.profile.key.is_none() && state.warning);
+    assert_eq!(state.profile.prefs.theme, Theme::Dark);
+}
+
+#[test]
+fn malformed_primary_with_protected_field_stays_locked_after_recovery() {
+    let f = setup();
+    f.store.write(&Profile::default()).unwrap();
+    f.store.write(&paired()).unwrap();
+    let mut damaged = json_from(&f.primary);
+    damaged["excluded"] = json!("invalid");
+    fs::write(&f.primary, damaged.to_string()).unwrap();
+    let state = f.store.read();
+    assert!(state.profile.key.is_none() && state.warning && state.locked);
+    assert!(matches!(f.store.migration(false), Err(Issue::Secret)));
+    f.store.write(&Profile::default()).unwrap();
+    assert!(!f.store.read().locked);
+}
+
+#[test]
+fn old_public_preferences_backup_has_current_exclusions_and_no_key() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let mut latest = paired();
+    latest.prefs.theme = Theme::Light;
+    latest.excluded.push("Mail.exe".to_owned());
+    f.store.write(&latest).unwrap();
+    fs::write(&f.primary, "{").unwrap();
+    let state = f.store.read();
+    assert_eq!(state.profile.prefs.theme, Theme::Dark);
+    assert_eq!(state.profile.excluded, latest.excluded);
+    assert!(state.profile.key.is_none() && state.warning);
+    assert_eq!(json_from(&f.backup)["protectedKey"], Value::Null);
+}
+
+#[test]
+fn forgetting_also_replaces_a_malformed_backup_with_an_old_credential() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let mut stale = json_from(&f.primary);
+    stale["prefs"] = Value::Null;
+    fs::write(&f.primary, "invalid").unwrap();
+    fs::write(&f.backup, stale.to_string()).unwrap();
+    f.store.write(&Profile::default()).unwrap();
+    assert_eq!(json_from(&f.backup).get("protectedKey"), Some(&Value::Null));
+    assert!(f.store.read().profile.key.is_none());
+}
+
+#[test]
+fn incompatible_schema_or_unknown_authority_is_never_used() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let original = json_from(&f.primary);
+    for (field, bad) in [
+        ("enableScreenshot", json!(true)),
+        ("prefs", json!(["dark", false, 10, "stable"])),
+        ("migration", json!("available")),
+        ("protectedKey", json!("not a valid handle")),
+        ("excluded", json!(["App.exe", "app.exe"])),
+        ("endpoint", json!("http://external.example")),
+    ] {
+        let mut altered = original.clone();
+        altered[field] = bad;
+        fs::write(&f.primary, altered.to_string()).unwrap();
+        let state = f.store.read();
+        assert!(state.warning && state.profile.key.is_none() && state.locked);
+    }
+    for field in ["migration", "protectedKey"] {
+        let mut altered = original.clone();
+        altered.as_object_mut().unwrap().remove(field);
+        fs::write(&f.primary, altered.to_string()).unwrap();
+        assert!(f.store.read().warning);
+    }
+    let duplicate = original.to_string().replacen('{', r#"{"excluded":[],"#, 1);
+    fs::write(&f.primary, duplicate).unwrap();
+    assert!(f.store.read().locked);
+}
+
+#[test]
+fn settings_and_key_validation_precede_directory_creation() {
+    let f = setup();
+    for invalid in [
+        Profile {
+            endpoint: "http://external.example".to_owned(),
+            ..paired()
+        },
+        Profile {
+            prefs: Preferences {
+                interval: 0,
+                ..Preferences::default()
+            },
+            ..paired()
+        },
+        Profile {
+            excluded: vec!["bad/file.exe".into()],
+            ..paired()
+        },
+        Profile {
+            excluded: vec!["Foo.exe".into(), "foo.EXE".into()],
+            ..paired()
+        },
+        Profile {
+            migration: Some(Legacy::Available),
+            ..paired()
+        },
+    ] {
+        assert_eq!(f.store.write(&invalid), Err(Issue::Storage));
+    }
+    for key in ["".to_owned(), "bad\nkey".to_owned(), "x".repeat(2049)] {
+        assert_eq!(
+            f.store.write(&Profile {
+                key: Some(Zeroizing::new(key)),
+                ..paired()
+            }),
+            Err(Issue::Secret)
+        );
+    }
+    assert!(!f.folder.exists());
+}
+
+#[derive(Clone, Copy)]
+enum BadVault {
+    Plaintext,
+    Empty,
+    Mismatch,
+    Failure,
+}
+impl Vault for BadVault {
+    fn seal(&self, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        Ok(Zeroizing::new(match self {
+            Self::Plaintext => input.to_owned(),
+            Self::Empty => vec![],
+            Self::Mismatch => vec![1],
+            Self::Failure => return Err(Issue::Secret),
+        }))
+    }
+    fn open(&self, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Issue> {
+        Ok(Zeroizing::new(input.to_vec()))
+    }
+}
+
+#[test]
+fn provider_failures_never_write_plaintext_or_mutate_a_valid_record() {
+    let mut f = setup();
+    f.store.write(&paired()).unwrap();
+    let before = fs::read(&f.primary).unwrap();
+    for vault in [
+        BadVault::Plaintext,
+        BadVault::Empty,
+        BadVault::Mismatch,
+        BadVault::Failure,
+    ] {
+        f.store.vault = Some(Box::new(vault));
+        assert_eq!(f.store.write(&paired()), Err(Issue::Secret));
+        assert_eq!(fs::read(&f.primary).unwrap(), before);
+        assert!(f.store.read().locked);
+        assert!(!f.backup.exists());
+    }
+}
+
+#[test]
+fn future_schema_in_either_file_and_oversized_documents_block_downgrade() {
+    for future in [
+        r#"{"version":2,"options":{"new":true}}"#.to_owned(),
+        json!({"version":3,"tail":"x".repeat(files::MAX_PROFILE)}).to_string(),
+    ] {
+        for backup in [true, false] {
+            let f = setup();
+            f.store.write(&paired()).unwrap();
+            let target = if backup { &f.backup } else { &f.primary };
+            fs::write(target, &future).unwrap();
+            let before = fs::read(&f.primary).unwrap();
+            if !backup {
+                assert!(f.store.read().warning);
+            }
+            assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+            assert_eq!(fs::read_to_string(target).unwrap(), future);
+            assert_eq!(fs::read(&f.primary).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn backup_wrong_type_cannot_destroy_primary_or_leave_staging_files() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let before = fs::read(&f.primary).unwrap();
+    fs::create_dir(&f.backup).unwrap();
+    assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+    assert_eq!(fs::read(&f.primary).unwrap(), before);
+    assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
+    assert!(f.store.read().profile.key == paired().key);
+}
+
+#[test]
+fn interrupted_stages_and_failed_rename_do_not_touch_a_valid_profile() {
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    let before = fs::read(&f.primary).unwrap();
+    let staged = files::Staged::new(&f.primary, b"ignored").unwrap();
+    assert!(f.store.read().profile.key == paired().key);
+    drop(staged);
+    let next = files::Staged::new(&f.primary, b"ignored").unwrap();
+    assert_eq!(next.commit(&f.folder), Err(Issue::Storage));
+    assert_eq!(fs::read(&f.primary).unwrap(), before);
+    assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 1);
+}
+
+#[test]
+fn refuse_collisions_with_old_files_or_aliases_even_on_dismissal() {
+    let mut f = setup();
+    fs::create_dir(&f.folder).unwrap();
+    fs::create_dir(f.folder.join("alias")).unwrap();
+    let old = r#"{"themeMode":"dark"}"#;
+    fs::write(&f.primary, old).unwrap();
+    for path in [
+        f.primary.clone(),
+        f.backup.clone(),
+        f.folder.join("PROFILE.V1.JSON"),
+        f.folder.join("alias").join("..").join("profile.v1.json"),
+    ] {
+        f.store.legacy_files = vec![path];
+        assert!(matches!(f.store.migration(false), Err(Issue::Storage)));
+        assert_eq!(fs::read_to_string(&f.primary).unwrap(), old);
+        assert!(!f.backup.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn no_symlink_following_or_world_readable_settings() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let f = setup();
+    f.store.write(&paired()).unwrap();
+    assert_eq!(
+        fs::metadata(&f.folder).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    assert_eq!(
+        fs::metadata(&f.primary).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let other = f.folder.join("other");
+    fs::rename(&f.primary, &other).unwrap();
+    symlink(&other, &f.primary).unwrap();
+    let state = f.store.read();
+    assert!(state.warning && state.profile.key.is_none());
+    assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+    assert!(fs::symlink_metadata(&f.primary).unwrap().is_symlink());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn unsupported_platform_has_no_fallback_to_plaintext() {
+    let f = setup();
+    let store = Store::new(f.folder.clone(), Vec::new());
+    assert!(!store.can_save());
+    assert_eq!(store.write(&paired()), Err(Issue::Secret));
+    assert!(!f.folder.exists());
+    store.write(&Profile::default()).unwrap();
+    assert!(json_from(&f.primary)["protectedKey"].is_null());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_dpapi_roundtrip_binding_and_corrupt_bytes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let f = setup();
+    let store = Store::new(f.folder.clone(), Vec::new());
+    assert!(store.can_save());
+    let mut p = paired();
+    p.key = Some(Zeroizing::new("k".repeat(2048)));
+    store.write(&p).unwrap();
+    let restart = Store::new(f.folder, Vec::new());
+    assert!(restart.read().profile.key == p.key);
+    let mut data = json_from(&f.primary);
+    assert!(!data.to_string().contains(&"k".repeat(2048)));
+    data["endpoint"] = json!("https://another.example");
+    fs::write(&f.primary, data.to_string()).unwrap();
+    assert!(restart.read().locked);
+    data["endpoint"] = json!(p.endpoint);
+    let mut ciphertext = STANDARD
+        .decode(data["protectedKey"].as_str().unwrap())
+        .unwrap();
+    ciphertext.truncate(ciphertext.len() / 2);
+    data["protectedKey"] = json!(STANDARD.encode(ciphertext));
+    fs::write(&f.primary, data.to_string()).unwrap();
+    assert!(restart.read().locked);
+    restart.write(&Profile::default()).unwrap();
+    assert!(!restart.read().locked);
+    assert!(json_from(&f.backup)["protectedKey"].is_null());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_locked_destination_keeps_previous_primary() {
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    for damaged in [false, true] {
+        let f = setup();
+        f.store.write(&paired()).unwrap();
+        f.store.write(&paired()).unwrap();
+        if damaged {
+            fs::write(&f.primary, "invalid").unwrap();
+        }
+        let before = fs::read(&f.primary).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&f.primary)
+            .unwrap();
+        assert_eq!(f.store.write(&Profile::default()), Err(Issue::Storage));
+        drop(lock);
+        assert_eq!(fs::read(&f.primary).unwrap(), before);
+        let current = f.store.read();
+        assert_eq!(current.warning, damaged);
+        assert_eq!(current.profile.excluded, ["Private.exe"]);
+        assert_eq!(current.profile.key.is_none(), damaged);
+        assert_eq!(json_from(&f.backup)["excluded"], json!(["Private.exe"]));
+        assert!(json_from(&f.backup)["protectedKey"].is_null());
+        assert_eq!(fs::read_dir(&f.folder).unwrap().count(), 2);
+    }
+}

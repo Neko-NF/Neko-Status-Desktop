@@ -3,5 +3,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod model;
+pub mod platform;
 pub mod privacy;
+pub mod protocol;
+pub mod store;
 pub mod validate;

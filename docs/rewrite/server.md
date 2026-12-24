@@ -49,3 +49,16 @@ export NEKO_MARIA_PREFIX="$PWD/local/usr"
 - DB 与文件检查 8/8 通过，覆盖刷新凭据注销、冲突历史、未绑定状态、报告持久化、状态载荷无密钥、同应用旧图保留、退出会话一致、诊断仍关闭。观察器独立测试 4/4 通过。中断演练确认临时根目录为空，未残留测试服务进程。
 - 服务端原始 `tsc --noEmit --incremental false` 通过。`node --test tests/*.test.mjs` 为 53 通过、1 失败。`activity-production-e2e-harness.test.mjs` 中的 `explicit local overrides and execution secret guards are enforced` 对 Windows 盘符路径使用当前平台的绝对路径判定，在 Linux 抛出 `Activity snapshot root must be an absolute path`。另用 Linux 绝对路径单独验证选项解析通过，未修改原断言，未执行线上 E2E。
 - 以上不覆盖生产 TLS、代理、真实账号、已有 MySQL 数据迁移、生产反向代理、服务端部署、Windows 真机权限和性能。未触碰服务端已有数据库、运维回滚构建、用户配置或现场凭据。
+
+## Rust 适配器的等价检查
+
+在仓库根目录设好 `NEKO_SERVICE_SRC`、`NEKO_MARIA_PREFIX`，未改动默认 Cargo 输出路径时可运行以下命令。
+
+```sh
+cargo build --locked --manifest-path native/desktop/Cargo.toml -p neko-core --example live
+node scripts/integration/run.mjs -- native/desktop/target/debug/examples/live
+```
+
+[联调驱动](../../native/desktop/core/examples/live.rs)只接收父进程的合成身份，限制目标为明确的 `127.0.0.1` 端口。未设置时不能运行。原生 HTTP 客户端和 Node 比较客户端分别使用新库和新文件目录。2026 年 12 月 24 日 UTC，Rust 适配器封装前与拆分后各跑一次，观察到每轮三次匹配验证、一次冲突拒绝、一次未绑定验证、一次登录换钥及注销、两次上报、一次保护图、一次随后无图上报和一次明确退出。接管 0 次。
+
+两次各有八项存储断言通过，覆盖配对、冲突历史未变、原未绑定设备未被接管、上报记录、状态中无明文密钥、无图更新仍保留保护图、退出仅影响对应会话和无诊断。每轮结束删除临时库。没有生产账号或生产网络，不能据此推定部署中的版本和留存情况。

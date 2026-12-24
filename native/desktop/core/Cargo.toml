@@ -6,8 +6,34 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
+chrono.workspace = true
+httpdate = "1"
 png.workspace = true
+reqwest = { version = "0.12.24", default-features = false, features = ["json", "stream", "multipart"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
 url = "2.5"
+uuid.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12.24", default-features = false, features = ["native-tls"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography",
+  "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
+  "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory",
+  "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -11,8 +11,13 @@ publish = false
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "net", "macros", "io-util", "fs", "process"] }
 zeroize = { version = "1.8", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 png = "0.18"
+tempfile = "3"
+windows-sys = "0.59"
 
 [profile.release]
 opt-level = "s"

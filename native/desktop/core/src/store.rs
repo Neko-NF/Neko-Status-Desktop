@@ -1,0 +1,274 @@
+//! Single-writer profile repository for the Rust desktop hosts. A persisted
+//! key authenticates a destination; it never restores permission to share.
+use crate::{
+    model::{DEFAULT_ENDPOINT, Issue, Legacy, Preferences, PriorFeature},
+    validate::{endpoint, validate_preferences, validate_rules},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+mod files;
+mod legacy;
+#[cfg(test)]
+mod tests;
+mod vault;
+
+// Deliberately no Debug or Serialize. Only the private Stored type goes to
+// disk. The engine builds the public Snapshot from selected fields.
+#[derive(Clone)]
+pub struct Profile {
+    pub prefs: Preferences,
+    pub endpoint: String,
+    pub excluded: Vec<String>,
+    pub migration: Option<Legacy>,
+    pub key: Option<Zeroizing<String>>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            prefs: Preferences::default(),
+            endpoint: DEFAULT_ENDPOINT.to_owned(),
+            excluded: Vec::new(),
+            migration: None,
+            key: None,
+        }
+    }
+}
+
+pub struct Readout {
+    pub profile: Profile,
+    pub legacy: Legacy,
+    pub prior_features: Vec<PriorFeature>,
+    pub warning: bool,
+    pub locked: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Stored {
+    version: u8,
+    prefs: Preferences,
+    endpoint: String,
+    excluded: Vec<String>,
+    // Require the named fields even when their value is null.
+    #[serde(deserialize_with = "Option::deserialize")]
+    migration: Option<Legacy>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    protected_key: Option<String>,
+}
+
+impl Stored {
+    fn checked(mut self) -> Result<Self, Issue> {
+        if self.version != 1
+            || !matches!(
+                self.migration,
+                None | Some(Legacy::Imported | Legacy::Dismissed)
+            )
+        {
+            return Err(Issue::Storage);
+        }
+        self.endpoint = endpoint(&self.endpoint).map_err(|_| Issue::Storage)?;
+        validate_preferences(&self.prefs).map_err(|_| Issue::Storage)?;
+        validate_rules(&self.excluded).map_err(|_| Issue::Storage)?;
+        Ok(self)
+    }
+
+    fn stage(&self, file: &Path) -> Result<files::Staged, Issue> {
+        let mut body = serde_json::to_vec(self).map_err(|_| Issue::Storage)?;
+        body.push(b'\n');
+        files::Staged::new(file, &body)
+    }
+}
+
+#[derive(Default)]
+struct Loaded {
+    stored: Option<Stored>,
+    present: bool,
+    locked: bool,
+    write_blocked: bool,
+}
+
+fn load(path: &Path) -> Loaded {
+    let bytes = match files::read(path, files::MAX_PROFILE) {
+        Ok(None) => return Loaded::default(),
+        Ok(Some(data)) => data,
+        // Cannot rule out a newer profile, partial read or wrong file type.
+        Err(_) => {
+            return Loaded {
+                present: true,
+                write_blocked: true,
+                ..Loaded::default()
+            };
+        }
+    };
+    let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let mut loaded = Loaded {
+        present: true,
+        ..Loaded::default()
+    };
+    // Serde also accepts positional tuples for structs. Require objects at
+    // each level. Decode again from bytes to reject duplicate named fields.
+    if let Ok(root) = serde_json::from_slice::<Value>(data) {
+        if root.get("prefs").is_some_and(Value::is_object) {
+            loaded.stored = serde_json::from_slice::<Stored>(data)
+                .ok()
+                .and_then(|s| s.checked().ok());
+        }
+        loaded.write_blocked = root.get("version").is_some_and(|v| v != 1);
+        loaded.locked =
+            loaded.stored.is_none() && root.get("protectedKey").is_some_and(|v| !v.is_null());
+    }
+    loaded
+}
+
+pub struct Store {
+    file: PathBuf,
+    legacy_files: Vec<PathBuf>,
+    vault: Option<Box<dyn vault::Vault>>,
+}
+
+impl Store {
+    /// The host provides a dedicated directory. No files or directories
+    /// are created merely by inspecting a new or damaged installation.
+    pub fn new(folder: PathBuf, legacy_files: Vec<PathBuf>) -> Self {
+        Self {
+            file: folder.join("profile.v1.json"),
+            legacy_files,
+            vault: vault::system(),
+        }
+    }
+
+    pub fn can_save(&self) -> bool {
+        self.vault.is_some()
+    }
+
+    fn current(&self) -> Readout {
+        let main = load(&self.file);
+        let mut result = Readout {
+            profile: Profile::default(),
+            legacy: Legacy::None,
+            prior_features: Vec::new(),
+            warning: false,
+            locked: main.locked,
+        };
+        let fallback = main.stored.is_none();
+        let data = if let Some(data) = main.stored {
+            data
+        } else {
+            let backup = load(&files::backup(&self.file));
+            result.warning = main.present || backup.present;
+            let Some(data) = backup.stored else {
+                return result;
+            };
+            data
+        };
+        if !fallback && let Some(encoded) = &data.protected_key {
+            match vault::reveal(self.vault.as_deref(), &data.endpoint, encoded) {
+                Ok(key) => result.profile.key = Some(key),
+                Err(_) => {
+                    result.warning = true;
+                    result.locked = true;
+                }
+            }
+        }
+        result.profile.prefs = data.prefs;
+        result.profile.endpoint = data.endpoint;
+        result.profile.excluded = data.excluded;
+        result.profile.migration = data.migration;
+        result.legacy = data.migration.unwrap_or(Legacy::None);
+        result
+    }
+
+    pub fn read(&self) -> Readout {
+        let mut result = self.current();
+        if result.profile.migration.is_none() {
+            let old = legacy::scan(&self.legacy_files);
+            result.warning |= old.warning;
+            result.legacy = old.legacy;
+            result.prior_features = old.prior_features;
+        }
+        result
+    }
+
+    // The engine blocks changes to locked records except explicit forgetting.
+    // That path must remain available even without access to the old vault.
+    pub fn write(&self, profile: &Profile) -> Result<(), Issue> {
+        let mut next = Stored {
+            version: 1,
+            prefs: profile.prefs,
+            endpoint: profile.endpoint.clone(),
+            excluded: profile.excluded.clone(),
+            migration: profile.migration,
+            protected_key: None,
+        }
+        .checked()?;
+        if let Some(key) = &profile.key {
+            next.protected_key = Some(vault::protect(self.vault.as_deref(), &next.endpoint, key)?);
+        }
+
+        files::prepare_folder(&self.file, &self.legacy_files)?;
+        let backup = files::backup(&self.file);
+        let main = load(&self.file);
+        let saved = load(&backup);
+        if main.write_blocked || saved.write_blocked {
+            return Err(Issue::Storage);
+        }
+        // Verify the replacement before touching either destination. Never
+        // copy raw bytes or a credential, including malformed old backups.
+        let replacement = next.stage(&self.file)?;
+        let mut recovery = None;
+        if main.stored.is_some() || saved.present {
+            let mut previous = main.stored.or(saved.stored).unwrap_or_else(|| Stored {
+                version: 1,
+                prefs: Preferences::default(),
+                endpoint: DEFAULT_ENDPOINT.to_owned(),
+                excluded: Vec::new(),
+                migration: None,
+                protected_key: None,
+            });
+            previous.protected_key = None;
+            if previous.excluded != next.excluded {
+                // A lock on just the primary can abort the second rename.
+                // Stage recovery before changing the backup, so a failed
+                // command cannot silently remove existing privacy rules.
+                recovery = Some(previous.stage(&backup)?);
+            }
+            previous.excluded = next.excluded;
+            previous.stage(&backup)?.commit(&backup)?;
+        }
+        if let Err(error) = replacement.commit(&self.file) {
+            if let Some(restore) = recovery {
+                restore.commit(&backup)?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn migration(&self, apply: bool) -> Result<Profile, Issue> {
+        let Readout {
+            mut profile,
+            locked,
+            ..
+        } = self.current();
+        if locked {
+            return Err(Issue::Secret);
+        }
+        if profile.migration.is_some() {
+            return Ok(profile);
+        }
+        if apply {
+            legacy::scan(&self.legacy_files).apply(&mut profile)?;
+        }
+        profile.migration = Some(if apply {
+            Legacy::Imported
+        } else {
+            Legacy::Dismissed
+        });
+        self.write(&profile)?;
+        Ok(profile)
+    }
+}
