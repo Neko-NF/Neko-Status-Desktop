@@ -15,6 +15,7 @@ export interface Environment {
   windows: boolean;
   device: string;
   canSave: boolean;
+  canPair(): boolean;
   source: CaptureSource;
   sample(at: number): Sample;
   power(): Power;
@@ -33,6 +34,27 @@ function requireIdle(check: boolean) {
   if (!check) throw new Fault('busy');
 }
 interface Attempt { controller: AbortController; receipt?: Receipt }
+const CONFIRM_MS = 20_000;
+interface Pairing {
+  controller: AbortController;
+  // A login password, username and the original command never enter this slot.
+  verified?: { auth: Auth; remember: boolean; deadline: number; until: number };
+}
+
+export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 'until' | 'nextAt'>) {
+  if ((state.stage === 'local' || state.stage === 'ready') && state.previous !== 'clear') {
+    return '本版本未分享 · 请检查旧版';
+  }
+  const sharing = active(state.stage);
+  const plan = state.until != null && state.nextAt != null && state.until <= state.nextAt ? '到时停止' : '将重试';
+  const label = state.stage === 'waiting' ? '连接中断，' + plan
+    : state.stage === 'limited' ? '服务限流，' + plan
+    : state.stage === 'denied' ? '凭据失效，已停发'
+    : state.stage === 'paused' ? '分享已暂停'
+    : state.stage === 'expired' ? '分享已到期'
+    : sharing ? (state.stage === 'confirmed' ? '分享中' : '正在确认') : '只在本机';
+  return label + (sharing ? (state.scope.screen ? ' · 允许保护图' : ' · 截图关闭') : '');
+}
 
 // All user commands and clock ticks enter this single owner. Each operation
 // holds exactly one abortable lease. No report is ever enqueued for replay.
@@ -40,7 +62,7 @@ export class Engine {
   private readonly s: Snapshot;
   private profile: Profile;
   private auth: Auth | null;
-  private pairing?: AbortController;
+  private pairing?: Pairing;
   private flight?: Attempt;
   private serial = 0;
   private sampleAt = 0;
@@ -110,12 +132,19 @@ export class Engine {
   delay(): number {
     if (this.stopped) return Infinity;
     const mono = this.host.elapsed();
+    const pending = this.pairing?.verified;
+    const wall = this.host.now();
     return Math.max(0, Math.ceil(Math.min(this.sampleAt - mono, this.due - mono, this.deadline - mono,
-      this.s.until == null ? Infinity : this.s.until - this.host.now())));
+      pending ? Math.min(pending.deadline - mono, pending.until - wall) : Infinity,
+      this.s.until == null ? Infinity : this.s.until - wall)));
   }
 
   tick() {
     if (this.stopped) return;
+    // Some desktops report a screen lock via idle state without emitting
+    // lock-screen. Reuse the existing sampling wake-up while verifying.
+    if (this.pairing && !this.canPair()) this.cancelPair();
+    else this.expirePair();
     this.expired();
     const mono = this.host.elapsed();
     let changed = false;
@@ -232,7 +261,9 @@ export class Engine {
   // Drop a pending snapshot when Windows changes desktops. Never keep a
   // screenshot queued across a lock or suspend boundary.
   interruptCapture() {
-    if (!this.flight || this.stopped) return;
+    if (this.stopped) return;
+    this.cancelPair();
+    if (!this.flight) return;
     this.abortAttempt();
     this.failures = Math.max(this.failures, 1);
     this.s.stage = 'queued';
@@ -249,42 +280,81 @@ export class Engine {
   }
 
   private async pair(cmd: PairCommand) {
-    requireIdle(!this.auth && !this.pairing);
-    if (this.s.lockedCredential || (cmd.remember && !this.s.canSave)) throw new Fault('secret');
-    const op = new AbortController();
+    requireIdle(!this.auth && !this.pairing && !this.handedOff);
+    const op: Pairing = { controller: new AbortController() };
+    const { context, remember } = cmd;
     this.pairing = op;
     this.s.connecting = true;
-    this.notify();
     try {
+      if (!this.canPair()) throw new Fault('cancelled');
+      if (this.s.lockedCredential || (remember && !this.s.canSave)) throw new Fault('secret');
+      this.notify();
       const origin = endpoint(cmd.endpoint);
-      const key = await this.host.api.pair({ ...cmd, endpoint: origin }, op.signal);
-      if (op.signal.aborted) throw new Fault('cancelled');
-      this.save({ endpoint: origin, key: cmd.remember ? key : null });
-      this.auth = { key, endpoint: origin };
-      this.failures = 0;
-      Object.assign(this.s, { paired: true, saved: cmd.remember, stage: 'ready', endpoint: origin,
-        issue: null, lastAck: null, receipts: [] });
-      this.s.context++;
-    } finally {
-      if (this.pairing === op) {
-        this.pairing = undefined;
-        this.s.connecting = false;
-        this.notify();
-      }
+      const key = await this.host.api.pair({ ...cmd, endpoint: origin }, op.controller.signal);
+      if (this.pairing !== op || context !== this.s.context || !this.canPair()) throw new Fault('cancelled');
+      op.verified = { auth: { key, endpoint: origin }, remember,
+        deadline: this.host.elapsed() + CONFIRM_MS, until: this.host.now() + CONFIRM_MS };
+      this.notify();
+    } catch (error) {
+      // The response may belong to a previous, already cancelled request.
+      if (this.pairing !== op) throw new Fault('cancelled');
+      this.cancelPair();
+      throw error;
     }
   }
 
-  cancelPair() {
-    if (!this.pairing) return;
-    this.pairing.abort();
+  private canPair() {
+    try { return !this.stopped && this.host.canPair(); }
+    catch { return false; }
+  }
+
+  private expirePair() {
+    const pending = this.pairing?.verified;
+    if (pending && (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until)) {
+      this.cancelPair();
+    }
+  }
+
+  private acceptPair() {
+    const pending = this.pairing?.verified;
+    if (!pending || this.handedOff) throw new Fault('busy');
+    // Consume the candidate before touching storage. Failure also closes this
+    // context so a replay cannot authorize a later retry.
     this.pairing = undefined;
     this.s.connecting = false;
     this.s.context++;
+    try {
+      if (!this.canPair()) throw new Fault('cancelled');
+      if (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until) throw new Fault('stale');
+      const { auth, remember } = pending;
+      this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null });
+      this.auth = auth;
+      this.failures = 0;
+      Object.assign(this.s, { paired: true, saved: remember, stage: 'ready', endpoint: auth.endpoint,
+        issue: null, lastAck: null, receipts: [] });
+    } finally {
+      this.notify();
+    }
+  }
+
+  private dropPair() {
+    const op = this.pairing;
+    this.pairing = undefined;
+    this.s.connecting = false;
+    op?.controller.abort();
+  }
+
+  cancelPair() {
+    // A cancel can reach the host before the corresponding IPC request.
+    // An existing authorized session is never a pairing candidate.
+    if (this.auth) return;
+    this.s.context++;
+    this.dropPair();
     this.notify();
   }
 
   private forget() {
-    this.cancelPair();
+    this.dropPair();
     this.halt('paused');
     this.auth = null;
     this.profile.key = null;
@@ -346,6 +416,7 @@ export class Engine {
     try {
       const c = parse(value);
       if (this.stopped) throw new Fault('cancelled');
+      this.expirePair();
       this.expired();
       if ('context' in c && c.context !== this.s.context) throw new Fault('stale');
       switch (c.kind) {
@@ -368,14 +439,18 @@ export class Engine {
           break;
         case 'preview': return { state: this.snapshot(), preview: example(c.scope, c.example) };
         case 'pair': await this.pair(c); break;
+        case 'acceptPair': this.acceptPair(); break;
+        case 'cancelPair': this.cancelPair(); break;
         case 'cancel':
-          this.cancelPair();
+          if (this.pairing) this.cancelPair();
           if (['checking','downloading'].includes(this.s.update.phase)) this.host.updater.clear();
           break;
         case 'start': this.start(c); break;
         case 'pause':
           this.cancelPair();
-          if (active(this.s.stage)) { this.halt('paused'); this.notify(); }
+          // Pause can overtake an authorized Start before its IPC is handled.
+          // Fence that context even if the previous grant already ended.
+          if (this.auth && this.s.stage !== 'denied') { this.halt('paused'); this.notify(); }
           break;
         case 'withdraw':
           if (!this.auth || this.s.stage === 'denied') throw new Fault('denied');
@@ -430,7 +505,7 @@ export class Engine {
           } finally { if (launch) this.handedOff = false; }
           break;
         }
-        case 'hide': this.host.hide(); break;
+        case 'hide': this.cancelPair(); this.host.hide(); break;
         case 'exit': void this.shutdown('window_close'); break;
       }
       return { state: this.snapshot() };
@@ -448,7 +523,7 @@ export class Engine {
     if (this.quitting) return this.quitting;
     const auth = source && !this.expired() && active(this.s.stage) ? this.auth : null;
     this.stopped = true;
-    this.cancelPair();
+    this.dropPair();
     this.halt('paused');
     this.host.updater.stop();
     this.auth = null;

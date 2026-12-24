@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -143,6 +144,78 @@ def exercise(options, desktop, fixture):
         require(not list(Path(os.environ["TMPDIR"]).rglob("neko-webview-*")),
                 "the private WebKit directory was not removed")
 
+    def enter_form(steps, origin, key="neko-test-only", captures=False):
+        for index, step in enumerate(steps):
+            if step[0] == "type":
+                # XTest can queue a focus change faster than WebKit
+                # consumes text while compiling a second candidate.
+                for char in {"origin": origin, "key": key}[step[1]]:
+                    desktop._text(char)
+                    time.sleep(0.06)
+            else:
+                desktop.actions([step], origin)
+            if step[0] != "wait":
+                time.sleep(0.2)
+            if captures and index in (1, 8):
+                capture(f"step-{index}")
+
+    def pairing_race():
+        steps = json.loads((LAB / "web.json").read_text(encoding="utf-8"))
+        profile = Path(os.environ["NEKO_NEXT_HOME"]) / "profile.v1.json"
+        require(not profile.exists(), "profile created before pairing")
+        # Hold a real validation response until the child renderer cannot
+        # confirm. Only the application's own isolated WebKit process is
+        # stopped, never the host, its service, or the user's desktop.
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(8)
+            enter_form(steps[:8], f"http://127.0.0.1:{server.getsockname()[1]}")
+            stream, _ = server.accept()
+            with stream:
+                stream.settimeout(3)
+                with stream.makefile("rb") as request:
+                    require(request.readline(4096).startswith(b"GET /api/device/validate?"),
+                            "expected a validation request")
+                    for _ in range(64):
+                        if request.readline(4096) == b"\r\n":
+                            break
+                    else:
+                        raise RuntimeError("incomplete validation headers")
+                renderer, = views()
+                os.kill(renderer, signal.SIGSTOP)
+                try:
+                    status = Path(f"/proc/{renderer}/status")
+                    until(lambda: "\nState:\tT" in status.read_text(), "renderer was not paused", timeout=3)
+                    body = b'{"success":true,"valid":true,"fingerprintMatch":true}'
+                    stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   b"Connection: close\r\nContent-Length: " + str(len(body)).encode()
+                                   + b"\r\n\r\n" + body)
+                    time.sleep(0.6)
+                    require(not profile.exists(), "validation alone wrote a profile")
+                    dismiss()
+                finally:
+                    if renderer in views():
+                        os.kill(renderer, signal.SIGCONT)
+        time.sleep(0.5)
+        reopen()
+        require(not profile.exists(), "dismissed form accepted a late validation")
+        capture("pair-cancelled")
+        # A denied key rotates the context. Retry on the same open form.
+        enter_form(steps[:8], fixture.origin, key="invalid-fixture")
+        until(lambda: fixture.stats()["authorizations"] == 1, "retry fixture unavailable")
+        time.sleep(0.6)
+        require(not profile.exists(), "denied pairing wrote a profile")
+        enter_form(steps[5:7], fixture.origin)
+        desktop.keys("Return")
+        until(lambda: profile.is_file(), "same-form retry was not accepted")
+        saved = profile.read_text(encoding="utf-8")
+        require(json.loads(saved)["endpoint"] == fixture.origin, "stale endpoint accepted")
+        require(all(key not in saved for key in ("invalid-fixture", "neko-test-only")),
+                "plaintext key in profile")
+        counts = fixture.stats()
+        require(counts["authorizations"] == 2 and counts["reports"] == 0, "unexpected pairing traffic")
+        finish()
+        require(fixture.stats() == counts, "unshared pairing sent an exit")
+
     try:
         client = start()
         try:
@@ -167,22 +240,11 @@ def exercise(options, desktop, fixture):
         time.sleep(0.8)
         if options.probe:
             finish()
+        elif options.pair_race:
+            pairing_race()
         else:
             steps = json.loads((LAB / "web.json").read_text(encoding="utf-8"))
-            for index, step in enumerate(steps):
-                if step[0] == "type":
-                    # XTest can queue a focus change faster than WebKit
-                    # consumes text while compiling a second candidate.
-                    value = {"origin": fixture.origin, "key": "neko-test-only"}[step[1]]
-                    for char in value:
-                        desktop._text(char)
-                        time.sleep(0.06)
-                else:
-                    desktop.actions([step], fixture.origin)
-                if step[0] != "wait":
-                    time.sleep(0.2)
-                if index in (1, 8):
-                    capture(f"step-{index}")
+            enter_form(steps, fixture.origin, captures=True)
             try:
                 until(lambda: fixture.stats()["confirmed"] > 0, "no confirmed report")
             except Exception:
@@ -240,7 +302,10 @@ def exercise(options, desktop, fixture):
             "events": events.collect(), "fixture": fixture.stats(),
             "probe": options.probe, "interrupt": options.interrupt,
         }
-        require(result["events"]["quit"] == (1 if options.probe else 2), "missing clean shutdown")
+        if options.pair_race:
+            result["pairRace"] = True
+        require(result["events"]["quit"] == (1 if options.probe or options.pair_race else 2),
+                "missing clean shutdown")
         require(result["fixture"]["images"] == 0, "unexpected image submission")
         return result
     finally:
@@ -256,10 +321,15 @@ def main():
     parser.add_argument("--captures", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probe", action="store_true", help="only test open, restore and quit")
+    mode.add_argument("--pair-race", action="store_true", help="dismiss during validation, then retry")
     mode.add_argument("--interrupt", choices=("key", "renderer"), help="verify pausing after restore")
     options = parser.parse_args()
     enter()
-    scenario = "probe" if options.probe else options.interrupt or "standard"
+    scenario = options.interrupt or "standard"
+    if options.probe:
+        scenario = "probe"
+    elif options.pair_race:
+        scenario = "pair-race"
     result_path = OUTPUT / f"{scenario}.json"
     result_path.write_text('{"status":"incomplete"}\n', encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="neko-tauri-") as folder:

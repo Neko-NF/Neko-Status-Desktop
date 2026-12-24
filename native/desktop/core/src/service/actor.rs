@@ -22,6 +22,32 @@ pub(super) struct Linked {
     pub key: Zeroizing<String>,
     pub remember: bool,
 }
+
+// A successful preflight is not consent to save a key. Keep only the
+// resulting device credential for one short, cancellable confirmation.
+pub(super) struct Confirmation {
+    pub link: Linked,
+    deadline: Moment,
+}
+
+impl Confirmation {
+    pub fn new(link: Linked, now: Moment) -> Self {
+        Self {
+            link,
+            deadline: Moment {
+                mono: now.mono.saturating_add(20_000),
+                wall: now.wall.saturating_add(20_000),
+            },
+        }
+    }
+
+    pub fn remaining(&self, now: Moment) -> u64 {
+        self.deadline
+            .mono
+            .saturating_sub(now.mono)
+            .min(self.deadline.wall.saturating_sub(now.wall))
+    }
+}
 type Paired = Result<Linked, Issue>;
 type Updated = Result<(Updater, Update), Issue>;
 
@@ -32,6 +58,7 @@ pub(super) struct Actor<'a> {
     pub power: Control,
     pub report: Option<Task<Progress>>,
     pub pairing: Option<Operation<Paired>>,
+    pub confirmation: Option<Confirmation>,
     pub updating: Option<Operation<Updated>>,
     pub updater: Updater,
     pub handoff: bool,
@@ -118,6 +145,7 @@ pub(super) async fn run(
         power: Control::default(),
         report: None,
         pairing: None,
+        confirmation: None,
         updating: None,
         updater: Updater::new(paths.folder.clone(), runtime),
         handoff: false,
@@ -163,11 +191,18 @@ impl Actor<'_> {
     }
 
     pub fn expire(&mut self, now: Moment) -> bool {
+        let expired = self
+            .confirmation
+            .as_ref()
+            .is_some_and(|held| held.remaining(now) == 0);
+        if expired {
+            self.cancel_pair();
+        }
         if self.session.expire(now) {
             self.report = None;
             true
         } else {
-            false
+            expired
         }
     }
 
@@ -209,6 +244,11 @@ impl Actor<'_> {
             let delay = self
                 .session
                 .delay(now)
+                .min(
+                    self.confirmation
+                        .as_ref()
+                        .map_or(u64::MAX, |held| held.remaining(now)),
+                )
                 .min(self.sample_at.saturating_sub(now.mono));
             // No interval tasks or background polling. A bounded FIFO keeps
             // command order, and suspend/shutdown take precedence over IO.
@@ -234,7 +274,11 @@ impl Actor<'_> {
                     // The watch channel may coalesce lock/unlock. Even in
                     // that case an in-flight capture must not survive.
                     self.stop_report(now);
-                    self.cancel_pair();
+                    if self.power.interrupts != control.interrupts {
+                        self.invalidate_pair();
+                    } else {
+                        self.cancel_pair();
+                    }
                     if self.power.resumes != control.resumes && !control.asleep {
                         self.sample_at = 0;
                         self.sampler = platform::Sampler::default();
@@ -243,7 +287,10 @@ impl Actor<'_> {
                     self.publish();
                 }
                 Wake::Request(input) => {
-                    if self.request(input) {
+                    // Copy before publishing. An observer may submit a control
+                    // signal synchronously from its notification callback.
+                    let admission = signals.borrow().admission();
+                    if self.request(input, admission) {
                         break Some(ExitSource::WindowClose);
                     }
                 }
@@ -263,15 +310,19 @@ impl Actor<'_> {
             }
         };
         inbox.close();
-        self.shutdown(source).await;
+        self.shutdown(source, &mut inbox).await;
     }
 
-    async fn shutdown(&mut self, source: Option<ExitSource>) {
-        let allowed = !self.expire(self.now()) && self.session.state.stage.active();
+    async fn shutdown(&mut self, source: Option<ExitSource>, inbox: &mut mpsc::Receiver<Request>) {
+        let context = self.session.state.context;
         self.report = None;
         self.cancel_pair();
         self.clear_update();
-        self.session.halt(Stage::Paused);
+        let revoked = self.drain_privacy(inbox, context).await;
+        let allowed = !self.expire(self.now()) && self.session.state.stage.active() && !revoked;
+        if self.session.state.stage.active() {
+            self.session.halt(Stage::Paused);
+        }
         let auth = self.session.auth.take();
         self.session.profile.key = None;
         self.publish();
@@ -281,5 +332,160 @@ impl Actor<'_> {
             let _ =
                 tokio::time::timeout(Duration::from_millis(1500), api.exit(&auth, source)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::{TempDir, tempdir};
+
+    // Keep the clocks and update future local. No desktop, service or
+    // outgoing network request is used to exercise the exact deadline.
+    fn idle() -> (TempDir, Actor<'static>) {
+        let home = tempdir().unwrap();
+        let folder = home.path().to_owned();
+        let store = Store::new(folder.clone(), vec![]);
+        let session = Session::new(
+            Runtime::Tauri,
+            "Fixture".into(),
+            false,
+            false,
+            Previous::Clear,
+            store.read(),
+        );
+        let (state, _) = watch::channel(Arc::new(session.state.clone()));
+        let owner = Actor {
+            session,
+            store,
+            api: Err(Issue::Unavailable),
+            power: Control::default(),
+            report: None,
+            pairing: None,
+            confirmation: None,
+            updating: None,
+            updater: Updater::new(folder.clone(), Runtime::Tauri),
+            handoff: false,
+            notify: &|_| {},
+            folder,
+            start: Instant::now(),
+            sample_at: SAMPLE_MS,
+            sampler: platform::Sampler::default(),
+            state,
+        };
+        (home, owner)
+    }
+
+    fn hold(owner: &mut Actor<'_>, now: Moment) {
+        owner.session.state.connecting = true;
+        owner.confirmation = Some(Confirmation::new(
+            Linked {
+                origin: "https://example.invalid".into(),
+                key: Zeroizing::new("fixture-key".into()),
+                remember: true,
+            },
+            now,
+        ));
+    }
+
+    fn dispatch(owner: &mut Actor<'_>, command: Command, admission: Option<u64>) -> Reply {
+        let (answer, mut response) = oneshot::channel();
+        let current = owner.power.admission();
+        assert!(!owner.request(
+            Request {
+                command,
+                answer,
+                admission
+            },
+            current
+        ));
+        response.try_recv().unwrap()
+    }
+
+    #[test]
+    fn confirmation_expires_on_either_clock_without_writing_a_profile() {
+        for now in [
+            Moment {
+                wall: 50_000,
+                mono: 15_000,
+            },
+            Moment {
+                wall: 4,
+                mono: 30_000,
+            },
+        ] {
+            let (home, mut owner) = idle();
+            hold(
+                &mut owner,
+                Moment {
+                    wall: 30_000,
+                    mono: 10_000,
+                },
+            );
+            assert!(!owner.expire(Moment {
+                wall: 49_999,
+                mono: 29_999
+            }));
+            assert!(owner.session.state.connecting && owner.confirmation.is_some());
+            assert!(owner.expire(now));
+            assert!(!owner.expire(now));
+            assert_eq!(owner.session.state.context, 1);
+            assert!(owner.confirmation.is_none() && !owner.session.state.connecting);
+            let late = dispatch(&mut owner, Command::AcceptPair { context: 0 }, Some(0));
+            assert_eq!(late.issue, Some(Issue::Stale));
+            assert!(!late.state.paired && !home.path().join("profile.v1.json").exists());
+        }
+    }
+
+    #[test]
+    fn cancellation_does_not_cancel_an_independent_update_or_admit_a_stale_grant() {
+        let (_home, mut owner) = idle();
+        let (answer, mut updating) = oneshot::channel();
+        owner.updating = Some(Operation {
+            work: Box::pin(pending()),
+            answer,
+        });
+        owner.session.state.update.phase = Phase::Checking;
+        hold(&mut owner, Moment { wall: 1, mono: 1 });
+        let cancelled = dispatch(&mut owner, Command::CancelPair { context: 0 }, Some(0));
+        assert_eq!(cancelled.issue, None);
+        assert!(!cancelled.state.connecting && owner.confirmation.is_none());
+        assert_eq!(cancelled.state.update.phase, Phase::Checking);
+        assert!(owner.updating.is_some());
+        assert!(matches!(
+            updating.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let _ = dispatch(&mut owner, Command::Cancel {}, Some(0));
+        assert_eq!(updating.try_recv().unwrap().issue, Some(Issue::Cancelled));
+
+        owner.session.paired(
+            "https://example.invalid".into(),
+            Zeroizing::new("fixture".into()),
+            false,
+        );
+        owner.power.interrupts = 1;
+        for admission in [Some(0), None] {
+            let context = owner.session.state.context;
+            let start = Command::Start {
+                scope: Scope::default(),
+                minutes: 15,
+                context,
+            };
+            let reply = dispatch(&mut owner, start, admission);
+            assert_eq!(reply.issue, Some(Issue::Cancelled));
+            assert_eq!(reply.state.stage, Stage::Ready);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn outstanding_reservation_does_not_stall_exit_or_allow_a_lifecycle() {
+        let (_home, mut owner) = idle();
+        let (tx, mut rx) = mpsc::channel(40);
+        let _held = tx.try_reserve().unwrap();
+        rx.close();
+        let start = tokio::time::Instant::now();
+        assert!(owner.drain_privacy(&mut rx, 0).await);
+        assert!(start.elapsed() <= Duration::from_millis(101));
     }
 }

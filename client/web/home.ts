@@ -173,7 +173,7 @@ export function paintHome(s: Snapshot, now: number) {
   scene.classList.toggle('private', !h.live);
   scene.classList.toggle('caution', h.attention);
   text('title', h.title); text('line', h.line);
-  show('retry', s.stage === 'waiting');
+  show('retry', s.stage === 'waiting' && !h.overdue);
   metrics(s,now);
   const prior = s.previous !== 'clear';
   const notice = s.lockedCredential ? '已保存的凭据被锁定'

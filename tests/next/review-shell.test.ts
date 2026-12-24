@@ -15,7 +15,7 @@ function local() {
   let time = 1000, previous: Snapshot['previous'] = 'clear';
   const log: string[] = [];
   const env: Environment = {
-    windows: true, canSave: false, device: '测试电脑',
+    windows: true, canSave: false, canPair: () => true, device: '测试电脑',
     now: () => time, elapsed: () => time, random: () => 0.5, previous: () => previous,
     setStartup: enabled => enabled, getStartup: () => false,
     sample: at => ({ at, cpu: null, ac: null, battery: null, used: null, total: null }),
@@ -49,6 +49,7 @@ function local() {
   const replace = async (endpoint: string) => {
     await command('forget');
     await command('pair', { endpoint, method: 'key', user: '', secret: 'synthetic', remember: false });
+    await command('acceptPair');
   };
   return { env, engine, log, tick, state, start, replace, setPrevious: (p: typeof previous) => { previous = p; } };
 }

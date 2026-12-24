@@ -219,6 +219,12 @@ pub enum Command {
     Install {},
     Rollback {},
     Pair(PairCommand),
+    AcceptPair {
+        context: u64,
+    },
+    CancelPair {
+        context: u64,
+    },
     Start {
         scope: Scope,
         minutes: u16,
@@ -255,7 +261,9 @@ impl Command {
     pub fn context(&self) -> Option<u64> {
         match self {
             Self::Pair(p) => Some(p.context),
-            Self::Start { context, .. }
+            Self::AcceptPair { context }
+            | Self::CancelPair { context }
+            | Self::Start { context, .. }
             | Self::Rules { context, .. }
             | Self::Withdraw { context, .. }
             | Self::Forget { context }

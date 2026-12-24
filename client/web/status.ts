@@ -23,7 +23,7 @@ export const issueText: Record<Issue, string> = {
   denied: '验证未通过。请核对凭据和设备绑定。',
   limited: '请求过于频繁。请等服务端允许后再试。',
   invalid: '内容不符合要求，请检查后重试。',
-  storage: '无法保存，请检查本机目录的权限和可用空间。',
+  storage: '无法保存。请检查目录权限、可用空间和配置版本，再退出并重开 Neko。',
   secret: '无法读写加密凭据。请使用原 Windows 账户，或先移除本机凭据。',
   legacy: '请先退出旧版和活动代理，并关闭旧代理自启。',
   unavailable: '当前系统或运行方式不支持此操作。',
@@ -81,6 +81,11 @@ export function heading(s: Snapshot, now: number) {
       line = `每 ${period(s.prefs.interval)} · ${rule}`;
       break;
   }
+  const overdue = live && s.until != null && now >= s.until;
+  if (overdue) {
+    title = '已到停止时间';
+    line = '停发尚未确认，请手动暂停';
+  }
   // Local permission has no authority over the old agent. A fresh install
   // cannot promise system-wide privacy before the handoff check succeeds.
   if (!live && s.previous !== 'clear') {
@@ -94,7 +99,7 @@ export function heading(s: Snapshot, now: number) {
     sent?.outcome === 'rejected' ? '本次被拒绝' :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
     sent && sent.screen !== 'off' ? imageResult(sent) : '';
-  return { live, offline, title, line, ack, signal, expiredAck, attention: offline || expiredAck || s.stage === 'denied',
+  return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: overdue || offline || expiredAck || s.stage === 'denied',
     uncertain: !!sent && (sent.outcome === 'unknown' || sent.outcome === 'rejected' || sent.imageResult === 'failed' ||
       (sent.imageResult === 'unknown' && sent.outcome !== 'pending')) };
 }

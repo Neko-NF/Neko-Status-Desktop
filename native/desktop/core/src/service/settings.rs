@@ -1,7 +1,7 @@
 //! Capability handlers. Sensitive commands carry the consent context shown
 //! when the editor opened, so an old window cannot approve a new destination.
 use super::{
-    actor::{Actor, Linked, Operation},
+    actor::{Actor, Confirmation, Linked, Operation},
     *,
 };
 use crate::{
@@ -25,7 +25,7 @@ impl Actor<'_> {
     }
 
     fn pair(&mut self, mut c: PairCommand, answer: &mut Option<Answer>) -> Result<(), Issue> {
-        ready(self.session.auth.is_none() && self.pairing.is_none())?;
+        ready(self.session.auth.is_none() && !self.session.state.connecting)?;
         if self.session.state.locked_credential || (c.remember && !self.session.state.can_save) {
             return Err(Issue::Secret);
         }
@@ -47,11 +47,29 @@ impl Actor<'_> {
         Ok(())
     }
 
+    fn drop_pair(&mut self) -> Option<Answer> {
+        self.confirmation = None;
+        self.session.state.connecting = false;
+        self.pairing.take().map(|op| op.answer)
+    }
+
     pub(super) fn cancel_pair(&mut self) {
-        if let Some(Operation { answer, .. }) = self.pairing.take() {
-            self.session.state.connecting = false;
+        if self.session.state.connecting {
             self.session.state.context += 1;
-            self.respond(answer, Err(Issue::Cancelled));
+            if let Some(answer) = self.drop_pair() {
+                self.respond(answer, Err(Issue::Cancelled));
+            }
+        }
+    }
+
+    pub(super) fn invalidate_pair(&mut self) {
+        // A cancelled form can race ahead of its Pair command. Close that
+        // generation even if it has not reached the actor yet. Never touch
+        // an accepted pairing or an unrelated update.
+        if self.session.auth.is_none() && !self.session.state.connecting {
+            self.session.state.context += 1;
+        } else {
+            self.cancel_pair();
         }
     }
 
@@ -59,30 +77,49 @@ impl Actor<'_> {
         let Some(Operation { answer, .. }) = self.pairing.take() else {
             return;
         };
-        self.session.state.connecting = false;
-        let result = outcome.and_then(|link| {
-            let profile = Profile {
-                endpoint: link.origin.clone(),
-                key: link.remember.then(|| link.key.clone()),
-                ..self.session.profile.clone()
-            };
-            self.save(profile, false)?;
-            self.session.paired(link.origin, link.key, link.remember);
-            Ok(None)
+        let result = outcome.map(|link| {
+            // Do not expose the new destination or write a profile here.
+            self.confirmation = Some(Confirmation::new(link, self.now()));
+            None
         });
-        if matches!(result, Err(Issue::Storage | Issue::Secret)) {
-            self.session.state.storage_warning = true;
+        if result.is_err() {
+            self.session.state.connecting = false;
+            self.session.state.context += 1;
         }
         self.publish();
         self.respond(answer, result);
     }
 
+    fn accept_pair(&mut self) -> Result<(), Issue> {
+        let pending = self.confirmation.take().ok_or(Issue::Busy)?;
+        self.session.state.connecting = false;
+        if pending.remaining(self.now()) == 0 {
+            self.session.state.context += 1;
+            return Err(Issue::Stale);
+        }
+        let link = pending.link;
+        let profile = Profile {
+            endpoint: link.origin.clone(),
+            key: link.remember.then(|| link.key.clone()),
+            ..self.session.profile.clone()
+        };
+        if let Err(issue) = self.save(profile, false) {
+            self.session.state.context += 1;
+            return Err(issue);
+        }
+        self.session.paired(link.origin, link.key, link.remember);
+        Ok(())
+    }
+
     fn forget(&mut self) -> Result<(), Issue> {
-        self.cancel_pair();
+        let cancelled = self.drop_pair();
         self.report = None;
         // Revoke in memory even if the disk is unavailable. Keep the warning
         // visible until it has actually become safe to forget on restart.
         self.session.forget_local();
+        if let Some(answer) = cancelled {
+            self.respond(answer, Err(Issue::Cancelled));
+        }
         self.save(self.session.profile.clone(), true)?;
         self.session.state.saved = false;
         self.session.state.locked_credential = false;
@@ -94,7 +131,7 @@ impl Actor<'_> {
         if self.session.auth.is_none() || state.stage == Stage::Denied {
             return Err(Issue::Denied);
         }
-        ready(!state.stage.active() && self.pairing.is_none() && !self.power.asleep)?;
+        ready(!state.stage.active() && !state.connecting)?;
         if !state.windows && (scope.title || scope.screen) {
             return Err(Issue::Unavailable);
         }
@@ -110,6 +147,16 @@ impl Actor<'_> {
         }
         self.session.start(scope, minutes, self.now());
         Ok(())
+    }
+
+    fn pause(&mut self) {
+        self.invalidate_pair();
+        if self.session.auth.is_some() && self.session.state.stage != Stage::Denied {
+            // Pause may reach us before a Start already issued by the UI.
+            // Halt rotates the context even when there is no active POST.
+            self.report = None;
+            self.session.halt(Stage::Paused);
+        }
     }
 
     fn withdraw(&mut self, item: Item) -> Result<(), Issue> {
@@ -204,23 +251,39 @@ impl Actor<'_> {
         &mut self,
         cmd: Command,
         answer: &mut Option<Answer>,
+        interrupted: bool,
     ) -> Result<Option<Selection>, Issue> {
         let state = &self.session.state;
         if cmd.context().is_some_and(|c| c != state.context) {
             return Err(Issue::Stale);
         }
-        if self.handoff
-            && !matches!(
-                cmd,
-                Command::Read {} | Command::Hide {} | Command::Exit {} | Command::Pause {}
-            )
-        {
-            return Err(Issue::Busy);
+        let reducing = matches!(
+            cmd,
+            Command::Read {}
+                | Command::Hide {}
+                | Command::Exit {}
+                | Command::Pause {}
+                | Command::CancelPair { .. }
+                | Command::Withdraw { .. }
+                | Command::Forget { .. }
+        );
+        if !reducing {
+            if self.handoff {
+                return Err(Issue::Busy);
+            }
+            if interrupted
+                && !matches!(
+                    cmd,
+                    Command::Cancel {} | Command::Preview { .. } | Command::Recheck {}
+                )
+            {
+                return Err(Issue::Cancelled);
+            }
         }
         match cmd {
             Command::Read {} | Command::Exit {} => {}
             Command::Hide {} => {
-                self.cancel_pair();
+                self.invalidate_pair();
                 (self.notify)(Event::Hide);
             }
             Command::Recheck {} => {
@@ -229,13 +292,9 @@ impl Actor<'_> {
                     self.report = None;
                 }
             }
-            Command::Pause {} => {
-                self.cancel_pair();
-                if self.session.state.stage.active() {
-                    self.report = None;
-                    self.session.halt(Stage::Paused);
-                }
-            }
+            Command::Pause {} => self.pause(),
+            Command::CancelPair { .. } => self.invalidate_pair(),
+            Command::AcceptPair { .. } => self.accept_pair()?,
             Command::Cancel {} => {
                 self.cancel_pair();
                 if self.updating.is_some() {
@@ -243,10 +302,17 @@ impl Actor<'_> {
                 }
             }
             Command::Retry {} => self.session.retry(self.now())?,
-            Command::Pair(c) => self.pair(c, answer)?,
+            Command::Pair(c) => {
+                if let Err(issue) = self.pair(c, answer) {
+                    if issue != Issue::Busy {
+                        self.session.state.context += 1;
+                    }
+                    return Err(issue);
+                }
+            }
             Command::Forget { .. } => self.forget()?,
             Command::Rules { excluded, .. } => {
-                ready(!state.stage.active() && self.pairing.is_none())?;
+                ready(!state.stage.active() && !state.connecting)?;
                 self.save(
                     Profile {
                         excluded,
@@ -262,7 +328,7 @@ impl Actor<'_> {
             Command::Start { scope, minutes, .. } => self.start(scope, minutes)?,
             Command::Withdraw { item, .. } => self.withdraw(item)?,
             Command::Settings { prefs, .. } => {
-                ready(self.pairing.is_none())?;
+                ready(!state.connecting)?;
                 let prior = state.prefs;
                 self.save(
                     Profile {
@@ -281,7 +347,7 @@ impl Actor<'_> {
                 self.session.state.context += 1;
             }
             Command::Migrate { apply } => {
-                ready(!state.stage.active() && self.pairing.is_none())?;
+                ready(!state.stage.active() && !state.connecting)?;
                 if state.locked_credential {
                     return Err(Issue::Secret);
                 }
@@ -310,12 +376,18 @@ impl Actor<'_> {
         Ok(None)
     }
 
-    pub(super) fn request(&mut self, request: Request) -> bool {
-        let Request { command, answer } = request;
+    pub(super) fn request(&mut self, request: Request, current: Option<u64>) -> bool {
+        let Request {
+            command,
+            answer,
+            admission,
+        } = request;
         let reading = matches!(command, Command::Read {} | Command::Preview { .. });
         let exit = matches!(command, Command::Exit {});
         let mut answer = Some(answer);
-        let result = self.apply(command, &mut answer);
+        let interrupted =
+            admission.is_none() || admission != current || admission != self.power.admission();
+        let result = self.apply(command, &mut answer, interrupted);
         if matches!(result, Err(Issue::Storage | Issue::Secret)) {
             self.session.state.storage_warning = true;
         }
@@ -326,5 +398,61 @@ impl Actor<'_> {
             self.respond(answer, result);
         }
         exit
+    }
+
+    /// Control::quit can beat requests already accepted by the FIFO. Once the
+    /// receiver is closed, only reductions may run. No operation can change
+    /// the destination, so reductions from the same displayed context stay
+    /// valid even if an earlier pause rotated the live context.
+    pub(super) async fn drain_privacy(
+        &mut self,
+        inbox: &mut mpsc::Receiver<Request>,
+        context: u64,
+    ) -> bool {
+        let mut revoked = false;
+        let mut forgotten = None;
+        // A submitter may have reserved a slot just as the inbox closed.
+        // Account for it without waiting indefinitely for a stalled sender.
+        let until = tokio::time::Instant::now() + Duration::from_millis(100);
+        for _ in 0..inbox.max_capacity() {
+            let input = match tokio::time::timeout_at(until, inbox.recv()).await {
+                Ok(Some(input)) => input,
+                Ok(None) => return revoked,
+                // An outstanding reservation could itself be a revocation.
+                Err(_) => return true,
+            };
+            let Request {
+                command, answer, ..
+            } = input;
+            revoked |= matches!(
+                command,
+                Command::Pause {} | Command::Forget { .. } | Command::Withdraw { .. }
+            );
+            let result = if command.context().is_some_and(|shown| shown != context) {
+                Err(Issue::Stale)
+            } else {
+                match command {
+                    Command::Pause {} => {
+                        self.pause();
+                        Ok(())
+                    }
+                    Command::Forget { .. } => *forgotten.get_or_insert_with(|| self.forget()),
+                    Command::Withdraw { item, .. } => {
+                        if forgotten.is_some() {
+                            Ok(())
+                        } else {
+                            self.withdraw(item)
+                        }
+                    }
+                    Command::CancelPair { .. } | Command::Cancel {} | Command::Exit {} => Ok(()),
+                    _ => Err(Issue::Cancelled),
+                }
+            };
+            if matches!(result, Err(Issue::Storage | Issue::Secret)) {
+                self.session.state.storage_warning = true;
+            }
+            self.respond(answer, result.map(|_| None));
+        }
+        revoked
     }
 }

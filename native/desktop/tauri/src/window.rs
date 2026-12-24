@@ -43,6 +43,10 @@ impl View {
         self.label.as_deref() == Some(label)
     }
 
+    pub(crate) fn available(&self) -> bool {
+        self.shown && !self.withdrawn
+    }
+
     fn attach(&mut self) -> String {
         self.id = self.id.wrapping_add(1);
         let label = format!("neko-{}", self.id);
@@ -236,12 +240,21 @@ fn visibility(host: &Host, open: bool) {
         if !state.visibility(open) {
             return;
         }
+        if !open {
+            // A Pair can already be in the inbox while the last published
+            // snapshot still says idle. This shares the IPC admission lock.
+            let context = host.client().latest().context;
+            if host
+                .client()
+                .submit(Command::CancelPair { context })
+                .is_err()
+            {
+                host.pause();
+            }
+        }
         state.channel.clone()
     };
     if !open {
-        if host.client().latest().connecting {
-            let _ = host.client().submit(Command::Cancel {});
-        }
         service::interactive(false);
     }
     if let Some(channel) = channel {
@@ -594,14 +607,18 @@ mod tests {
         let mut state = View::default();
         let label = state.attach();
         let opened = state.epoch;
+        assert!(state.available());
         state.withdrawn = true;
+        assert!(!state.available());
         assert!(state.visibility(false));
         let hidden = state.epoch;
         assert!(!state.visibility(true));
         assert!(!state.shown);
         assert!(state.current(&label, hidden));
         state.withdrawn = false;
+        assert!(!state.available());
         assert!(state.visibility(true));
+        assert!(state.available());
         assert!(!state.current(&label, opened));
         assert!(state.visibility(false));
         assert!(!state.current(&label, hidden));

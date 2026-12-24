@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { setImmediate as idle } from 'node:timers/promises';
-import { Engine, type Environment } from '../../client/host/engine';
+import { Engine, trayLine, type Environment } from '../../client/host/engine';
 import { DEFAULTS, emptyScope, type ImageResult, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
 import type { Profile } from '../../client/host/store';
@@ -10,17 +10,17 @@ const seconds = 1000;
 const grant = { title: true, screen: true, excluded: ['PRIVATE.exe'] };
 function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean } = {}) {
   const logs: string[] = [], shots: Snapshot[] = [];
-  const clock = { wall: 1000 * 1000, mono: 2000, previous: 'clear' as Snapshot['previous'] };
+  const clock = { wall: 1000 * 1000, mono: 2000, previous: 'clear' as Snapshot['previous'], open: true };
   const profile: Profile = { endpoint: 'https://demo.example', key: o.saved ? 'private-key' : null,
     excluded: [], migration: null, prefs: { ...DEFAULTS } };
   const env: Environment = {
     now: () => clock.wall, elapsed: () => clock.mono, random: () => 0.5,
-    device: '工作电脑', windows: o.windows ?? true, canSave: true,
+    device: '工作电脑', windows: o.windows ?? true, canSave: true, canPair: () => clock.open,
     sample: at => { logs.push('sample'); return { at, cpu: 20, used: 300, total: 400, ac: true, battery: 92 }; },
     power: () => ({ away: false, ac: true, battery: 91 }),
     previous: () => clock.previous,
     getStartup: () => false, setStartup: value => value,
-    notify: state => shots.push(state), hide: () => logs.push('hide'), quit: () => logs.push('quit'),
+    notify: state => shots.push(state), hide: () => { clock.open = false; logs.push('hide'); }, quit: () => logs.push('quit'),
     source: {
       locked: () => false,
       foreground: () => { logs.push('foreground'); return { title: 'A hidden caption', name: 'secret-editor.exe', id: 'win-1' }; },
@@ -46,8 +46,13 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean } = {
   const state = () => engine.snapshot();
   const send = (kind: string, params = {}) => engine.request({ kind, ...params });
   const edit = (kind: string, params = {}) => send(kind, { context: state().context, ...params });
-  const pair = (remember = false) => edit('pair', { user: '', method: 'key', secret: 'private-key',
-    endpoint: 'https://demo.example', remember });
+  const verify = (remember = false, context = state().context) => send('pair', { user: '', method: 'key',
+    secret: 'private-key', endpoint: 'https://demo.example', remember, context });
+  const pair = async (remember = false) => {
+    const context = state().context;
+    const result = await verify(remember, context);
+    return result.issue ? result : send('acceptPair', { context });
+  };
   const start = (minutes = 0, scope = grant) => edit('start', { scope, minutes });
   const step = async (ms = 0, wall = ms) => {
     clock.wall += wall; clock.mono += ms;
@@ -55,7 +60,7 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean } = {
     await idle();
     return state();
   };
-  return { env, engine, logs, shots, state, clock, send, edit, pair, start, step, profile };
+  return { env, engine, logs, shots, state, clock, send, edit, pair, verify, start, step, profile };
 }
 
 test('local first. Closed histories are bounded, no remote tasks or fake zero when a sensor fails', async () => {
@@ -275,6 +280,27 @@ test('exit is idempotent and only an active sharing session emits an explicit li
   }
 });
 
+test('system session end cancels outstanding delivery and never initiates a lifecycle request', async () => {
+  const f = fixture({ saved: true });
+  const delayed = Promise.withResolvers<ImageResult>();
+  let stopped = false;
+  f.env.api.send = async (_auth, _data, _power, signal) => {
+    signal.addEventListener('abort', () => { stopped = true; });
+    return delayed.promise;
+  };
+  await f.start();
+  await f.step();
+  assert.equal(f.state().receipts[0]?.outcome, 'pending');
+  await f.engine.shutdown();
+  assert.ok(stopped);
+  assert.equal(f.engine.delay(), Infinity);
+  delayed.resolve('stored');
+  await f.step(60000);
+  assert.equal(f.state().receipts[0]?.outcome, 'unknown');
+  assert.equal(f.logs.filter(x => x === 'quit').length, 1);
+  assert.ok(!f.logs.some(x => x.startsWith('exit-')));
+});
+
 test('saving exclusions is independent of authorization and cannot change a running grant', async () => {
   const f = fixture();
   const draft = ['Private.exe'];
@@ -309,4 +335,277 @@ test('checking legacy processes is local and cannot silently restart a stopped s
   assert.equal(s.previous,'clear');
   assert.equal(s.issue,null);
   assert.deepEqual(f.logs,['write']);
+});
+
+test('verification keeps only the device candidate and needs one explicit acceptance in its original context', async () => {
+  const f = fixture();
+  const context = f.state().context;
+  const original = structuredClone(f.profile);
+  assert.equal((await f.edit('acceptPair')).issue, 'busy');
+  f.env.api.pair = async () => 'issued-device-key';
+  const reply = await f.edit('pair', { method: 'login', user: 'example-person', secret: 'example-password',
+    endpoint: 'https://new.example/', remember: true });
+  assert.equal(reply.issue, undefined);
+  assert.equal(reply.state.context, context);
+  assert.equal(reply.state.stage, 'local');
+  assert.equal(reply.state.connecting, true);
+  assert.equal(reply.state.paired, false);
+  assert.equal(reply.state.saved, false);
+  assert.equal(reply.state.endpoint, original.endpoint);
+  assert.equal(reply.state.until, null);
+  assert.deepEqual(f.profile, original);
+  assert.doesNotMatch(JSON.stringify(f.engine), /example-person|example-password/);
+  assert.doesNotMatch(JSON.stringify([reply, f.shots]), /issued-device-key|example-person|example-password|new.example/);
+  assert.equal((await f.start()).issue, 'denied');
+  assert.equal((await f.edit('settings', { prefs: DEFAULTS })).issue, 'busy');
+  assert.equal((await f.edit('rules', { excluded: [] })).issue, 'busy');
+  assert.equal((await f.send('install')).issue, 'busy');
+  assert.equal((await f.verify()).issue, 'busy');
+  assert.deepEqual(f.logs, []);
+  const [accepted, replay] = await Promise.all([f.send('acceptPair', { context }), f.send('acceptPair', { context })]);
+  assert.equal(accepted.issue, undefined);
+  assert.equal(accepted.state.context, context + 1);
+  assert.equal(accepted.state.connecting, false);
+  assert.equal(accepted.state.paired, true);
+  assert.equal(accepted.state.stage, 'ready');
+  assert.equal(f.profile.key, 'issued-device-key');
+  assert.equal(f.profile.endpoint, 'https://new.example');
+  assert.equal(replay.issue, 'stale');
+  assert.equal((await f.edit('acceptPair')).issue, 'busy');
+  assert.deepEqual(f.logs, ['write']);
+  assert.doesNotMatch(JSON.stringify(f.shots), /issued-device-key|example-person|example-password/);
+});
+
+test('a cancellation before verification fences delayed IPC and a stale cancel cannot revoke its successor', async () => {
+  const f = fixture();
+  const context = f.state().context;
+  assert.equal((await f.send('cancelPair', { context })).state.context, context + 1);
+  assert.equal((await f.verify(true, context)).issue, 'stale');
+  assert.deepEqual(f.logs, []);
+  await f.verify(true);
+  const next = f.state();
+  assert.equal((await f.send('cancelPair', { context })).issue, 'stale');
+  assert.equal((await f.send('acceptPair', { context })).issue, 'stale');
+  assert.deepEqual(f.state(), next);
+  assert.equal((await f.edit('acceptPair')).state.paired, true);
+  const authorized = f.state();
+  assert.deepEqual((await f.edit('cancelPair')).state, authorized);
+  assert.deepEqual(f.logs, ['pair', 'write']);
+});
+
+test('early accept is busy and a late result or error cannot consume a more recent candidate', async () => {
+  for (const reject of [false, true]) {
+    const f = fixture();
+    const delayed = Promise.withResolvers<string>();
+    let aborted = false;
+    f.env.api.pair = async (_, signal) => {
+      signal.addEventListener('abort', () => { aborted = true; });
+      return delayed.promise;
+    };
+    const old = f.verify(true);
+    assert.equal((await f.edit('acceptPair')).issue, 'busy');
+    await f.edit('cancelPair');
+    assert.ok(aborted);
+    f.env.api.pair = async () => 'replacement-device-key';
+    assert.equal((await f.verify(true)).issue, undefined);
+    const current = f.state();
+    if (reject) delayed.reject(new Fault('denied'));
+    else delayed.resolve('discarded-key');
+    assert.equal((await old).issue, 'cancelled');
+    assert.deepEqual(f.state(), current);
+    assert.equal((await f.edit('acceptPair')).issue, undefined);
+    assert.equal(f.profile.key, 'replacement-device-key');
+    assert.deepEqual(f.logs, ['write']);
+  }
+});
+
+test('verification and disk failures consume their generations without storing or retrying a candidate', async () => {
+  const f = fixture();
+  f.env.api.pair = async () => { throw new Fault('denied'); };
+  const denied = f.state().context;
+  assert.equal((await f.verify(true)).issue, 'denied');
+  assert.equal(f.state().context, denied + 1);
+  assert.equal(f.state().connecting, false);
+  assert.equal((await f.send('acceptPair', { context: denied })).issue, 'stale');
+  f.env.api.pair = async () => 'temporary-key';
+  const failed = (await f.verify(true)).state.context;
+  const write = f.env.store.write;
+  let attempts = 0;
+  f.env.store.write = () => { attempts++; throw new Fault('storage'); };
+  const result = await f.send('acceptPair', { context: failed });
+  assert.equal(result.issue, 'storage');
+  assert.equal(result.state.storageWarning, true);
+  assert.equal(result.state.context, failed + 1);
+  assert.equal(result.state.connecting, false);
+  assert.equal(result.state.paired, false);
+  assert.equal(f.profile.key, null);
+  assert.doesNotMatch(JSON.stringify(f.engine), /temporary-key/);
+  await f.step(60000);
+  assert.equal((await f.edit('acceptPair')).issue, 'busy');
+  assert.equal(attempts, 1);
+  f.env.store.write = write;
+  await f.verify(false);
+  assert.equal((await f.send('acceptPair', { context: failed })).issue, 'stale');
+  const retry = await f.edit('acceptPair');
+  assert.equal(retry.state.paired, true);
+  assert.equal(retry.state.saved, false);
+  assert.equal(retry.state.storageWarning, false);
+  assert.equal(f.profile.key, null);
+});
+
+test('confirmation expires on either clock with the normal scheduler or a late accept before its tick', async () => {
+  for (const source of ['wall', 'mono'] as const) {
+    for (const tick of [false, true]) {
+      const f = fixture();
+      await f.step();
+      const context = (await f.verify(true)).state.context;
+      await f.step(18_251);
+      assert.equal(f.engine.delay(), 1749);
+      f.clock[source] += 1749;
+      assert.equal(f.engine.delay(), 0);
+      if (tick) f.engine.tick();
+      assert.equal((await f.send('acceptPair', { context })).issue, 'stale');
+      assert.equal(f.state().context, context + 1);
+      assert.equal(f.state().connecting, false);
+      assert.equal(f.profile.key, null);
+      assert.ok(!f.logs.includes('write'));
+      assert.doesNotMatch(JSON.stringify(f.engine), /private-key/);
+      assert.ok(f.engine.delay() > 0);
+    }
+  }
+});
+
+test('host dismissal, desktop interruption, pause and shutdown erase an unaccepted candidate', async () => {
+  for (const action of ['hide', 'lock', 'dismiss', 'cancel', 'cancelPair', 'pause', 'exit']) {
+    const f = fixture();
+    const context = (await f.verify(true)).state.context;
+    if (action === 'lock') f.engine.interruptCapture();
+    else if (action === 'dismiss') f.engine.cancelPair();
+    else if (action === 'cancelPair') await f.edit(action);
+    else await f.send(action);
+    assert.equal(f.state().connecting, false, action);
+    assert.equal(f.state().paired, false, action);
+    assert.equal(f.profile.key, null, action);
+    assert.ok(!f.logs.includes('write'), action);
+    assert.doesNotMatch(JSON.stringify(f.engine), /private-key/);
+    assert.equal((await f.send('acceptPair', { context })).issue, action === 'exit' ? 'cancelled' : 'stale');
+  }
+});
+
+test('hidden or unavailable windows cannot verify, finish a handshake, or accept its result', async () => {
+  const f = fixture();
+  const old = f.state().context;
+  await f.send('hide');
+  assert.equal((await f.verify(true, old)).issue, 'stale');
+  assert.equal((await f.verify(true)).issue, 'cancelled');
+  assert.deepEqual(f.logs, ['hide']);
+  f.clock.open = true;
+  const pending = Promise.withResolvers<string>();
+  f.env.api.pair = () => pending.promise;
+  const inFlight = f.verify(true);
+  f.clock.open = false;
+  pending.resolve('unsafe');
+  assert.equal((await inFlight).issue, 'cancelled');
+  assert.equal(f.state().connecting, false);
+  f.clock.open = true;
+  await f.verify(true);
+  f.env.canPair = () => { throw new Error('window no longer exists'); };
+  assert.equal((await f.edit('acceptPair')).issue, 'cancelled');
+  assert.equal(f.state().connecting, false);
+  assert.equal(f.state().paired, false);
+  assert.equal(f.profile.key, null);
+  assert.ok(!f.logs.includes('write'));
+});
+
+test('a lock detected by idle state alone revokes a pending result on the existing sample clock', async () => {
+  const f = fixture();
+  await f.step();
+  const context = (await f.verify(true)).state.context;
+  assert.equal(f.engine.delay(), 5000);
+  f.clock.open = false;
+  await f.step(5000);
+  f.clock.open = true;
+  assert.equal(f.state().connecting, false);
+  assert.equal((await f.send('acceptPair', { context })).issue, 'stale');
+  assert.equal(f.profile.key, null);
+  assert.ok(!f.logs.includes('write'));
+});
+
+test('cancelPair leaves independent updates alone while the original cancel command still cancels both', async () => {
+  for (const phase of ['checking', 'downloading'] as const) {
+    const f = fixture();
+    const update = { phase, version: null, issue: null, rollback: false };
+    f.engine.update(update);
+    await f.verify();
+    await f.edit('cancelPair');
+    assert.equal(f.state().connecting, false);
+    assert.deepEqual(f.state().update, update);
+    assert.deepEqual(f.logs, ['pair']);
+    await f.verify();
+    await f.send('cancel');
+    assert.equal(f.state().connecting, false);
+    assert.deepEqual(f.logs, ['pair', 'pair', 'reset-update']);
+  }
+});
+
+test('pause invalidates a delayed start even from ready or paused and cannot clear a denial', async () => {
+  const f = fixture({ saved: true });
+  for (const phase of ['ready', 'paused']) {
+    const context = f.state().context;
+    assert.equal(f.state().stage, phase);
+    const stop = await f.send('pause');
+    assert.equal(stop.state.context, context + 1);
+    assert.equal(stop.state.stage, 'paused');
+    assert.equal((await f.send('start', { context, minutes: 0, scope: grant })).issue, 'stale');
+    await f.step(5000);
+    assert.ok(!f.logs.includes('validate'));
+    assert.equal(f.state().nextAt, null);
+  }
+  f.env.api.authorize = async () => { throw new Fault('denied'); };
+  await f.start();
+  assert.equal((await f.step()).stage, 'denied');
+  assert.equal((await f.send('pause')).state.stage, 'denied');
+  assert.equal((await f.start()).issue, 'denied');
+});
+
+test('a pause fences a pair that has not arrived yet and forget consumes a single context', async () => {
+  const f = fixture();
+  const stale = f.state().context;
+  assert.equal((await f.send('pause')).state.context, stale + 1);
+  assert.equal((await f.verify(true, stale)).issue, 'stale');
+  assert.deepEqual(f.logs, []);
+  const pending = (await f.verify(true)).state.context;
+  const cleared = await f.edit('forget');
+  assert.equal(cleared.state.context, pending + 1);
+  assert.equal(cleared.state.connecting, false);
+  assert.equal(cleared.state.paired, false);
+  assert.equal((await f.send('acceptPair', { context: pending })).issue, 'stale');
+  assert.equal(f.profile.key, null);
+  const g = fixture({ locked: true });
+  const locked = g.state().context;
+  const blocked = await g.verify(true);
+  assert.equal(blocked.issue, 'secret');
+  assert.equal(blocked.state.context, locked + 1);
+  assert.deepEqual(g.logs, []);
+});
+
+test('tray text signals possible legacy activity and distinguishes an expiring grant from a real retry', () => {
+  const s = fixture().state();
+  for (const stage of ['local', 'ready'] as const) {
+    for (const previous of ['running', 'configured', 'unknown'] as const) {
+      assert.equal(trayLine({ ...s, stage, previous }), '本版本未分享 · 请检查旧版');
+    }
+    assert.equal(trayLine({ ...s, stage, previous: 'clear' }), '只在本机');
+  }
+  for (const stage of ['waiting', 'limited'] as const) {
+    const pending = { ...s, stage, nextAt: 200 };
+    for (const until of [100, 200]) {
+      assert.match(trayLine({ ...pending, until }), /到时停止 · 截图关闭/);
+    }
+    for (const until of [null, 201]) {
+      assert.match(trayLine({ ...pending, until }), /将重试 · 截图关闭/);
+    }
+  }
+  assert.equal(trayLine({ ...s, stage: 'queued', scope: grant }), '正在确认 · 允许保护图');
+  assert.equal(trayLine({ ...s, stage: 'confirmed', scope: grant }), '分享中 · 允许保护图');
 });

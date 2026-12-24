@@ -26,6 +26,10 @@ let bridge: Bridge, shell: WindowControls | undefined, s: Snapshot;
 let page: Page = 'home', stack: Back[] = [];
 let grant: Draft, simulation: Draft;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
+let pendingPair: number | undefined;
+let accepting = false, handingOff = false;
+let starting: number | undefined;
+let checkedDeadline: number | undefined;
 let screenContext = 0, login = false, running = false, background = false;
 const sheet = el('surface');
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
@@ -55,7 +59,17 @@ function retire() {
     pairingId++;
     el<HTMLInputElement>('secret').value = '';
     el<HTMLInputElement>('user').value = '';
-    if (s.connecting) void dispatch({kind:'cancel'});
+    // A click can arrive before the host's first connecting snapshot. Retire
+    // the local intent synchronously and invalidate only this handshake.
+    const context = pendingPair;
+    pendingPair = undefined;
+    accepting = false;
+    if (context !== undefined) void dispatch({kind:'cancelPair',context});
+  }
+  if (page === 'scope' && starting !== undefined) {
+    // Stop is also a barrier against a start still waiting in the IPC queue.
+    starting = undefined;
+    pause();
   }
   if (page === 'simulate') exampleId++;
 }
@@ -83,6 +97,7 @@ function move(next: Page, preserve = true) {
 }
 
 function back() {
+  if (handingOff || accepting) return;
   if (page === 'home') { void dispatch({kind:'hide'}); return; }
   retire();
   const last = stack.pop();
@@ -99,7 +114,8 @@ function pause() {
     if (page === 'access' || page === 'simulate') move('home',false);
     // Home already gives the result and the live region announces the new
     // stage. A duplicate banner would move the control under the pointer.
-    if (page !== 'home' || s.stage !== 'paused') message('已暂停，不会自动恢复。',true);
+    if (active(s.stage)) disconnected();
+    else if (page !== 'home') message('已暂停，不会自动恢复。',true);
     else message();
   });
 }
@@ -192,7 +208,7 @@ function paint() {
   const live = active(s.stage);
   const lastFocus = document.activeElement?.id;
   const clock = now();
-  if (page !== 'home') show('quick-pause',live && page !== 'access');
+  if (page !== 'home') show('quick-pause',live && page !== 'access' && starting === undefined);
   if (page === 'home') paintHome(s,clock);
   if (page === 'history') {
     text('latest',heading(s,clock).ack);
@@ -200,9 +216,18 @@ function paint() {
   }
   if (page === 'preferences') paintPreferences(s);
   if (page === 'updates') paintUpdate(s);
-  if (page === 'pair') paintPair(s,login);
-  if (page === 'scope') paintScope(s,grant);
-  if (page === 'install' || page === 'rollback') disabled('execute',live);
+  if (page === 'pair') paintPair(s,login,pendingPair !== undefined,accepting);
+  if (page === 'scope') paintScope(s,grant,starting !== undefined);
+  if (page === 'access' && s.until != null && live) {
+    show('overdue',clock >= s.until);
+    show('stopping-at',clock < s.until);
+  }
+  if (page === 'install' || page === 'rollback') {
+    disabled('execute',live || handingOff);
+    disabled('cancel',handingOff);
+    disabled('back',handingOff);
+    setButton('execute',handingOff ? '正在交接…' : '确认并退出');
+  }
   if (page === 'simulate') {
     const changed = JSON.stringify(simulation.scope.excluded) !== JSON.stringify(s.scope.excluded);
     setButton('finish-trial',linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
@@ -214,9 +239,15 @@ function paint() {
   // A single visible-only wake-up makes stalled samples visibly stale, even
   // if the host stops sending events. Rendering never drives system sampling.
   clearTimeout(staleTick);
-  if (!background && !document.hidden && (page === 'home' || page === 'history')) {
+  if (!background && !document.hidden && live && s.until != null && clock >= s.until && checkedDeadline !== s.context) {
+    checkedDeadline = s.context;
+    text('announce','已到停止时间，正在核实停发状态。');
+    void dispatch({kind:'read'});
+  }
+  if (!background && !document.hidden && (page === 'home' || page === 'history' || page === 'access')) {
     const at = s.samples.at(-1)?.at;
     const deadlines = [
+      live && s.until != null ? s.until : 0,
       at == null ? 0 : at + 15001,
       s.lastAck == null ? 0 : s.lastAck + Math.max(30000, s.prefs.interval * 2000 + 8000) + 1,
     ].filter(deadline => deadline > clock);
@@ -229,12 +260,14 @@ function receive(state: Snapshot) {
   if (s && state.revision < s.revision) return;
   const before = s;
   s = state;
-  lastRead = Date.now();
+  if (before?.now !== s.now) lastRead = Date.now();
   if (!running || background || document.hidden) return;
   if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
     text('announce',heading(s,s.now).title);
   }
-  if (before?.context !== state.context && page === 'access') {
+  if (page === 'access' && (screenContext !== state.context || before?.until !== state.until ||
+      !!document.getElementById('stopping-at') !== (active(state.stage) && state.until != null) ||
+      !!document.getElementById('pause-now') !== active(state.stage))) {
     const focus = document.activeElement?.id ?? '';
     mount({page,offset:el('content').scrollTop,focus});
     return;
@@ -246,7 +279,7 @@ function receive(state: Snapshot) {
   paint();
 }
 
-async function dispatch(command: Command): Promise<Reply | undefined> {
+async function dispatch(command: Command, rejected?: () => void): Promise<Reply | undefined> {
   let timer = 0;
   const id = generation;
   try {
@@ -259,6 +292,7 @@ async function dispatch(command: Command): Promise<Reply | undefined> {
     })]);
     receive(reply.state);
     if (reply.issue) {
+      rejected?.();
       if (command.kind !== 'preview' && id === generation && reply.issue !== 'cancelled') {
         if (reply.issue === 'stale') move('home', false);
         message(issueText[reply.issue]);
@@ -268,8 +302,12 @@ async function dispatch(command: Command): Promise<Reply | undefined> {
     return reply;
   } catch {
     if (id === generation && command.kind !== 'preview') {
-      if (command.kind === 'pair' || command.kind === 'download' || command.kind === 'checkUpdate') {
+      if (command.kind === 'pair' || command.kind === 'acceptPair') {
+        void bridge.request({kind:'cancelPair',context:command.context}).catch(() => {});
+      } else if (command.kind === 'download' || command.kind === 'checkUpdate') {
         void bridge.request({kind:'cancel'}).catch(() => {});
+      } else if (command.kind === 'start') {
+        void bridge.request({kind:'pause'}).catch(() => {});
       }
       disconnected();
     }
@@ -295,7 +333,7 @@ function validation(id: string, reason: string) {
 }
 
 async function connect() {
-  if (s.connecting) return;
+  if (s.connecting || pendingPair !== undefined) return;
   const id = ++pairingId;
   let origin: string;
   try { origin = endpoint(value('endpoint').trim()); }
@@ -307,14 +345,30 @@ async function connect() {
     validation('secret',login ? '请填写密码。' : '请填写完整密钥，去掉空格。'); return;
   }
   el<HTMLInputElement>('secret').value = '';
-  disabled('connect',true);
-  const result = await dispatch({kind:'pair',method:login ? 'login' : 'key',user,secret,
-    endpoint:origin, remember:s.canSave && checked('remember'),context:screenContext});
+  const context = screenContext;
+  pendingPair = context;
+  paintPair(s,login,true);
+  const verified = await dispatch({kind:'pair',method:login ? 'login' : 'key',user,secret,
+    endpoint:origin, remember:s.canSave && checked('remember'),context});
   if (id !== pairingId || page !== 'pair') return;
+  // A successful network reply alone is not authority to remember a key.
+  // Never confirm from a dismissed view, including during a delayed IPC.
+  const ready = verified && !document.hidden && !background && s.connecting && s.context === context;
+  if (ready) {
+    accepting = true;
+    paintPair(s,login,true,true);
+  }
+  const result = ready ? await dispatch({kind:'acceptPair',context}) : undefined;
+  if (id !== pairingId || page !== 'pair') return;
+  accepting = false;
+  pendingPair = undefined;
   if (result && s.paired) {
     move('scope',false);
   } else {
-    disabled('connect',false);
+    if (s.connecting) await dispatch({kind:'cancelPair',context});
+    if (id !== pairingId || page !== 'pair') return;
+    screenContext = s.context;
+    paintPair(s,login);
     el('secret').focus();
   }
 }
@@ -365,9 +419,15 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'check': await dispatch({kind:'checkUpdate'}); break;
     case 'cancel-update': await dispatch({kind:'cancel'}); break;
     case 'execute':
-      disabled('execute',true);
-      await dispatch({kind: page === 'rollback' ? 'rollback' : 'install'});
-      if (page === 'install' || page === 'rollback') disabled('execute',active(s.stage));
+      if (handingOff || active(s.stage)) break;
+      // The installer might already own the operation when an IPC times out.
+      // Only a definite refusal restores the option to submit again.
+      handingOff = true;
+      paint();
+      await dispatch({kind: page === 'rollback' ? 'rollback' : 'install'},() => {
+        handingOff = false;
+        paint();
+      });
       break;
     case 'recheck':
       await dispatch({kind:'recheck'});
@@ -390,10 +450,13 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'connect': await connect(); break;
     case 'forget-now': await commitAction({kind:'forget',context:screenContext},'已移除本机配对。'); break;
     case 'start': {
-      if (!grant.basic || active(s.stage)) break;
-      disabled('start', true);
+      if (!grant.basic || active(s.stage) || starting !== undefined) break;
+      const id = generation;
+      starting = id;
+      paint();
       const reply = await dispatch({kind:'start',scope:structuredClone(grant.scope),minutes:grant.minutes,context:grant.context});
-      if (page !== 'scope') break;
+      if (page !== 'scope' || id !== starting) break;
+      starting = undefined;
       if (reply) move('home',false);
       else if (s.previous !== 'clear') move('import');
       else paintScope(s,grant);
@@ -493,6 +556,7 @@ function bindings() {
       if (e.repeat) return;
       if (key === 'q') { void dispatch({kind:'exit'}); return; }
       if (key === 'w') { void dispatch({kind:'hide'}); return; }
+      if (key === '.' && starting !== undefined) { back(); return; }
       if (key === '.' && active(s.stage)) { pause(); return; }
       if (page !== 'home') return;
       if (key === 'enter') begin();
@@ -510,7 +574,7 @@ function bindings() {
     if (!open) {
       clearTimeout(staleTick);
       remember();
-      if (['pair','scope','simulate','forget','install','rollback'].includes(page)) move('home',false);
+      if (!handingOff && ['pair','scope','simulate','forget','install','rollback'].includes(page)) move('home',false);
     } else {
       void dispatch({kind:'read'}).then(acknowledge);
     }

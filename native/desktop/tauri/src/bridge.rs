@@ -49,9 +49,11 @@ fn when_hidden(command: &Command) -> bool {
         Command::Read {}
             | Command::Pause {}
             | Command::Cancel {}
+            | Command::CancelPair { .. }
             | Command::Hide {}
             | Command::Exit {}
             | Command::Withdraw { .. }
+            | Command::Forget { .. }
     )
 }
 
@@ -65,16 +67,23 @@ pub(crate) async fn request(
     let command = validate::parse(command)?;
     let exiting = matches!(command, Command::Exit {});
     let client = host.client();
-    {
+    let pending = {
         let state = host.view();
-        if !state.matches(view.label()) || (!state.shown && !when_hidden(&command)) {
+        if !state.matches(view.label()) || (!state.available() && !when_hidden(&command)) {
             return Err(Issue::Cancelled);
         }
-    }
+        // Keep the visibility decision and bounded, non-blocking enqueue
+        // atomic with respect to a native hide. Never await under this lock.
+        client.submit(command)
+    };
     if exiting {
         crate::watch_exit(view.app_handle());
     }
-    match client.request(command).await {
+    let result = match pending {
+        Ok(reply) => reply.await.map_err(|_| Issue::Cancelled),
+        Err(issue) => Err(issue),
+    };
+    match result {
         Ok(reply) => Ok(reply),
         Err(issue) => {
             if exiting {
@@ -223,6 +232,15 @@ mod tests {
     fn hidden_windows_can_reduce_but_never_expand_permissions() {
         assert!(when_hidden(&Command::Pause {}));
         assert!(when_hidden(&Command::Cancel {}));
+        assert!(when_hidden(&Command::CancelPair { context: 3 }));
+        assert!(when_hidden(&Command::Forget { context: 3 }));
+        assert!(!when_hidden(&Command::AcceptPair { context: 3 }));
+        let pair = validate::parse(json!({
+            "kind":"pair", "method":"key", "user":"", "secret":"fixture",
+            "endpoint":"https://example.invalid", "remember":false, "context":3,
+        }))
+        .unwrap();
+        assert!(!when_hidden(&pair));
         assert!(!when_hidden(&Command::Download {}));
         assert!(!when_hidden(&Command::Startup { enabled: true }));
         assert!(!when_hidden(&Command::Start {

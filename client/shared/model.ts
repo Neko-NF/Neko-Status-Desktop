@@ -85,6 +85,8 @@ export type Command =
   | { kind: 'rules'; excluded: string[]; context: number }
   | { kind: 'withdraw'; item: 'title' | 'screen' | 'all'; context: number }
   | { kind: 'forget'; context: number }
+  | { kind: 'acceptPair'; context: number }
+  | { kind: 'cancelPair'; context: number }
   | { kind: 'settings'; prefs: Preferences; context: number }
   | { kind: 'startup'; enabled: boolean }
   | { kind: 'migrate'; apply: boolean };

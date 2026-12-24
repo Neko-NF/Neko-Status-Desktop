@@ -2,6 +2,7 @@
 //! TCP listener, no production route, platform capture or opening a desktop.
 use super::*;
 use serde_json::json;
+use std::{path::Path, sync::OnceLock};
 use tempfile::tempdir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -12,6 +13,23 @@ use zeroize::Zeroizing;
 
 const OK: &str = r#"{"success":true,"valid":true,"fingerprintMatch":true}"#;
 const BUDGET: Duration = Duration::from_secs(5);
+
+// All real actors share the same OS report claim even inside this test
+// executable. Keep these fixtures mutually exclusive without serializing
+// the rest of the core test suite.
+static HOST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn service(folder: &Path, notify: impl Fn(Event) + Send + 'static) -> Service {
+    Service::start_at(
+        Runtime::Tauri,
+        Paths {
+            folder: folder.to_owned(),
+            legacy: vec![],
+        },
+        notify,
+    )
+    .unwrap()
+}
 
 async fn receive(listener: &TcpListener, route: &str) -> (TcpStream, Vec<u8>) {
     let (mut stream, remote) = timeout(BUDGET, listener.accept())
@@ -80,14 +98,63 @@ async fn run(client: &Client, command: Command) -> Reply {
 }
 
 fn pair(client: &Client, listener: &TcpListener) -> Command {
+    pair_at(
+        client.latest().context,
+        format!("http://{}", listener.local_addr().unwrap()),
+    )
+}
+
+fn pair_at(context: u64, endpoint: String) -> Command {
     Command::Pair(PairCommand {
-        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        endpoint,
         method: Method::Key,
         user: String::new(),
         secret: Zeroizing::new("fixture-key-never-display".into()),
         remember: false,
-        context: client.latest().context,
+        context,
     })
+}
+
+async fn verified(client: &Client, listener: &TcpListener) -> u64 {
+    let prior = client.latest();
+    let pending = client.submit(pair(client, listener)).unwrap();
+    check(listener).await;
+    let verified = timeout(BUDGET, pending).await.unwrap().unwrap();
+    assert_eq!(verified.issue, None);
+    assert!(verified.state.connecting && !verified.state.paired && !verified.state.saved);
+    assert_eq!(verified.state.context, prior.context);
+    assert_eq!(verified.state.endpoint, prior.endpoint);
+    assert!(
+        !serde_json::to_string(&verified)
+            .unwrap()
+            .contains("fixture-key")
+    );
+    prior.context
+}
+
+async fn accepted(client: &Client, listener: &TcpListener) -> Reply {
+    let context = verified(client, listener).await;
+    let paired = run(client, Command::AcceptPair { context }).await;
+    assert_eq!(paired.state.context, context + 1);
+    assert!(!paired.state.connecting && paired.state.paired);
+    paired
+}
+
+async fn refused(client: &Client, command: Command, issue: Issue) -> Reply {
+    let reply = timeout(BUDGET, client.request(command))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.issue, Some(issue));
+    reply
+}
+
+async fn silent(listener: &TcpListener) {
+    assert!(
+        timeout(Duration::from_millis(70), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 fn start(client: &Client) -> Command {
@@ -103,6 +170,7 @@ fn start(client: &Client) -> Command {
 
 #[tokio::test]
 async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() {
+    let _guard = HOST.lock().await;
     let dir = tempdir().unwrap();
     let folder = dir.path().join("next");
     let original = dir.path().join("test-only.json");
@@ -170,9 +238,7 @@ async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() 
     confirm(first, OK).await;
     assert!(!run(&c, Command::Read {}).await.state.paired);
 
-    let key = c.submit(pair(&c, &listener)).unwrap();
-    check(&listener).await;
-    let paired = key.await.unwrap();
+    let paired = accepted(&c, &listener).await;
     assert_eq!(paired.issue, None);
     assert_eq!(paired.state.stage, Stage::Ready);
     assert!(!paired.state.saved);
@@ -254,9 +320,7 @@ async fn client_and_owner_survive_slow_or_cancelled_io_then_stop_exactly_once() 
     .await;
     assert_eq!(forget.state.stage, Stage::Local);
     assert!(forget.state.receipts.is_empty() && !forget.state.paired);
-    let key = c.submit(pair(&c, &listener)).unwrap();
-    check(&listener).await;
-    assert_eq!(key.await.unwrap().issue, None);
+    accepted(&c, &listener).await;
     run(&c, start(&c)).await;
     check(&listener).await;
     let (stream, _) = receive(&listener, "POST /api/v2/status/report ").await;
@@ -321,6 +385,7 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
     drop(c.submit(start(&c)).unwrap());
     assert!(matches!(c.submit(Command::Read {}), Err(Issue::Busy)));
     drop(c.submit(Command::Pause {}).unwrap());
+    drop(c.submit(Command::CancelPair { context: 0 }).unwrap());
     for _ in 0..31 {
         assert!(matches!(rx.try_recv().unwrap().command, Command::Read {}));
     }
@@ -329,6 +394,10 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
         Command::Start { .. }
     ));
     assert!(matches!(rx.try_recv().unwrap().command, Command::Pause {}));
+    assert!(matches!(
+        rx.try_recv().unwrap().command,
+        Command::CancelPair { .. }
+    ));
     c.suspend(true);
     c.suspend(false);
     assert_eq!(signals.borrow().resumes, 1);
@@ -337,4 +406,346 @@ fn saturation_reserves_stop_commands_and_keeps_send_order() {
     }
     c.quit(None);
     assert!(signals.borrow().quitting);
+}
+
+#[tokio::test]
+async fn successful_verification_stays_private_until_one_visible_confirmation() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("next");
+    let owner = service(&folder, |_| {});
+    let c = &owner.client;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let late_pair = pair(c, &listener);
+    refused(c, Command::AcceptPair { context: 0 }, Issue::Busy).await;
+    let cancelled = run(c, Command::CancelPair { context: 0 }).await;
+    assert_eq!(cancelled.state.context, 1);
+    refused(c, late_pair, Issue::Stale).await;
+    silent(&listener).await;
+
+    let attempt = c.submit(pair(c, &listener)).unwrap();
+    let (stream, _) = receive(&listener, "GET /api/device/validate?").await;
+    refused(c, Command::AcceptPair { context: 1 }, Issue::Busy).await;
+    confirm(stream, r#"{"success":true,"valid":false}"#).await;
+    let rejected = attempt.await.unwrap();
+    assert_eq!(rejected.issue, Some(Issue::Denied));
+    assert_eq!(rejected.state.context, 2);
+    assert!(!rejected.state.connecting && !rejected.state.paired);
+
+    let context = verified(c, &listener).await;
+    refused(
+        c,
+        Command::CancelPair {
+            context: context - 1,
+        },
+        Issue::Stale,
+    )
+    .await;
+    refused(
+        c,
+        Command::AcceptPair {
+            context: context - 1,
+        },
+        Issue::Stale,
+    )
+    .await;
+    refused(c, pair(c, &listener), Issue::Busy).await;
+    refused(
+        c,
+        Command::Rules {
+            excluded: vec![],
+            context,
+        },
+        Issue::Busy,
+    )
+    .await;
+    refused(
+        c,
+        Command::Settings {
+            prefs: Preferences::default(),
+            context,
+        },
+        Issue::Busy,
+    )
+    .await;
+    refused(c, Command::Migrate { apply: false }, Issue::Busy).await;
+    assert!(c.latest().connecting && !folder.exists());
+    let cancelled = run(c, Command::CancelPair { context }).await;
+    assert_eq!(cancelled.state.context, context + 1);
+    assert!(!cancelled.state.connecting && !cancelled.state.paired);
+    refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+
+    for rollback in [Command::Cancel {}, Command::Hide {}, Command::Pause {}] {
+        let context = verified(c, &listener).await;
+        let state = run(c, rollback).await.state;
+        assert_eq!(state.context, context + 1);
+        assert!(!state.connecting && !state.paired && !folder.exists());
+        refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+    }
+    for sleep in [false, true] {
+        let context = verified(c, &listener).await;
+        if sleep {
+            c.suspend(true);
+        } else {
+            c.lock(true);
+        }
+        let blocked = run(c, Command::Read {}).await.state;
+        assert!(!blocked.paired && !blocked.connecting && !folder.exists());
+        assert_eq!(blocked.context, context + 1);
+        refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+        refused(c, pair(c, &listener), Issue::Cancelled).await;
+        if sleep {
+            c.suspend(false);
+        } else {
+            c.lock(false);
+        }
+        run(c, Command::Read {}).await;
+    }
+
+    // A failed write consumes the confirmation. A fresh verification can
+    // reuse the same form only with the returned generation.
+    let context = verified(c, &listener).await;
+    std::fs::write(&folder, b"not a directory").unwrap();
+    let failed = refused(c, Command::AcceptPair { context }, Issue::Storage).await;
+    assert_eq!(failed.state.context, context + 1);
+    assert!(failed.state.storage_warning && !failed.state.connecting && !failed.state.paired);
+    refused(c, Command::AcceptPair { context }, Issue::Stale).await;
+    std::fs::rename(&folder, dir.path().join("blocker")).unwrap();
+    let accepted = accepted(c, &listener).await.state;
+    assert!(!accepted.storage_warning && accepted.paired && !accepted.connecting);
+    assert_eq!(accepted.context, failed.state.context + 1);
+    assert!(folder.join("profile.v1.json").is_file());
+    refused(
+        c,
+        Command::AcceptPair {
+            context: failed.state.context,
+        },
+        Issue::Stale,
+    )
+    .await;
+    refused(
+        c,
+        Command::AcceptPair {
+            context: accepted.context,
+        },
+        Issue::Busy,
+    )
+    .await;
+    run(
+        c,
+        Command::CancelPair {
+            context: accepted.context,
+        },
+    )
+    .await;
+    assert_eq!(c.latest().context, accepted.context);
+    assert!(c.latest().paired);
+    silent(&listener).await;
+    owner.close(None);
+}
+
+#[tokio::test]
+async fn a_pause_before_start_fences_the_delayed_grant_and_preserves_denial() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let owner = service(dir.path(), |_| {});
+    let c = &owner.client;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let paired = accepted(c, &listener).await;
+    let delayed = start(c);
+    let stopped = run(c, Command::Pause {}).await.state;
+    assert_eq!(stopped.stage, Stage::Paused);
+    assert_eq!(stopped.context, paired.state.context + 1);
+    refused(c, delayed, Issue::Stale).await;
+    silent(&listener).await;
+    run(c, start(c)).await;
+    let (stream, _) = receive(&listener, "GET /api/device/validate?").await;
+    confirm(stream, r#"{"success":true,"valid":false}"#).await;
+    let denied = status(c, Stage::Denied).await;
+    let stopped = run(c, Command::Pause {}).await.state;
+    assert_eq!(stopped.stage, Stage::Denied);
+    assert_eq!(stopped.context, denied.context);
+    silent(&listener).await;
+    owner.close(None);
+}
+
+#[tokio::test]
+async fn exit_during_confirmation_discards_the_temporary_pairing() {
+    let _guard = HOST.lock().await;
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("next");
+    let owner = service(&folder, |_| {});
+    let c = owner.client.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let context = verified(&c, &listener).await;
+    owner.close(Some(ExitSource::Tray));
+    assert!(!c.latest().paired && !c.latest().connecting && !folder.exists());
+    assert_eq!(c.latest().context, context + 1);
+    silent(&listener).await;
+}
+
+// Use the observer to submit both actions on the owner's thread in the
+// same turn. These races must be reproducible without scheduler sleeps.
+#[derive(Clone, Copy)]
+enum Interruption {
+    Lock,
+    Suspend,
+    LockThenHide,
+    HiddenBeforePair,
+    LockThenUnlock,
+    DuringLock,
+    SuspendThenResume,
+}
+
+#[tokio::test]
+async fn lock_or_suspend_in_the_same_turn_never_starts_pair_validation() {
+    let _guard = HOST.lock().await;
+    for order in [
+        Interruption::Lock,
+        Interruption::Suspend,
+        Interruption::LockThenHide,
+        Interruption::HiddenBeforePair,
+        Interruption::LockThenUnlock,
+        Interruption::DuringLock,
+        Interruption::SuspendThenResume,
+    ] {
+        let dir = tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let owner = Arc::new(OnceLock::<Client>::new());
+        let handle = owner.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let service = service(dir.path(), move |event| {
+            if let Event::Changed(state) = event
+                && state.revision == 1
+            {
+                let c = handle.get().unwrap();
+                if matches!(
+                    order,
+                    Interruption::DuringLock | Interruption::HiddenBeforePair
+                ) {
+                    c.lock(true);
+                    if matches!(order, Interruption::HiddenBeforePair) {
+                        drop(c.submit(Command::Hide {}).unwrap());
+                    }
+                }
+                let pending = c.submit(pair_at(state.context, address.clone())).unwrap();
+                match order {
+                    Interruption::Lock => c.lock(true),
+                    Interruption::Suspend => c.suspend(true),
+                    Interruption::LockThenHide => {
+                        c.lock(true);
+                        drop(c.submit(Command::Hide {}).unwrap());
+                    }
+                    Interruption::HiddenBeforePair => {}
+                    Interruption::LockThenUnlock => {
+                        c.lock(true);
+                        c.lock(false);
+                    }
+                    Interruption::DuringLock => c.lock(false),
+                    Interruption::SuspendThenResume => {
+                        c.suspend(true);
+                        c.suspend(false);
+                    }
+                }
+                tx.send(pending).unwrap();
+            }
+        });
+        let c = service.client.clone();
+        assert!(owner.set(c.clone()).is_ok());
+        run(&c, Command::Recheck {}).await;
+        let pending = timeout(BUDGET, rx.recv()).await.unwrap().unwrap();
+        let reply = timeout(BUDGET, pending).await.unwrap().unwrap();
+        assert!(matches!(reply.issue, Some(Issue::Stale | Issue::Cancelled)));
+        assert!(!reply.state.connecting && !reply.state.paired);
+        silent(&listener).await;
+        assert!(!dir.path().join("profile.v1.json").exists());
+        service.close(None);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StopBeforeExit {
+    Forget,
+    Pause,
+    Withdraw,
+    PauseAndForget,
+    WindowExitThenForget,
+    Saturated,
+}
+
+#[tokio::test]
+async fn quitting_with_a_queued_revocation_honors_it_without_any_new_request() {
+    let _guard = HOST.lock().await;
+    for order in [
+        StopBeforeExit::Forget,
+        StopBeforeExit::Pause,
+        StopBeforeExit::Withdraw,
+        StopBeforeExit::PauseAndForget,
+        StopBeforeExit::WindowExitThenForget,
+        StopBeforeExit::Saturated,
+    ] {
+        let dir = tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner = Arc::new(OnceLock::<Client>::new());
+        let handle = owner.clone();
+        let (ack, mut replies) = mpsc::unbounded_channel();
+        let (stopped, mut done) = mpsc::unbounded_channel();
+        let service = service(dir.path(), move |event| match event {
+            Event::Changed(state) if state.stage == Stage::Confirmed => {
+                let c = handle.get().unwrap();
+                let context = state.context;
+                if matches!(order, StopBeforeExit::WindowExitThenForget) {
+                    drop(c.submit(Command::Exit {}).unwrap());
+                }
+                if matches!(order, StopBeforeExit::Saturated) {
+                    for _ in 0..32 {
+                        drop(c.submit(Command::Read {}).unwrap());
+                    }
+                    for _ in 0..7 {
+                        drop(c.submit(Command::Cancel {}).unwrap());
+                    }
+                }
+                if matches!(order, StopBeforeExit::PauseAndForget) {
+                    drop(c.submit(Command::Pause {}).unwrap());
+                }
+                let last = match order {
+                    StopBeforeExit::Pause => Command::Pause {},
+                    StopBeforeExit::Withdraw => Command::Withdraw {
+                        context,
+                        item: Item::All,
+                    },
+                    _ => Command::Forget { context },
+                };
+                ack.send(c.submit(last).unwrap()).unwrap();
+                if !matches!(order, StopBeforeExit::WindowExitThenForget) {
+                    c.quit(Some(ExitSource::Tray));
+                }
+            }
+            Event::Stopped => {
+                let _ = stopped.send(());
+            }
+            _ => {}
+        });
+        let c = service.client.clone();
+        assert!(owner.set(c.clone()).is_ok());
+        accepted(&c, &listener).await;
+        run(&c, start(&c)).await;
+        check(&listener).await;
+        let (reply, _) = receive(&listener, "POST /api/v2/status/report ").await;
+        confirm(reply, OK).await;
+        let pending = timeout(BUDGET, replies.recv()).await.unwrap().unwrap();
+        assert_eq!(timeout(BUDGET, pending).await.unwrap().unwrap().issue, None);
+        timeout(BUDGET, done.recv()).await.unwrap().unwrap();
+        assert!(!c.latest().stage.active());
+        if !matches!(order, StopBeforeExit::Pause | StopBeforeExit::Withdraw) {
+            assert!(!c.latest().paired && !c.latest().saved);
+            assert!(c.latest().receipts.is_empty());
+            let stored = std::fs::read(dir.path().join("profile.v1.json")).unwrap();
+            let record: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+            assert!(record["protectedKey"].is_null());
+        }
+        service.close(None);
+        silent(&listener).await;
+    }
 }

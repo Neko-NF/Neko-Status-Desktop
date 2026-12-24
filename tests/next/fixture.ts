@@ -97,6 +97,7 @@ const clone = () => structuredClone(state);
 const commands: string[] = [];
 const observers = new Set<(s:Snapshot) => void>();
 let timer = 0;
+let staged: {endpoint:string;remember:boolean;context:number} | undefined;
 function publish(delta: Partial<Snapshot>) {
   Object.assign(state,delta);
   state.revision++;
@@ -133,10 +134,20 @@ const fixture: Bridge = {
         return {state:clone(),preview};
       }
       case 'pair':
+        if (state.connecting || state.paired) return {state:clone(),issue:'busy'};
         publish({connecting:true});
         await new Promise(done => setTimeout(done,650));
-        if (!state.connecting) return { state:clone(),issue:'cancelled' };
-        publish({paired:true,connecting:false,stage:'ready',endpoint:c.endpoint,context:state.context+1,saved:c.remember});
+        if (!state.connecting || c.context !== state.context) return { state:clone(),issue:'cancelled' };
+        staged = {endpoint:c.endpoint,remember:c.remember,context:c.context};
+        break;
+      case 'acceptPair':
+        if (!staged || !state.connecting || staged.context !== state.context) return {state:clone(),issue:'busy'};
+        publish({paired:true,connecting:false,stage:'ready',endpoint:staged.endpoint,context:state.context+1,saved:staged.remember});
+        staged = undefined;
+        break;
+      case 'cancelPair':
+        staged = undefined;
+        if (!state.paired) publish({connecting:false,context:state.context+1});
         break;
       case 'start':
         if (active(state.stage) || !state.paired) return {state:clone(),issue:'busy'};

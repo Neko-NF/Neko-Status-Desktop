@@ -22,7 +22,7 @@
 
 |命令|用途和限制|
 |---|---|
-|`request`|先执行 `validate::parse`，再调用 `Client::request`。隐藏时仍可读取、撤销、暂停、取消、隐藏和退出，不能扩大权限。|
+|`request`|先执行 `validate::parse`，再在可见性锁内调用 `Client::submit`，释放锁后等待回复。隐藏时仍可读取、撤销、暂停、忘记凭据、取消、隐藏和退出，不能扩大权限。|
 |`watch_view`|仅桥接脚本管理。单个通道向当前窗口发送状态和可见性。过时的显示消息不能覆盖较新的隐藏消息。|
 |`remember_view`|只接受安全页名与 0 至 100000 的整数偏移，拒绝其他字段。|
 |`resume_view`|读取本次运行中最近的安全位置。|
@@ -56,6 +56,7 @@ Linux 的[独立交互回归](../../scripts/tauri-lab/smoke.py)还需 Python 3.1
 cargo build --release --locked --features bench --manifest-path native/desktop/tauri/Cargo.toml
 program=native/desktop/tauri/target/release/NekoNextTauri
 python3 -B scripts/tauri-lab/smoke.py "$program" --captures
+python3 -B scripts/tauri-lab/smoke.py "$program" --pair-race
 python3 -B scripts/tauri-lab/smoke.py "$program" --interrupt key
 python3 -B scripts/tauri-lab/smoke.py "$program" --interrupt renderer
 ```
@@ -87,3 +88,7 @@ Linux 优化构建启用 `bench`，三次独立运行均从空白配置开始，
 Windows GNU 程序在全新 Wine 前缀通过六项检查。后台启动未创建 WebView 数据目录，隐藏窗口能够接收锁定、远程切换、解锁、挂起和两种恢复消息。第二次启动退出成功。该前缀没有 WebView2 运行时，唤回时预期提示无法打开窗口，原进程仍能处理取消关机与确认结束会话，并在 8 秒内正常退出。未发现开机启动登记。该测试检查消息可达性与收尾，不模拟真实电源切换或证明屏幕采集行为。
 
 Windows MSVC 的交叉检查不覆盖真实 WebView2 交互。仍需 Windows x64 验收运行时缺失与重装、资源管理器重启后的托盘恢复、系统登录和切换、真实休眠、屏幕缩放改变、多显示器移动、键盘及读屏器，以及长时间后台资源用量。实测表不代表 Windows 资源占用或正式发布结论。
+
+### 配对和回退复测
+
+在配对拆成验证、确认两步之后，Linux 11 项、Windows GNU 在 Wine 10.0 下 10 项、JS 桥接 5 项通过。新增 `--pair-race` 将隔离渲染进程停在验证和确认之间，完成回环验证后收起窗口再放行，确认没有保存配置。同一表单先拒绝、再试通过后只保存新地址，无明文密钥。真实签名安装未在此测试执行。

@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { launch, artifacts } from './browser.mjs';
+import { latencyChecks } from './latency.mjs';
 
 const dir = resolve(artifacts,'review');
 const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
@@ -260,6 +261,7 @@ try {
     await capture(id,scene,route,[],{forced:true,suffix:'-contrast',size:[400,600]});
   }
   await pathChecks();
+  await latencyChecks(render);
   await verifyFailureAndFocus();
   console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');
 } finally {

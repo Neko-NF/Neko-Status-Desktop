@@ -83,7 +83,7 @@ export function parse(input: unknown): Command {
     case 'withdraw':
       check('item', 'context');
       requireValid(input.item === 'screen' || input.item === 'title' || input.item === 'all'); break;
-    case 'forget':
+    case 'acceptPair': case 'cancelPair': case 'forget':
       check('context'); break;
     case 'settings':
       check('prefs', 'context');

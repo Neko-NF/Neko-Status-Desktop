@@ -68,14 +68,24 @@ struct Control {
     asleep: bool,
     resumes: u64,
     locked: bool,
+    interrupts: u64,
     quitting: bool,
     source: Option<ExitSource>,
+}
+
+impl Control {
+    // The watch channel can merge a lock and a quick unlock. A queued
+    // grant must not cross either boundary, even if both flags are clear.
+    fn admission(self) -> Option<u64> {
+        (!self.asleep && !self.locked && !self.quitting).then_some(self.interrupts)
+    }
 }
 
 type Answer = oneshot::Sender<Reply>;
 struct Request {
     command: Command,
     answer: Answer,
+    admission: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -92,6 +102,7 @@ impl Client {
 
     /// Used by native controls without a second asynchronous executor.
     pub fn submit(&self, command: Command) -> Result<oneshot::Receiver<Reply>, Issue> {
+        let admission = self.control.borrow().admission();
         validate::validate(&command)?;
         let priority = matches!(
             command,
@@ -99,6 +110,7 @@ impl Client {
                 | Command::Withdraw { .. }
                 | Command::Forget { .. }
                 | Command::Cancel {}
+                | Command::CancelPair { .. }
                 | Command::Exit {}
                 | Command::Hide {}
         );
@@ -112,7 +124,11 @@ impl Client {
             return Err(Issue::Busy);
         }
         let (answer, pending) = oneshot::channel();
-        permit.send(Request { command, answer });
+        permit.send(Request {
+            command,
+            answer,
+            admission,
+        });
         Ok(pending)
     }
 
@@ -122,6 +138,9 @@ impl Client {
 
     pub fn suspend(&self, asleep: bool) {
         self.control.send_modify(|c| {
+            if !c.asleep && asleep {
+                c.interrupts = c.interrupts.wrapping_add(1);
+            }
             if c.asleep && !asleep {
                 c.resumes = c.resumes.wrapping_add(1);
             }
@@ -130,7 +149,12 @@ impl Client {
     }
 
     pub fn lock(&self, locked: bool) {
-        self.control.send_modify(|c| c.locked = locked);
+        self.control.send_modify(|c| {
+            if !c.locked && locked {
+                c.interrupts = c.interrupts.wrapping_add(1);
+            }
+            c.locked = locked;
+        });
     }
 
     pub fn quit(&self, source: Option<ExitSource>) {

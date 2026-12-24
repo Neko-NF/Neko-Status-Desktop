@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { active, type Snapshot } from '../shared/model';
 import { place, type Place } from '../shared/view';
 import { Fault } from '../shared/validate';
-import { Engine } from './engine';
+import { Engine, trayLine } from './engine';
 import { deviceIdentity, Sampler, system, viewport } from './platform';
 import { Protocol } from './protocol';
 import { Store } from './store';
@@ -40,6 +40,7 @@ let engine: Engine, win: Win | undefined;
 let task: NodeJS.Timeout | undefined, grace: NodeJS.Timeout | undefined;
 let lastBounds: Rectangle | undefined, restore: Place | undefined;
 let closing = false, asleep = false, ready = false, requested = false, visible = false;
+let pairWindow = false, locked = false;
 let trayText = '';
 
 // A research-only build uses a parent-owned pipe. There are no paths, device
@@ -66,7 +67,9 @@ function quit() {
 function hide() {
   const window = main;
   if (!window || closing) return;
-  engine.cancelPair();
+  // The hide command has already revoked this generation. Reject late IPC
+  // immediately, including the interval before the native visibility event.
+  pairWindow = false;
   if (!tray) { window.minimize(); return; }
   if (!window.isVisible()) return;
   window.hide();
@@ -77,6 +80,19 @@ function hide() {
     grace = setTimeout(() => {
       if (main === window && !window.isVisible() && !window.isDestroyed()) window.destroy();
     }, 20000);
+  }
+}
+
+function canPair() {
+  return pairWindow && !closing && !asleep && !locked && !!main && !main.isDestroyed() &&
+    main.isVisible() && !main.isMinimized() && !main.webContents.isDestroyed() &&
+    !main.webContents.isCrashed() && !main.webContents.isLoadingMainFrame() &&
+    !win?.locked() && powerMonitor.getSystemIdleState(300) !== 'locked';
+}
+
+function publishVisibility() {
+  if (!closing && main && !main.isDestroyed() && !main.webContents.isDestroyed() && !main.webContents.isCrashed()) {
+    main.webContents.send('neko:visibility', pairWindow && !asleep && !locked);
   }
 }
 
@@ -119,7 +135,7 @@ function show() {
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('render-process-gone', () => {
     if (closing || main !== window) return;
-    engine.cancelPair();
+    pairWindow = false;
     void engine.request({ kind: 'pause' });
     window.destroy();
     if (!tray) quit();
@@ -131,8 +147,10 @@ function show() {
   // window. Never keep a credential draft just because the compositor did.
   function availability(open: boolean) {
     if (closing || main !== window || window.isDestroyed()) return;
-    if (!open) engine.cancelPair();
-    window.webContents.send('neko:visibility', open);
+    const revoke = !open && pairWindow;
+    pairWindow = open;
+    if (revoke) engine.cancelPair();
+    publishVisibility();
   }
   window.on('hide', () => availability(false));
   window.on('minimize', () => availability(false));
@@ -140,11 +158,23 @@ function show() {
   window.on('restore', () => availability(true));
   window.on('move', rememberBounds);
   window.on('resize', rememberBounds);
+  // Windows has committed the session end. Do not veto logoff, hide to the
+  // tray or send a user-initiated lifecycle request during system shutdown.
+  window.on('session-end', () => {
+    if (main === window && !closing) {
+      pairWindow = false;
+      void engine.shutdown();
+    }
+  });
   window.on('close', event => {
-    if (!closing) { event.preventDefault(); hide(); }
+    if (!closing) { event.preventDefault(); void engine.request({ kind: 'hide' }); }
   });
   window.on('closed', () => {
-    if (main === window) { main = undefined; visible = false; }
+    if (main !== window) return;
+    main = undefined;
+    visible = false;
+    if (pairWindow && !closing) engine.cancelPair();
+    pairWindow = false;
   });
   window.once('ready-to-show', () => { if (main === window && !closing) window.show(); });
   void window.loadURL(index).catch(() => {
@@ -159,13 +189,8 @@ function show() {
 function reflect(state: Snapshot) {
   if (!tray) return;
   const sharing = active(state.stage);
-  const label = state.stage === 'waiting' ? '连接中断，将重试'
-    : state.stage === 'limited' ? '服务限流，将重试'
-    : state.stage === 'denied' ? '凭据失效，已停发'
-    : state.stage === 'paused' ? '分享已暂停'
-    : state.stage === 'expired' ? '分享已到期'
-    : sharing ? (state.stage === 'confirmed' ? '分享中' : '正在确认') : '只在本机';
-  const line = label + (sharing ? (state.scope.screen ? ' · 允许保护图' : ' · 截图关闭') : '');
+  // Cache the complete line, including prior-client and retry/expiry changes.
+  const line = trayLine(state);
   if (trayText === line) return;
   trayText = line;
   tray.setToolTip('Neko · ' + line);
@@ -187,7 +212,8 @@ function schedule() {
 
 function notify(state: Snapshot) {
   reflect(state);
-  if (main?.isVisible() && !main.isMinimized() && !main.webContents.isLoadingMainFrame()) {
+  if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized() &&
+      !main.webContents.isDestroyed() && !main.webContents.isCrashed() && !main.webContents.isLoadingMainFrame()) {
     main.webContents.send('neko:state', state);
   }
   schedule();
@@ -250,7 +276,7 @@ function start() {
   const updater = new Updater(folder, !!win, state => engine.update(state));
   engine = new Engine({
     now: Date.now, elapsed: () => performance.now(), random: Math.random,
-    windows: !!win, canSave: !!vault, device: identity.device,
+    windows: !!win, canSave: !!vault, canPair, device: identity.device,
     sample(at) {
       const point = sampler.sample(at);
       mark(point.cpu != null && point.used != null ? 'S' : 's');
@@ -284,9 +310,15 @@ function start() {
     reflect(engine.snapshot());
   } catch { tray?.destroy(); tray = undefined; }
 
-  powerMonitor.on('lock-screen', () => engine.interruptCapture());
-  powerMonitor.on('suspend', () => { asleep = true; clearTimeout(task); engine.interruptCapture(); });
-  powerMonitor.on('resume', () => { asleep = false; engine.tick(); schedule(); });
+  powerMonitor.on('lock-screen', () => { locked = true; engine.interruptCapture(); publishVisibility(); });
+  powerMonitor.on('unlock-screen', () => { locked = false; publishVisibility(); });
+  powerMonitor.on('suspend', () => {
+    asleep = true;
+    clearTimeout(task);
+    engine.interruptCapture();
+    publishVisibility();
+  });
+  powerMonitor.on('resume', () => { asleep = false; engine.tick(); schedule(); publishVisibility(); });
   powerMonitor.on('shutdown', () => { void engine.shutdown(); });
   app.on('before-quit', event => {
     if (!closing) { event.preventDefault(); void engine.shutdown(); }

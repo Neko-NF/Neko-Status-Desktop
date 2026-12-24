@@ -43,13 +43,16 @@ export function pairing(s: Snapshot, login: boolean) {
     </form>
     <p class="trust">${icon('lock',16)}<span>只连接你信任的服务。密钥验证会发送设备指纹，服务可能记录访问地址。</span></p>`;
 }
-export function paintPair(s: Snapshot, login: boolean) {
+export function paintPair(s: Snapshot, login: boolean, waiting = false, accepting = false) {
+  const busy = waiting || s.connecting;
   text('disclosure', login ? '用户名、密码、电脑名称和设备指纹会发给此服务，以换取设备密钥。不会保存密码。'
     : '可在该服务的设备管理中找到密钥。已绑定其他设备的密钥不会被接管。');
-  for (const key of ['user','secret','by-key','by-login','endpoint',...(s.canSave ? ['remember'] : [])]) disabled(key, s.connecting);
-  text('connect',s.connecting ? '正在验证…' : '验证并配对');
-  disabled('connect',s.connecting);
-  text('cancel-pair',s.connecting ? '取消验证' : '取消');
+  for (const key of ['user','secret','by-key','by-login','endpoint',...(s.canSave ? ['remember'] : [])]) disabled(key, busy);
+  text('connect',accepting ? '正在完成配对…' : busy ? '正在验证…' : '验证并配对');
+  disabled('connect',busy);
+  text('cancel-pair',busy && !accepting ? '取消验证' : '取消');
+  disabled('cancel-pair',accepting);
+  disabled('back',accepting);
 }
 
 export function scopePage(s: Snapshot, d: Draft) {
@@ -67,10 +70,15 @@ export function scopePage(s: Snapshot, d: Draft) {
     <p class="fine">停发、撤回或退出不会删除服务端已有内容。再次分享需重新核对。</p>`;
 }
 
-export function paintScope(s: Snapshot, d: Draft) {
-  disabled('start', !d.basic || d.context !== s.context || !s.paired || active(s.stage));
+export function paintScope(s: Snapshot, d: Draft, starting = false) {
+  disabled('start', starting || !d.basic || d.context !== s.context || !s.paired || active(s.stage));
+  for (const key of ['basic','until','try-scope']) disabled(key,starting);
+  const label = el('start').querySelector('span')!;
+  const caption = starting ? '正在开启…' : '确认并开始';
+  if (label.textContent !== caption) label.textContent = caption;
+  text('cancel',starting ? '立即停发' : '取消');
   for (const key of ['allow-title','allow-screen']) {
-    disabled(key,!s.windows || !d.basic);
+    disabled(key,starting || !s.windows || !d.basic);
     el<HTMLInputElement>(key).checked = key === 'allow-title' ? d.scope.title : d.scope.screen;
   }
 }
@@ -90,7 +98,7 @@ export function accessPage(s: Snapshot) {
     ${permission('title','应用与窗口标题','可能包括文档名称和使用时段')}
     ${permission('screen','屏幕截图','只允许主屏 16 × 10 保护图')}
     <button class="row-link" data-action="simulate" id="simulate">${icon('shield')}<span class="grow"><b>隐私试算</b><small>${exclusionLine(s.scope)}</small></span>${icon('right',17)}</button>
-    <p class="fine">${s.until ? `分享将在 ${time(s.until)} 停止。` : ''}暂停会立即取消在途操作。已经发出的内容可能仍被服务接收，撤回不能清除对方保存的旧图或记录。</p>`;
+    <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会立即取消在途操作。已经发出的内容可能仍被服务接收，撤回不能清除对方保存的旧图或记录。</p>`;
 }
 
 // The sample contains only a desk, notes and a blank mail window drawn here.

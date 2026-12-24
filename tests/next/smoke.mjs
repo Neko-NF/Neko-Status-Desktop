@@ -27,11 +27,27 @@ const command = (w,c) => w.evaluate(cmd => window.neko.request(cmd),c);
 const click = (w,id) => w.locator('#' + id).click();
 const panel = (w,id) => w.waitForSelector('[data-page="' + id + '"]');
 const stage = (w,name) => w.waitForSelector('#scene[data-stage="' + name + '"]');
+async function shown(w) {
+  // The renderer may paint before ready-to-show and may report a visible
+  // document while hidden. Check the native window associated with this page.
+  const owner = await current.browserWindow(w);
+  try {
+    const deadline = Date.now() + 6000;
+    while (!await owner.evaluate(win => !win.isDestroyed() && win.isVisible() && !win.isMinimized() &&
+      !win.webContents.isDestroyed() && !win.webContents.isLoadingMainFrame())) {
+      assert.ok(Date.now() < deadline,'native window did not become visible');
+      await wait(25);
+    }
+    await w.waitForFunction(() => document.readyState === 'complete' && document.visibilityState === 'visible',
+      null,{polling:50});
+  } finally { await owner.dispose(); }
+}
 const ready = async w => {
   w.setDefaultTimeout(6000);
   w.on('pageerror',e=>errors.push(e.name));
   w.on('console',m=>{if(m.type()==='error') errors.push('renderer error');});
   await w.waitForSelector('#title');
+  await shown(w);
 };
 async function launch(args = []) {
   const launchOptions = packaged ? {executablePath,args} : {args:[resolve('dist/next'),...args]};
@@ -47,7 +63,7 @@ async function quit(app,w) {
   await stopped;
   current = undefined;
 }
-async function hideAndRestore(app,w,release = false) {
+async function hideAndRestore(app,w,release = false,whileHidden) {
   await w.keyboard.press('Control+w');
   const limit = Date.now() + 3000;
   while (await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(x=>x.isVisible()))) {
@@ -56,6 +72,7 @@ async function hideAndRestore(app,w,release = false) {
   }
   // Chromium in an automated session can still call a hidden page visible.
   await w.waitForFunction(() => !document.getElementById('secret'), null, {polling:60});
+  if (whileHidden) await whileHidden();
   if (release) {
     await w.waitForEvent('close',{timeout:28000});
     assert.equal(await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().length),0);
@@ -63,8 +80,69 @@ async function hideAndRestore(app,w,release = false) {
   const onOpen = release ? app.waitForEvent('window') : null;
   await app.evaluate(({app}) => {app.emit('second-instance');});
   if (release) { w = await onOpen; await ready(w); }
-  await w.waitForFunction(() => !document.hidden);
+  else await shown(w);
   return w;
+}
+
+// Exercise the real, isolated preload and main process, deliberately stopping
+// between the two IPC calls that the normal Pair form performs in sequence.
+async function pairingBoundaries(app,w) {
+  await panel(w,'home');
+  await shown(w);
+  const before = await profile();
+  const read = async () => (await command(w,{kind:'read'})).state;
+  const verify = context => command(w,{kind:'pair',context,endpoint:service.origin,
+    method:'key',user:'',secret:service.key,remember:false});
+  const accept = context => command(w,{kind:'acceptPair',context});
+  const initial = await read();
+  const pending = await verify(initial.context);
+  if (pending.issue) {
+    const blocked = await app.evaluate(({powerMonitor}) => powerMonitor.getSystemIdleState(300) === 'locked');
+    assert.fail('Visible pairing was rejected (' + pending.issue + ', desktop locked=' + blocked + ')');
+  }
+  assert.equal(pending.state.context,initial.context);
+  assert.equal(pending.state.connecting,true);
+  assert.equal(pending.state.paired,false);
+  assert.equal(pending.state.endpoint,initial.endpoint);
+  assert.equal(await profile(),before);
+  const count = requests.length;
+  await hideAndRestore(app,w,false,async () => {
+    const hidden = await read();
+    assert.ok(hidden.context > initial.context);
+    assert.equal(hidden.connecting,false);
+    assert.equal((await accept(initial.context)).issue,'stale');
+    assert.equal((await accept(hidden.context)).issue,'busy');
+    assert.equal((await verify(hidden.context)).issue,'cancelled');
+    assert.equal(requests.length,count);
+  });
+  assert.equal((await accept(initial.context)).issue,'stale');
+  assert.equal((await read()).paired,false);
+
+  // Synthetic power events affect only this Electron process, never the
+  // workstation or the surrounding test runner's desktop session.
+  for (const [pause,wake] of [['lock-screen','unlock-screen'],['suspend','resume']]) {
+    const current = await read();
+    await click(w,'primary-action');
+    await panel(w,'pair');
+    await w.fill('#secret','ephemeral-input');
+    assert.equal((await verify(current.context)).issue,undefined);
+    const total = requests.length;
+    await app.evaluate(({powerMonitor},event) => { powerMonitor.emit(event); },pause);
+    try {
+      await w.waitForFunction(() => !document.getElementById('secret'));
+      const locked = await read();
+      assert.equal(locked.connecting || locked.paired,false);
+      assert.equal((await accept(current.context)).issue,'stale');
+      assert.equal((await verify(locked.context)).issue,'cancelled');
+      assert.equal(requests.length,total);
+    } finally {
+      await app.evaluate(({powerMonitor},event) => { powerMonitor.emit(event); },wake);
+    }
+    await panel(w,'home');
+    assert.equal((await accept(current.context)).issue,'stale');
+  }
+  assert.equal(service.counts.reports,0);
+  assert.equal(await profile(),before);
 }
 async function pair(w,login) {
   await w.keyboard.press('Control+Enter');
@@ -139,6 +217,8 @@ try {
   await click(w,'primary-action');
   assert.equal(await w.inputValue('#secret'),'');
   await w.keyboard.press('Escape');
+  await pairingBoundaries(app,w);
+  console.log('Two-stage pairing, native hide, synthetic lock/suspend and stale IPC rejection passed');
   await pair(w,false);
   assert.equal(service.counts.reports,0);
   await w.keyboard.press('Control+Enter');
@@ -219,6 +299,29 @@ try {
   assert.equal(service.counts.exits,1);
   assert.deepEqual(errors,[]);
   console.log('Background launch, settings restoration and no automatic sharing passed');
+
+  // This emits one local BrowserWindow event. It never requests a system
+  // logoff and cannot address any process outside this isolated instance.
+  const session = await launch(['--background']);
+  await session.evaluate(async ({app}) => app.whenReady());
+  const recalled = session.waitForEvent('window');
+  await session.evaluate(({app}) => { app.emit('second-instance'); });
+  w = await recalled;
+  await ready(w);
+  await pair(w,false);
+  await begin(w);
+  await stage(w,'confirmed');
+  const stopped = session.waitForEvent('close',{timeout:9000});
+  await session.evaluate(({BrowserWindow}) => {
+    const owners = BrowserWindow.getAllWindows().filter(win => win.isVisible());
+    if (owners.length !== 1) throw new Error('expected the recalled window only');
+    setImmediate(() => owners[0].emit('session-end'));
+  });
+  await stopped;
+  current = undefined;
+  assert.equal(service.counts.exits,1);
+  assert.deepEqual(errors,[]);
+  console.log('Session end on a recalled sharing window exits without lifecycle traffic');
 } finally {
   if (current) {
     const proc = current.process();
