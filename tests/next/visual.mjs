@@ -190,6 +190,9 @@ try {
       await capture(name,name,'home',['屏幕截图'],{theme:name==='images'?'dark':'light',size:[width,height],suffix:'-'+width});
     }
   }
+  for (const height of [580,581,582,600,601]) {
+    await capture('overnight','overnight','home',['已过期','本次结果未知'],{size:[360,height],suffix:'-'+height});
+  }
   for (const dpr of [1,1.25,1.5,2]) {
     for (const [id,scene,route] of [['read','protected','home'],['scope','ready','primary-action'],['pair','first','primary-action'],['test','daily','secondary simulate']]) {
       await capture(id,scene,route,[],{size:compact,dpr,suffix:'-'+String(dpr*100)});

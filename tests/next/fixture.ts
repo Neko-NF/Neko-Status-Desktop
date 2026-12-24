@@ -64,6 +64,11 @@ function scenario(kind: string) {
         entry(6,{at:at-193000,acknowledgedAt:at-192000}),
         ...Array.from({length:10},(_,i) => entry(i+7)),
       ]; break;
+    case 'overnight':
+      scenario('offline');
+      state.lastAck = at - 86400000;
+      state.receipts = [state.receipts[0]!, entry(1, {at:state.lastAck-1000,acknowledgedAt:state.lastAck})];
+      break;
     case 'stale': state.samples.forEach(row => row.at -= 60000); state.lastAck = at-119000; break;
     case 'unavailable':
       for (const x of state.samples.slice(-12)) Object.assign(x,{cpu:null,ac:null,battery:null});

@@ -586,7 +586,7 @@ kbd { padding: 3px 7px; background: var(--field); border: 1px solid var(--edge);
   .advised .metrics { padding-block: 8px; }
   .advised .scope-line { min-height: 26px; }
 }
-@media (max-height: 580px) {
+@media (max-height: 600px) {
   .scope { display: flex; flex-direction: column; }
   .scope .overline { order: -2; }
   .scope #line-screen { order: -1; }
