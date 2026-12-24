@@ -141,7 +141,7 @@ function markup(): string {
 
 // Give overflowing reading panes a real Tab stop. Arrow and Page keys then
 // reach all entries even when there are no links in the scrollable text.
-const scrollWatch = new ResizeObserver(() => {
+function syncReadingStops() {
   for (const id of ['content','side-journal']) {
     const pane = document.getElementById(id);
     if (!pane) continue;
@@ -150,7 +150,8 @@ const scrollWatch = new ResizeObserver(() => {
     if (id === 'content') pane.setAttribute('aria-labelledby','title');
     else pane.setAttribute('aria-label','最近的发送');
   }
-});
+}
+const scrollWatch = new ResizeObserver(syncReadingStops);
 
 function mount(last?: Back) {
   scrollWatch.disconnect();
@@ -164,6 +165,9 @@ function mount(last?: Back) {
     void preview();
   }
   paint();
+  // The first Tab may arrive before the first ResizeObserver callback.
+  // Measure now on navigation, and let the observer handle later resizes.
+  syncReadingStops();
   const scroll = el('content');
   if (last) scroll.scrollTop = last.offset;
   const prior = last?.focus ? document.getElementById(last.focus) : null;
@@ -201,6 +205,7 @@ function paint() {
     setButton('finish-trial',linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
   }
   if ((lastFocus === 'quick-pause' && !live) || (lastFocus === 'retry' && s.stage !== 'waiting')) {
+    syncReadingStops();
     el('title').focus({preventScroll:true});
   }
   // A single visible-only wake-up makes stalled samples visibly stale, even

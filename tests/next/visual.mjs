@@ -158,6 +158,14 @@ async function verifyFailureAndFocus() {
     assert.equal(await p.getByRole('button',{name:'撤回屏幕截图'}).count(),1);
     assert.equal(await p.getByRole('button',{name:'撤回应用与窗口标题'}).count(),1);
     await p.keyboard.press('Escape');
+    // Read immediately, before style observers or another animation frame.
+    const firstStop = await p.evaluate(() => {
+      document.getElementById('last').click();
+      const pane = document.getElementById('content');
+      return [pane.scrollHeight > pane.clientHeight, pane.tabIndex, pane.getAttribute('role')];
+    });
+    assert.deepEqual(firstStop,[true,0,'region']);
+    await p.keyboard.press('Escape');
     await p.click('#last');
     await p.focus('#quick-pause');
     await p.keyboard.press('Enter');

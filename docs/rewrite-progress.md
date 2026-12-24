@@ -95,3 +95,4 @@
 - [本地真实服务](rewrite/server.md)上 Rust 与比较版分别走过两次报告、一次截图和撤回后的无图报告。Rust 网络模块拆分前后均通过八项持久化断言。用户提供的服务端代码未改动。
 - `8b469db` 的[便携包进程测试](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51638670745/job/159615658919)已在 Windows 托管机上成功。此项直接运行打包的 Electron 对照版，不能替代用户 Windows 会话的托盘、系统缩放和长期资源验收。下一步把 Rust 事件循环、定时分享与两个宿主联合验证。
 - 在 Electron 比较版复现相同的备份回退问题。Linux 注入重命名失败，Windows Node 22 + Wine 中用 `CreateFileW` 占用测试文件。两个场景修复前各 35 通过、2 失败，修正后分别 37 通过。独立复跑 106 项、类型检查和整个窗口冒烟流程成功。Rust release 内核构建已通过。
+- [远端 Rust](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51639245384) Linux 和 Windows 原生 MSVC 的全套内核检查、release 编译成功。[窗口测试](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51639245625) 在 Windows 便携包通过，Linux Chrome 发现过快按 Tab 会跳过分享记录。禁用布局观察复现，滚动区存在但焦点跳到返回。改在装入时同步设置滚动区语义，并添加同一点击事件内的检查。已复跑 109 个场景、60 次 axe、立即取值与真实点击、Page Down。
