@@ -1140,6 +1140,8 @@ app.whenReady().then(async () => {
   if (STARTUP_PAGE) {
     configStore.set('lastPage', 'page-activity');
   }
+  // Reserve before the window or an asynchronous startup gate can accept a stop.
+  const armAutoStart = statusService.prepareAutoStart();
   setupIPC();
   const shouldAutoDownload = configStore.get('autoDownload') === true;
   const pendingInstall = configStore.get('pendingInstall');
@@ -1248,9 +1250,7 @@ app.whenReady().then(async () => {
     }, delayMs);
   }
   // Launching a window at sign-in does not grant permission to start reporting.
-  if (configStore.get('enableAutoServiceStart') === true && configStore.get('deviceKey')) {
-    statusService.startAfter(isAutoStart ? configStore.get('startupDelayMs') || 5000 : 1500);
-  }
+  armAutoStart?.(isAutoStart ? configStore.get('startupDelayMs') || 5000 : 1500);
 
   // 首屏完成后再补一次后台检查：启动门禁失败或开发模式跳过安装时，仍可提示用户。
   setTimeout(async () => {

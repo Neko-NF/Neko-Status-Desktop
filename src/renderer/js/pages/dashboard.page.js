@@ -288,45 +288,8 @@
     },
 
     bindEvents() {
-      this.bindReportToggleDemo();
+      // Only ServicePage owns reporting. A local timer cannot confirm a stop.
       this.bindLayoutEditor();
-    },
-
-    bindReportToggleDemo() {
-      const reportToggleBtn = $('reportToggleBtn');
-      const deviceStatusDot = $('deviceStatusDot');
-      if (!reportToggleBtn || reportToggleBtn.dataset.dashboardBound === '1') return;
-      reportToggleBtn.dataset.dashboardBound = '1';
-
-      let isReporting = true;
-      reportToggleBtn.addEventListener('click', () => {
-        if (reportToggleBtn.classList.contains('btn-pending')) return;
-
-        if (isReporting) {
-          reportToggleBtn.className = 'status-toggle-btn btn-pending';
-          window._nekoUIHelpers?.setButtonBusy?.(reportToggleBtn, true, { label: '停止中…' });
-
-          setTimeout(() => {
-            window._nekoUIHelpers?.setButtonBusy?.(reportToggleBtn, false);
-            isReporting = false;
-            reportToggleBtn.className = 'status-toggle-btn btn-start';
-            reportToggleBtn.innerHTML = '<i class="ph ph-play-circle"></i> 开始上报';
-            deviceStatusDot?.classList.add('error');
-          }, 800);
-          return;
-        }
-
-        reportToggleBtn.className = 'status-toggle-btn btn-pending';
-        window._nekoUIHelpers?.setButtonBusy?.(reportToggleBtn, true, { label: '连接中…' });
-
-        setTimeout(() => {
-          window._nekoUIHelpers?.setButtonBusy?.(reportToggleBtn, false);
-          isReporting = true;
-          reportToggleBtn.className = 'status-toggle-btn btn-stop';
-          reportToggleBtn.innerHTML = '<i class="ph ph-stop-circle"></i> 停止上报';
-          deviceStatusDot?.classList.remove('error');
-        }, 1200);
-      });
     },
 
     bindLayoutEditor() {

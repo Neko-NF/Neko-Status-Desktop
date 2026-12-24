@@ -64,6 +64,7 @@
     _inited: false,
     _deps: defaultDeps(),
     _healthScrollFx: null,
+    _stopGeneration: 0,
 
     init(deps = {}) {
       if (this._inited) return;
@@ -118,14 +119,18 @@
         const btn = $('reportToggleBtn');
         if (!btn || btn.classList.contains('btn-pending')) return;
 
-        const running = await this.service()?.isRunning?.();
+        // An explicit stop must never turn into a start while status is changing.
+        const running = btn.classList.contains('btn-stop');
+        if (!running && !btn.classList.contains('btn-start')) return;
+        if (running) this._stopGeneration++;
+        const generation = this._stopGeneration;
         btn.className = 'status-toggle-btn btn-pending';
         window._nekoUIHelpers?.setButtonBusy?.(btn, true, { label: running ? '停止中…' : '连接中…' });
         let finalRunning = !!running;
 
         try {
           if (running) {
-            const result = await this.service()?.stop?.();
+            const result = await this.service().stop();
             finalRunning = result && typeof result.isRunning === 'boolean' ? result.isRunning : false;
             this.log('INFO', '已手动停止上报服务');
             this.notice('上报服务已停止', 'info', 2000);
@@ -134,6 +139,7 @@
           }
 
           const cfg = await this.config()?.getAll?.();
+          if (generation !== this._stopGeneration) return;
           if (!cfg?.deviceKey) {
             this.log('WARN', '请先在配置中填写设备密钥，再启动上报服务');
             this.notice('请先配置设备密钥', 'warn', 3000);
@@ -141,8 +147,10 @@
             return;
           }
 
-          const result = await this.service()?.start?.();
+          const result = await this.service().start();
+          if (generation !== this._stopGeneration) return;
           finalRunning = result && typeof result.isRunning === 'boolean' ? result.isRunning : true;
+          if (!finalRunning) throw new Error('上报服务未启动');
           this.log('INFO', '已手动启动上报服务');
           this.notice('上报服务已启动', 'success', 2000);
           this._deps.applyServiceState(finalRunning);
@@ -204,13 +212,10 @@
       });
 
       $('btnStopReporter')?.addEventListener('click', async () => {
-        const running = await this.service()?.isRunning?.();
-        if (!running) {
-          this.notice('上报服务未在运行', 'info', 2000);
-          return;
-        }
+        // A queued launch is cancellable even before the first report.
+        this._stopGeneration++;
         try {
-          await this.service()?.stop?.();
+          await this.service().stop();
           this.log('INFO', '已手动停止上报服务');
           this.notice('上报服务已停止', 'info', 2000);
         } catch (error) {

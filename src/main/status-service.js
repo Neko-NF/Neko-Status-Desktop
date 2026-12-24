@@ -171,13 +171,43 @@ class StatusService {
     }, Math.max(0, delayMs));
   }
 
+  _clearDelayedStart() {
+    if (this._delayedStart?.timer != null) clearTimeout(this._delayedStart.timer);
+    this._delayedStart = null;
+  }
+
+  cancelAutoStart() {
+    if (this._delayedStart?.automatic) this._clearDelayedStart();
+  }
+
+  prepareAutoStart() {
+    return this._prepareDelayedStart(true);
+  }
+
   startAfter(delayMs) {
-    if (this._isRunning) return;
-    clearTimeout(this._delayedStart);
+    this._prepareDelayedStart(false)?.(delayMs);
+  }
+
+  _prepareDelayedStart(automatic) {
+    if (this._isRunning || (automatic && this._delayedStart)) return;
     const generation = this._generation;
-    this._delayedStart = setTimeout(() => {
-      if (generation === this._generation) this.start();
-    }, delayMs);
+    const session = automatic ? configStore.sessionGeneration : null;
+    const authorized = () => !automatic || (Number.isSafeInteger(session)
+      && session === configStore.sessionGeneration
+      && configStore.get('enableAutoServiceStart') === true && !!configStore.get('deviceKey'));
+    if (!authorized()) return;
+    this._clearDelayedStart();
+    const pending = { automatic, timer: null };
+    this._delayedStart = pending;
+    return delayMs => {
+      // Stop, manual start or a revoked launch may precede the timer itself.
+      if (this._delayedStart !== pending || pending.timer !== null) return;
+      pending.timer = setTimeout(() => {
+        if (this._delayedStart !== pending) return;
+        this._delayedStart = null;
+        if (generation === this._generation && authorized()) this.start();
+      }, delayMs);
+    };
   }
 
   invalidateReport() {
@@ -187,8 +217,7 @@ class StatusService {
 
   /** 启动上报服务 */
   start() {
-    clearTimeout(this._delayedStart);
-    this._delayedStart = null;
+    this._clearDelayedStart();
     if (this._isRunning || configStore.sessionGeneration === null) return;
     this._isRunning = true;
     this._startedAt = Date.now();
@@ -213,8 +242,7 @@ class StatusService {
   stop(finalState = 'stopped') {
     ++this._generation;
     this.invalidateReport();
-    clearTimeout(this._delayedStart);
-    this._delayedStart = null;
+    this._clearDelayedStart();
     this._isRunning = false;
     if (this._timer) {
       clearTimeout(this._timer);

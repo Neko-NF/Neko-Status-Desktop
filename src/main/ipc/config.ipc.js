@@ -51,6 +51,10 @@ function registerConfigIpc(services) {
     if (keys.some(key => !validateConfigKeyPayload(key).ok || isPrivate(key) || MANAGED_KEYS.has(key))) {
       return createIpcError('INVALID_CONFIG_KEY', '保留的配置字段');
     }
+    // Revoke a pending launch before the first await, even if persistence fails.
+    if (Object.hasOwn(values, 'enableAutoServiceStart') && values.enableAutoServiceStart !== true) {
+      statusService?.cancelAutoStart?.();
+    }
     if (Object.hasOwn(values, 'uiAppearanceProfile')) {
       if (!['classic', 'quiet'].includes(values.uiAppearanceProfile)) {
         return createIpcError('INVALID_APPEARANCE_PROFILE', 'uiAppearanceProfile must be classic or quiet');
