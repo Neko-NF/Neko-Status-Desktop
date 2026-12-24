@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="data:,">
+  <title>Neko · 分享底片 · 离线原型 B</title>
+  <link href="incident.css" rel="stylesheet">
+  <script defer src="incident.js"></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="mark" viewBox="0 0 30 30">
+      <path fill="currentColor" stroke="none" d="M1 4.2A2.2 2.2 0 0 1 4.8 2.7l5 5h10.4l5-5A2.2 2.2 0 0 1 29 4.2V17a11 11 0 0 1-11 11h-6A11 11 0 0 1 1 17Z"/>
+      <path stroke="var(--paper)" stroke-width="2.4" d="M9.5 14v5m11-5v5"/>
+    </symbol>
+    <symbol id="tray" viewBox="0 0 24 24"><path d="M3 15v4h18v-4M12 4v11m-5-5 5 5 5-5"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="3.6" d="M7.8 5v14m8.4-14v14"/></symbol>
+    <symbol id="resume" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></symbol>
+    <symbol id="offline" viewBox="0 0 24 24"><path d="M2 2l20 20M2 9a15 15 0 0 1 3-2m4-2q7-1.4 13 4M5 13q2-2.3 5-2.7m5 .1c1 .3 2.4.9 4 2.6M9 17q2.7-2.5 6-.1m-3 3.4h.01"/></symbol>
+    <symbol id="okay" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m7.8 12.3 3 3 5.8-6.2"/></symbol>
+    <symbol id="retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-1.2 5M20 5v6h-6"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="device" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></symbol>
+    <symbol id="frame" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4"/><circle cx="12" cy="12" r="4"/></symbol>
+    <symbol id="caption" viewBox="0 0 24 24"><path d="M3.5 8V5h17v3M12 5v14m-4 0h8"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.1M7 16.5h.1"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+    <symbol id="compare" viewBox="0 0 24 24"><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-4M12 2v20"/></symbol>
+  </svg>
+  <div class="workbench">
+    <main id="app" aria-label="分享底片">
+      <header class="chrome">
+        <span class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Neko</span>
+        <span class="pc-name">书房电脑</span>
+        <button class="quiet" id="hide"><svg aria-hidden="true"><use href="#tray"/></svg>收进托盘</button>
+      </header>
+
+      <div class="inside">
+        <section class="current" aria-label="当前分享权限">
+          <div>
+            <h1 id="headline"></h1>
+            <p id="rule"></p>
+          </div>
+          <div class="actions">
+            <button class="primary" id="pause-now"></button>
+            <button class="line" id="permissions">检查与撤回</button>
+          </div>
+        </section>
+        <section class="status" id="status" aria-label="最近一次上报">
+          <div id="connection" role="status" aria-atomic="true"></div>
+          <button id="retry-now" class="line"><svg aria-hidden="true"><use href="#retry"/></svg>立即重连</button>
+        </section>
+
+        <section aria-labelledby="film-title" id="history">
+          <div class="history-bar">
+            <h2 id="film-title">分享底片</h2>
+            <span class="history-guide">选中一列核对内容，按次排列，间隔不等</span>
+            <div class="motion">
+              <button class="small" id="older" aria-label="上一次"><svg aria-hidden="true"><use href="#left"/></svg></button>
+              <button class="small" id="newer" aria-label="下一次"><svg aria-hidden="true"><use href="#right"/></svg></button>
+              <button id="latest" class="quiet">最新</button>
+            </div>
+          </div>
+          <div class="film" id="film">
+            <div class="row-labels" aria-hidden="true">
+              <span>记录时间</span>
+              <span><svg><use href="#frame"/></svg>整屏截图</span>
+              <span><svg><use href="#caption"/></svg>窗口标题</span>
+              <span><svg><use href="#device"/></svg>设备状态</span>
+              <span><svg><use href="#server"/></svg>服务器</span>
+            </div>
+            <div class="strip" role="radiogroup" id="strip" aria-label="按时间选择上报记录"></div>
+          </div>
+          <div class="receipt">
+            <div id="details" aria-live="polite" aria-atomic="true"></div>
+            <button class="line" id="trial"><svg aria-hidden="true"><use href="#compare"/></svg><span>试算撤回截图</span></button>
+          </div>
+        </section>
+
+        <section id="empty" aria-label="尚未分享" hidden>
+          <svg aria-hidden="true"><use href="#lock"/></svg>
+          <div>
+            <h2 id="empty-title">还没有分享记录</h2>
+            <p>可用虚构的「私人笔记」试一次分享，查看哪些内容会留在本机。这里不会读取屏幕或连接服务器。</p>
+          </div>
+        </section>
+      </div>
+      <footer class="local">
+        <span><svg aria-hidden="true"><use href="#device"/></svg>本机观测 <time id="clock"></time></span>
+        <span>CPU <b>26%</b></span><span>内存 <b>9.4 / 16.0 GB</b></span><span>电源已连接</span>
+      </footer>
+    </main>
+
+    <div id="traymode" hidden>
+      <div class="mini">
+        <button class="open" id="open-app">
+          <svg aria-hidden="true"><use href="#mark"/></svg>
+          <span><b id="tray-label"></b><small id="tray-description"></small></span>
+          <svg aria-hidden="true"><use href="#right"/></svg>
+        </button>
+        <button class="line" id="tray-pause">暂停全部分享</button>
+      </div>
+    </div>
+    <aside id="lab" aria-label="原型演示控制">
+      <span>原型 B <span>·</span> 合成数据，未联网</span>
+      <div class="examples" role="group" aria-label="载入演示场景">
+        <button data-scene="online">日常</button>
+        <button data-scene="offline">断网</button>
+        <button data-scene="fresh">首次</button>
+      </div>
+      <label>外观
+        <select id="theme">
+          <option value="auto">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+    </aside>
+  </div>
+
+  <dialog id="access" aria-labelledby="dialog-title" aria-describedby="dialog-intro">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button id="dismiss" class="quiet" aria-label="关闭"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+    </div>
+    <p id="dialog-intro"></p>
+    <div class="consent">
+      <label><input type="checkbox" id="allow-state">
+        <span>设备、电源与前台活动<small>包含设备凭据、指纹、会话和版本。敏感应用隐藏标题，其他应用可能发送标题、进程名和图标。CPU 与内存仅本机可见。</small></span>
+      </label>
+      <label><input type="checkbox" id="allow-screen">
+        <span>整屏截图<small>「私人笔记」画面模糊，处理失败即拦截。其他画面可能原样发送。</small></span>
+      </label>
+    </div>
+    <table>
+      <caption id="preview-title"></caption>
+      <thead><tr><th scope="col">内容</th><th scope="col" id="old-time"></th><th scope="col" id="new-time"></th></tr></thead>
+      <tbody id="preview"></tbody>
+    </table>
+    <p id="effect" aria-live="polite"></p>
+    <p class="other">窗口缩略图、关注、诊断和推流均未启用。此操作无法删除服务器已有的记录。</p>
+    <div class="dialog-actions">
+      <button class="quiet" id="dialog-pause">立即暂停</button>
+      <button class="line" id="cancel">取消</button>
+      <button class="primary" id="commit"></button>
+    </div>
+  </dialog>
+</body>
+</html>

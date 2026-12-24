@@ -11,9 +11,11 @@ use std::{
     ffi::c_void,
     fs::File,
     io::{Read, Write},
-    os::windows::io::FromRawHandle,
+    os::windows::io::{AsRawHandle, FromRawHandle},
     ptr,
     sync::{atomic::Ordering, Arc},
+    thread,
+    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -28,10 +30,10 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::PIPE_ACCESS_DUPLEX,
     System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
+    System::IO::CancelSynchronousIo,
 };
 
 const MAX_FRAME: usize = 64 * 1024;
@@ -122,7 +124,12 @@ fn current_user_pipe_security() -> std::io::Result<PipeSecurity> {
     unsafe {
         CloseHandle(token);
     }
-    let token_user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
+    if buffer.len() < std::mem::size_of::<TOKEN_USER>() {
+        return Err(std::io::Error::other("incomplete token information"));
+    }
+    // SAFETY: GetTokenInformation filled a TOKEN_USER and its SID. The byte
+    // vector need not be aligned as a TOKEN_USER and stays live through conversion.
+    let token_user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read_unaligned() };
     let mut sid_text = ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_text) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -184,6 +191,32 @@ fn write_reply(file: &mut File, reply: &Reply) -> std::io::Result<()> {
     file.flush()
 }
 
+fn wait_for_client<T>(state: &RuntimeState, operation: impl FnOnce() -> T) -> Option<T> {
+    // Pair with the shutdown swap and finish_pipe_server. A waiter either sees
+    // shutdown before starting I/O or is visible to the cancelling thread.
+    state.pipe_waiting.store(true, Ordering::SeqCst);
+    let result = (!state.shutdown.load(Ordering::SeqCst)).then(operation);
+    state.pipe_waiting.store(false, Ordering::SeqCst);
+    result
+}
+
+pub fn finish_pipe_server(state: &RuntimeState, worker: thread::JoinHandle<()>) {
+    // Give a shutdown reply time to reach its reader. A disconnected or
+    // stalled peer must not keep this process alive. Only the pipe operations
+    // set pipe_waiting, never profile writes or credential cleanup.
+    let grace = std::time::Instant::now();
+    while !worker.is_finished() {
+        if grace.elapsed() >= Duration::from_millis(200)
+            && state.pipe_waiting.load(Ordering::SeqCst)
+        {
+            // SAFETY: the join handle owns this thread handle until join below.
+            unsafe { CancelSynchronousIo(worker.as_raw_handle()) };
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = worker.join();
+}
+
 pub fn run_pipe_server(state: Arc<RuntimeState>) {
     while state.should_run() {
         let name = wide(pipe_name());
@@ -210,21 +243,26 @@ pub fn run_pipe_server(state: Arc<RuntimeState>) {
             std::thread::sleep(std::time::Duration::from_secs(1));
             continue;
         }
-        let connected = unsafe {
-            ConnectNamedPipe(handle, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
-        };
-        if !connected {
+        // SAFETY: ownership transfers exactly once, including failed connections.
+        let mut file = unsafe { File::from_raw_handle(handle as _) };
+        let connected = wait_for_client(&state, || {
+            // SAFETY: this is a synchronous pipe owned by file for the entire call.
             unsafe {
-                DisconnectNamedPipe(handle);
+                ConnectNamedPipe(handle, ptr::null_mut()) != 0
+                    || GetLastError() == ERROR_PIPE_CONNECTED
             }
+        });
+        if connected != Some(true) {
             continue;
         }
         state.client_connected.store(true, Ordering::Relaxed);
-        let mut file = unsafe { File::from_raw_handle(handle as _) };
         while state.should_run() {
-            let Ok(bytes) = read_frame(&mut file) else {
+            let Some(Ok(bytes)) = wait_for_client(&state, || read_frame(&mut file)) else {
                 break;
             };
+            if !state.should_run() {
+                break;
+            }
             let parsed: Result<Command, _> = serde_json::from_slice(&bytes);
             let reply = match parsed {
                 Ok(command) if command.protocol_version == 1 => handle_command(&state, command),
@@ -237,7 +275,12 @@ pub fn run_pipe_server(state: Arc<RuntimeState>) {
                     data: json!({"code":"INVALID_COMMAND","message":error.to_string()}),
                 },
             };
-            if write_reply(&mut file, &reply).is_err() {
+            // A synchronous flush can wait for the client to drain the pipe.
+            // Mark only the pipe call, including the final shutdown response.
+            state.pipe_waiting.store(true, Ordering::SeqCst);
+            let sent = write_reply(&mut file, &reply);
+            state.pipe_waiting.store(false, Ordering::SeqCst);
+            if sent.is_err() {
                 break;
             }
         }
@@ -245,7 +288,7 @@ pub fn run_pipe_server(state: Arc<RuntimeState>) {
         state.tray_claimed.store(false, Ordering::Relaxed);
         let background = state.profile.read().unwrap().background_enabled;
         if !background {
-            state.shutdown.store(true, Ordering::Relaxed);
+            crate::network::request_shutdown(&state);
         }
     }
 }
@@ -313,19 +356,8 @@ fn handle_command(state: &Arc<RuntimeState>, command: Command) -> Reply {
                 data: json!({"claimed":false}),
             }
         }
-        "pause" => {
-            state.paused.store(true, Ordering::Relaxed);
-            state.config_changed();
-            state.receiver_changed();
-            Reply {
-                ok: true,
-                data: status_json(state),
-            }
-        }
-        "resume" => {
-            state.paused.store(false, Ordering::Relaxed);
-            state.config_changed();
-            state.receiver_changed();
+        "pause" | "resume" => {
+            state.set_paused(command.command == "pause");
             Reply {
                 ok: true,
                 data: status_json(state),
@@ -337,9 +369,7 @@ fn handle_command(state: &Arc<RuntimeState>, command: Command) -> Reply {
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("session");
-            state.shutdown.store(true, Ordering::Relaxed);
-            let previous = state.profile.read().unwrap().clone();
-            crate::network::send_terminal_presence_best_effort(&previous);
+            crate::network::request_shutdown(state);
             if revokes_identity(reason) {
                 let mut profile = state.profile.write().unwrap();
                 clear_activity_identity(&mut profile);
@@ -521,12 +551,15 @@ fn provision(state: &Arc<RuntimeState>, payload: Value) -> Reply {
             state.receiver_changed();
         }
     }
-    drop(current_profile);
     if identity_changed || token_changed {
         state.reset_network_health(&next);
+        if identity_changed {
+            crate::network::purge_private_cache(&current);
+        }
     } else {
         state.sync_profile_switch_health(&current, &next);
     }
+    drop(current_profile);
     let _ = crate::startup::sync_autostart(&state.profile.read().unwrap());
     Reply {
         ok: true,
@@ -636,6 +669,52 @@ mod tests {
     };
     use serde_json::{json, Value};
     use std::sync::{atomic::Ordering, Arc};
+
+    #[test]
+    fn shutdown_joins_a_reader_without_waiting_for_the_peer_to_disconnect() {
+        use std::{
+            fs::File,
+            os::windows::io::FromRawHandle,
+            ptr,
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        let (mut reader, mut writer) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: local, non-inherited anonymous pipe. Both endpoints have one owner.
+        let (mut reader, writer) = unsafe {
+            assert_ne!(CreatePipe(&mut reader, &mut writer, ptr::null(), 0), 0);
+            (File::from_raw_handle(reader), File::from_raw_handle(writer))
+        };
+        let state = Arc::new(RuntimeState::new(AgentProfile::default()));
+        let copy = state.clone();
+        let (started, ready) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            super::wait_for_client(&copy, || {
+                started.send(()).unwrap();
+                let _ = super::read_frame(&mut reader);
+            });
+        });
+        let (release, wait) = mpsc::channel();
+        let peer = thread::spawn(move || {
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+            drop(writer);
+        });
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let start = Instant::now();
+        crate::network::request_shutdown(&state);
+        super::finish_pipe_server(&state, worker);
+        let elapsed = start.elapsed();
+        let _ = release.send(());
+        peer.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "pipe shutdown took {elapsed:?}"
+        );
+        assert!(!state.pipe_waiting.load(Ordering::Acquire));
+    }
 
     #[test]
     fn current_user_pipe_security_can_be_created() {

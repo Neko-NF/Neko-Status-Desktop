@@ -127,7 +127,8 @@
         if (isLocal) configUpdate.serverUrlLocal = serverUrl;
         else configUpdate.serverUrlProd = serverUrl;
 
-        await client.setMany(configUpdate);
+        const saved = await client.setMany(configUpdate);
+        if (saved?.ok === false) throw new Error('未能保存配置，请检查存储权限');
 
         setButtonFeedback(saveBtn, '<i class="ph ph-check"></i> 已保存', 'btn-feedback-success');
         this._deps.addLogLine('SUCCESS', `配置已保存，服务器延迟 ${connResult.latencyMs || '-'}ms`);
@@ -164,14 +165,17 @@
       }
 
       if (validationResult?.warning === 'KEY_BOUND_TO_OTHER_DEVICE') {
-        saveBtn.innerHTML = originalHtml;
+        // Release the LoadingSystem overlay before asking for takeover. Directly
+        // replacing innerHTML would orphan its WeakMap state and leave a blank
+        // busy button when the dialog is cancelled.
+        setButtonFeedback(saveBtn, originalHtml);
         saveBtn.disabled = false;
         const userConfirmed = await this._deps.showTakeoverConfirmDialog();
         if (!userConfirmed) {
           this._deps.addLogLine('INFO', '用户取消了密钥变更');
           return false;
         }
-        this._deps.addLogLine('WARN', '用户确认接管密钥，继续保存');
+        this._deps.addLogLine('WARN', '用户确认更新已绑定的设备密钥，仍需核对本机指纹');
       }
 
       setButtonFeedback(saveBtn, '<i class="ph ph-spinner ph-spin"></i> 保存中...');

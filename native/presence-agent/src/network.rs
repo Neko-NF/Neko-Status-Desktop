@@ -412,7 +412,7 @@ fn ensure_presence_context(
     config_generation: u64,
 ) -> Result<(), ApiFailure> {
     ensure_identity_generation(state, identity_generation)?;
-    if state.config_revision() != config_generation {
+    if !state.should_run() || state.config_revision() != config_generation {
         Err(ApiFailure::configuration_changed())
     } else {
         Ok(())
@@ -463,14 +463,20 @@ fn post_presence(
             FailurePolicy::Unsupported,
         ));
     }
-    let response = winhttp::request(
+    let response = winhttp::request_while(
         "POST",
         &endpoint(&profile.server_url, "/api/activity/presence"),
         &auth_headers(&token, Some("application/json")),
-        &body,
+        body,
         10_000,
-    )
-    .map_err(|_| ApiFailure::network())?;
+        || {
+            ensure_presence_context(state, identity_generation, config_generation).is_ok()
+                && (terminal_state || !state.paused.load(Ordering::Relaxed))
+        },
+    );
+    // An old request's failure must not overwrite a new identity's health.
+    ensure_presence_context(state, identity_generation, config_generation)?;
+    let response = response.map_err(|_| ApiFailure::network())?;
     let http_status = response.status;
     let value = strict_json(response)?;
     let effective_state = parse_presence_effective_state(&value, http_status)?;
@@ -547,15 +553,16 @@ fn upload_snapshot_for_transition(
     if !context_is_current() {
         return Ok(None);
     }
-    let response = winhttp::request(
+    let response = winhttp::request_while(
         "POST",
         &endpoint(&profile.server_url, "/api/activity/snapshots"),
         &auth_headers(
             &token,
             Some(&format!("multipart/form-data; boundary={boundary}")),
         ),
-        &body,
+        body,
         2_500,
+        context_is_current,
     )
     .map_err(|error| error.to_string())?;
     if !context_is_current() {
@@ -595,11 +602,17 @@ fn make_presence(
     }
 }
 
-pub fn send_terminal_presence_best_effort(profile: &AgentProfile) {
+// Every exit path has one owner for the final offline request. The caller
+// completing IPC cleanup is joined before the singleton mutex is released.
+pub fn request_shutdown(state: &RuntimeState) {
+    if state.shutdown.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let profile = state.profile.read().unwrap().clone();
     if !profile.feature_enabled || !profile.publish_enabled {
         return;
     }
-    let Some(agent_token) = profile_token(profile) else {
+    let Some(agent_token) = profile_token(&profile) else {
         return;
     };
     let request = make_presence(
@@ -686,7 +699,7 @@ fn apply_presence_success(
     });
 }
 
-pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition>) {
+pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<(u64, Transition)>) {
     let mut current: Option<Transition> = None;
     // The server keeps the last sequence per device across Agent restarts.
     let mut sequence = unix_ms();
@@ -699,124 +712,61 @@ pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition
     let mut retry_at: Option<Instant> = None;
     let mut blocked_generation: Option<u64> = None;
     let mut identity_generation = state.network_identity_revision();
-    let initial_profile = state.profile.read().unwrap().clone();
-    let mut publishing_active = initial_profile.feature_enabled && initial_profile.publish_enabled;
+    let mut detection_generation = state.detection_revision();
+    let mut publishing_active = {
+        let initial = state.profile.read().unwrap();
+        initial.feature_enabled && initial.publish_enabled
+    };
 
     while state.should_run() {
-        let next_identity_generation = state.network_identity_revision();
-        if next_identity_generation != identity_generation {
-            identity_generation = next_identity_generation;
-            // A pending request, session id, or queued transition may belong to the previous
-            // account/server. Drop all of them before creating a fresh logical request.
-            pending = None;
-            current = None;
-            while receiver.try_recv().is_ok() {}
-            client_session_id = format!("{}-{}", std::process::id(), unix_ms());
-            failure_index = 0;
-            retry_at = None;
-            blocked_generation = None;
-            pause_sent = false;
-            last_sent = Instant::now() - Duration::from_secs(30);
-            state.update_publisher(|health| {
-                health.state = "idle".into();
-                health.current_app = None;
-                health.consecutive_failures = 0;
-                health.next_retry_at_ms = None;
-                health.last_error = None;
-            });
-            // The detector is account-independent. Re-snapshot its current stable result into
-            // a new session/request rather than reusing any old-account pending payload.
-            let latest = state.latest_transition.lock().unwrap().clone();
-            if !state.paused.load(Ordering::Relaxed) {
-                if let Some(transition) = latest {
-                    sequence = sequence.saturating_add(1);
-                    pending = Some(make_presence(
-                        transition.clone(),
-                        sequence,
-                        None,
-                        transition_presence_state(&transition),
-                    ));
-                    mark_publisher_pending(&state);
-                    current = Some(transition);
-                }
-            }
-        }
-        if let Ok(transition) = receiver.recv_timeout(Duration::from_millis(500)) {
-            if state.network_identity_revision() != identity_generation {
-                continue;
-            }
-            if state.paused.load(Ordering::Relaxed) {
-                pending = None;
-                current = None;
-                while receiver.try_recv().is_ok() {}
-            } else {
-                let transition_generation = state.config_revision();
-                let snapshot_id = upload_snapshot_for_transition(
-                    &state,
-                    &transition,
-                    identity_generation,
-                    transition_generation,
-                )
-                .ok()
-                .flatten();
-                if state.network_identity_revision() != identity_generation
-                    || state.config_revision() != transition_generation
-                    || state.paused.load(Ordering::Relaxed)
-                {
-                    pending = None;
-                    current = None;
-                    continue;
-                }
-                sequence = sequence.saturating_add(1);
-                pending = Some(make_presence(
-                    transition.clone(),
-                    sequence,
-                    snapshot_id,
-                    transition_presence_state(&transition),
-                ));
-                mark_publisher_pending(&state);
-                current = Some(transition);
-            }
+        let incoming = match receiver.recv_timeout(Duration::from_millis(500)) {
+            Ok(first) => Some(receiver.try_iter().last().unwrap_or(first)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if !state.should_run() {
+            break;
         }
 
-        let profile = state.profile.read().unwrap().clone();
+        let profile = state.profile.read().unwrap();
+        let enabled = profile.feature_enabled;
+        let should_publish = enabled && profile.publish_enabled;
         let revision = state.config_revision();
+        let next_identity = state.network_identity_revision();
+        let next_detection = state.detection_revision();
+        drop(profile);
+
+        if next_identity != identity_generation {
+            identity_generation = next_identity;
+            client_session_id = format!("{}-{}", std::process::id(), unix_ms());
+            publishing_active = should_publish;
+        }
+        if next_detection != detection_generation {
+            // An account or permission boundary invalidates queued, pending and
+            // stable observations, even after a pause/resume between two ticks.
+            detection_generation = next_detection;
+            pending = None;
+            current = None;
+            pause_sent = false;
+            last_sent = Instant::now() - Duration::from_secs(30);
+        }
         if revision != generation {
             generation = revision;
             failure_index = 0;
             retry_at = None;
             blocked_generation = None;
-            if pending.is_none()
-                && current.is_none()
-                && profile.feature_enabled
-                && profile.publish_enabled
-                && !state.paused.load(Ordering::Relaxed)
-            {
-                if let Some(transition) = state.latest_transition.lock().unwrap().clone() {
-                    sequence = sequence.saturating_add(1);
-                    pending = Some(make_presence(
-                        transition.clone(),
-                        sequence,
-                        None,
-                        transition_presence_state(&transition),
-                    ));
-                    mark_publisher_pending(&state);
-                    current = Some(transition);
-                }
+            // A privacy rule may have changed since the snapshot was queued.
+            if let Some(request) = pending.as_mut() {
+                request.snapshot_id = None;
             }
         }
-        let should_publish = profile.feature_enabled && profile.publish_enabled;
         if publishing_active && !should_publish {
             sequence = sequence.saturating_add(1);
             let terminal = make_presence(
                 Transition::Idle { at_ms: unix_ms() },
                 sequence,
                 None,
-                if profile.feature_enabled {
-                    "hidden"
-                } else {
-                    "offline"
-                },
+                if enabled { "hidden" } else { "offline" },
             );
             let _ = post_presence(
                 &state,
@@ -825,21 +775,6 @@ pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition
                 identity_generation,
                 generation,
             );
-        }
-        if !publishing_active && should_publish {
-            let latest = state.latest_transition.lock().unwrap().clone();
-            if let Some(transition) = latest {
-                sequence = sequence.saturating_add(1);
-                pending = Some(make_presence(
-                    transition.clone(),
-                    sequence,
-                    None,
-                    transition_presence_state(&transition),
-                ));
-                mark_publisher_pending(&state);
-                current = Some(transition);
-            }
-            last_sent = Instant::now() - Duration::from_secs(30);
         }
         publishing_active = should_publish;
         if !should_publish {
@@ -887,6 +822,31 @@ pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition
         }
         pause_sent = false;
 
+        if let Some((_, transition)) =
+            incoming.filter(|(revision, _)| *revision == detection_generation)
+        {
+            let snapshot_id = upload_snapshot_for_transition(
+                &state,
+                &transition,
+                identity_generation,
+                generation,
+            )
+            .ok()
+            .flatten();
+            if state.detection_revision() != detection_generation || !state.should_run() {
+                continue;
+            }
+            sequence = sequence.saturating_add(1);
+            pending = Some(make_presence(
+                transition.clone(),
+                sequence,
+                snapshot_id,
+                transition_presence_state(&transition),
+            ));
+            mark_publisher_pending(&state);
+            current = Some(transition);
+        }
+
         if pending.is_none() && last_sent.elapsed() >= Duration::from_secs(10) {
             if let Some(transition) = current.clone() {
                 sequence = sequence.saturating_add(1);
@@ -909,13 +869,17 @@ pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition
         }
         retry_at = None;
 
-        match post_presence(
+        let result = post_presence(
             &state,
             request,
             &client_session_id,
             identity_generation,
             generation,
-        ) {
+        );
+        if ensure_presence_context(&state, identity_generation, generation).is_err() {
+            continue;
+        }
+        match result {
             Ok(PresencePostOutcome::Sent(effective_state)) => {
                 apply_presence_success(&state, request, effective_state);
                 last_sent = Instant::now();
@@ -944,39 +908,34 @@ pub fn run_presence_loop(state: Arc<RuntimeState>, receiver: Receiver<Transition
             }
         }
     }
-
-    if current.is_some() {
-        sequence = sequence.saturating_add(1);
-        let offline = make_presence(
-            Transition::Idle { at_ms: unix_ms() },
-            sequence,
-            None,
-            "offline",
-        );
-        let _ = post_presence(
-            &state,
-            &offline,
-            &client_session_id,
-            identity_generation,
-            generation,
-        );
-    }
 }
 
-fn json_get(server_url: &str, token: &str, path: &str) -> Result<Value, ApiFailure> {
-    let response = winhttp::request(
+fn json_get(
+    server_url: &str,
+    token: &str,
+    path: &str,
+    keep: impl Fn() -> bool,
+) -> Result<Value, ApiFailure> {
+    let response = winhttp::request_while(
         "GET",
         &endpoint(server_url, path),
         &auth_headers(token, Some("application/json")),
-        &[],
+        Vec::new(),
         15_000,
-    )
-    .map_err(|_| ApiFailure::network())?;
-    strict_json(response)
+        &keep,
+    );
+    if !keep() {
+        return Err(ApiFailure::configuration_changed());
+    }
+    strict_json(response.map_err(|_| ApiFailure::network())?)
 }
 
-fn bootstrap_cursor(server_url: &str, token: &str) -> Result<String, ApiFailure> {
-    let value = json_get(server_url, token, "/api/activity/agent/bootstrap")?;
+fn bootstrap_cursor(
+    server_url: &str,
+    token: &str,
+    keep: impl Fn() -> bool,
+) -> Result<String, ApiFailure> {
+    let value = json_get(server_url, token, "/api/activity/agent/bootstrap", keep)?;
     let data = value
         .get("data")
         .and_then(Value::as_object)
@@ -1114,23 +1073,40 @@ fn download_notification_image(
     profile: &AgentProfile,
     token: &str,
     value: &str,
-    cache_stem: &str,
-    role: &str,
-) -> Option<PathBuf> {
+    keep: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    if !keep() {
+        return None;
+    }
     let bytes = if let Some(bytes) = decode_data_image(value) {
         bytes
     } else {
         let url = absolute_image_url(&profile.server_url, value)?;
-        let response =
-            winhttp::request("GET", &url, &auth_headers(token, None), &[], 3_000).ok()?;
+        let response = winhttp::request_while(
+            "GET",
+            &url,
+            &auth_headers(token, None),
+            Vec::new(),
+            3_000,
+            keep,
+        )
+        .ok()?;
         if response.status >= 300 || response.body.len() > 2 * 1024 * 1024 {
             return None;
         }
         response.body
     };
+    Some(bytes)
+}
+
+fn cache_notification_image(
+    cache_dir: &Path,
+    cache_stem: &str,
+    role: &str,
+    bytes: Vec<u8>,
+) -> Option<PathBuf> {
     let extension = image_extension(&bytes)?;
-    let cache_dir = notification_cache_dir(profile);
-    fs::create_dir_all(&cache_dir).ok()?;
+    fs::create_dir_all(cache_dir).ok()?;
     let path = cache_dir.join(format!("{cache_stem}-{role}.{extension}"));
     fs::write(&path, bytes).ok()?;
     Some(path)
@@ -1162,8 +1138,11 @@ fn show_activity_notification(
     if !should_notify_event(event, unix_ms()) {
         return Ok(false);
     }
+    let receiver_generation = state.receiver_revision();
     let profile = state.profile.read().unwrap().clone();
-    if state.network_identity_revision() != identity_generation {
+    let current = || receiver_context_is_current(state, identity_generation, receiver_generation);
+    let keep = || current() && state.profile.read().unwrap().notifications_enabled;
+    if !keep() {
         return Ok(false);
     }
     let username = event
@@ -1190,27 +1169,27 @@ fn show_activity_notification(
         })
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "未知设备".to_string());
-    let cache_dir = notification_cache_dir(&profile);
-    let _ = fs::create_dir_all(&cache_dir);
-    cleanup_notification_cache(&cache_dir, Duration::from_secs(48 * 60 * 60));
     let event_id = safe_cache_stem(event.get("id").and_then(Value::as_str).unwrap_or(""));
     let agent_token = profile_token(&profile);
+    let download =
+        |url: &str| download_notification_image(&profile, agent_token.as_deref()?, url, keep);
     let avatar = event
         .pointer("/payload/target/avatar")
         .and_then(Value::as_str)
-        .and_then(|url| {
-            agent_token.as_deref().and_then(|current| {
-                download_notification_image(&profile, current, url, &event_id, "avatar")
-            })
-        });
-    let hero = event_snapshot_url(event).and_then(|url| {
-        agent_token.as_deref().and_then(|current| {
-            download_notification_image(&profile, current, url, &event_id, "hero")
-        })
-    });
-    if state.network_identity_revision() != identity_generation {
+        .and_then(download);
+    let hero = event_snapshot_url(event).and_then(download);
+    // Do not recreate a purged cache after a slow fetch. Serialize the local
+    // writes with profile replacement, never hold the lock across HTTP.
+    let live_profile = state.profile.read().unwrap();
+    if !current() || !live_profile.notifications_enabled {
         return Ok(false);
     }
+    let cache_dir = notification_cache_dir(&live_profile);
+    cleanup_notification_cache(&cache_dir, Duration::from_secs(48 * 60 * 60));
+    let avatar =
+        avatar.and_then(|bytes| cache_notification_image(&cache_dir, &event_id, "avatar", bytes));
+    let hero =
+        hero.and_then(|bytes| cache_notification_image(&cache_dir, &event_id, "hero", bytes));
     let app_user_model_id = if crate::config::is_dev_channel() {
         "com.koirin.neko-status.dev"
     } else {
@@ -1231,6 +1210,9 @@ fn show_activity_notification(
     }
     if let Some(path) = hero.as_deref() {
         toast = toast.hero(path, &format!("{app} 应用窗口快照"));
+    }
+    if !current() {
+        return Ok(false);
     }
     toast
         .show()
@@ -1453,6 +1435,7 @@ fn poll_events(
                 "/api/activity/events?after={}",
                 encode_query_component(&cursor)
             ),
+            || receiver_context_is_current(state, identity_generation, receiver_generation),
         )?;
         if !receiver_context_is_current(state, identity_generation, receiver_generation) {
             return Err(ApiFailure::configuration_changed());
@@ -1476,6 +1459,9 @@ fn poll_events(
             has_more,
         } = plan_poll_page(data, &previous_cursor)?;
         for action in actions {
+            if !receiver_context_is_current(state, identity_generation, receiver_generation) {
+                return Err(ApiFailure::configuration_changed());
+            }
             match action {
                 PollPageAction::Reset(reset_cursor) => {
                     cursor = reset_cursor;
@@ -1652,7 +1638,9 @@ pub fn run_event_loop(state: Arc<RuntimeState>) {
                 health.transport = Some("sse".into());
                 health.next_retry_at_ms = None;
             });
-            match bootstrap_cursor(&profile.server_url, &agent_token) {
+            match bootstrap_cursor(&profile.server_url, &agent_token, || {
+                receiver_context_is_current(&state, identity_generation, generation)
+            }) {
                 Ok(cursor) => {
                     if !receiver_context_is_current(&state, identity_generation, generation) {
                         continue;
@@ -1663,6 +1651,7 @@ pub fn run_event_loop(state: Arc<RuntimeState>) {
                     first_bootstrap = false;
                     sse_failures = 0;
                 }
+                Err(failure) if failure.policy == FailurePolicy::ConfigurationChanged => continue,
                 Err(failure) => {
                     let delay = retry_delay(&failure, sse_failures, unix_ms());
                     set_receiver_failure(&state, &failure, delay, None);
@@ -1906,6 +1895,117 @@ mod tests {
         thread,
         time::Duration,
     };
+
+    fn local_publisher() -> (TcpListener, std::sync::Arc<crate::runtime::RuntimeState>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = AgentProfile {
+            server_url: format!("http://{}", listener.local_addr().unwrap()),
+            feature_enabled: true,
+            publish_enabled: true,
+            encrypted_agent_token: crate::config::protect_token("local-fixture").unwrap(),
+            ..AgentProfile::default()
+        };
+        (
+            listener,
+            std::sync::Arc::new(crate::runtime::RuntimeState::new(profile)),
+        )
+    }
+
+    fn read_local_presence(listener: &TcpListener) -> (std::net::TcpStream, Value) {
+        use std::io::{BufRead, BufReader};
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut length = None;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = Some(size.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut body = vec![0; length.unwrap()];
+        reader.read_exact(&mut body).unwrap();
+        (stream, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[test]
+    fn shutdown_posts_offline_once_and_without_an_app() {
+        let (listener, state) = local_publisher();
+        let worker = thread::spawn(move || {
+            super::request_shutdown(&state);
+            super::request_shutdown(&state);
+        });
+        let (mut stream, payload) = read_local_presence(&listener);
+        assert_eq!(payload["state"], "offline");
+        assert!(payload["appKey"].is_null() && payload["snapshotId"].is_null());
+        let body = r#"{"success":true,"data":{"state":"offline"}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        drop(stream);
+        worker.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn identity_rotation_interrupts_a_pending_post_before_a_late_reply() {
+        let (listener, state) = local_publisher();
+        let copy = state.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let pending = make_presence(Transition::Idle { at_ms: 1 }, 1, None, "idle");
+            let result = post_presence(
+                &copy,
+                &pending,
+                "local-session",
+                copy.network_identity_revision(),
+                copy.config_revision(),
+            );
+            send.send(result).unwrap();
+        });
+        let (stream, payload) = read_local_presence(&listener);
+        assert_eq!(payload["state"], "idle");
+        state.network_identity_changed();
+        let result = receive.recv_timeout(Duration::from_secs(1));
+        drop(stream);
+        worker.join().unwrap();
+        assert_eq!(
+            result.unwrap().unwrap_err().policy,
+            FailurePolicy::ConfigurationChanged
+        );
+        assert!(state.publisher_health().last_success_at_ms.is_none());
+    }
+
+    #[test]
+    fn queued_detection_cannot_be_replayed_after_identity_rotation() {
+        let (listener, state) = local_publisher();
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send((
+            state.detection_revision(),
+            Transition::Active {
+                process_name: "local-fixture.exe".into(),
+                stable_since_ms: 1,
+                kind: DetectorKind::Passive,
+            },
+        ))
+        .unwrap();
+        drop(send);
+        state.network_identity_changed();
+        super::run_presence_loop(state.clone(), receive);
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(state.publisher_health().current_app.is_none());
+    }
 
     #[test]
     fn stale_or_non_entered_events_do_not_notify() {

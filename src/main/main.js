@@ -45,6 +45,8 @@ if (!app.isPackaged && process.env.NEKO_PARENT_DEV_WATCH !== '1') {
 
 // ─── 核心服务 ────────────────────────────────────────────────────────
 const configStore   = require('./config-store');
+const lifecycleService = require('./lifecycle-service');
+const diagnosticsService = require('./diagnostics-service');
 const statusService = require('./status-service');
 const systemUtils   = require('./system-utils');
 const apiService    = require('./api-service');
@@ -156,6 +158,20 @@ let isQuitting = false;
 let privacyPickerWindow = null;
 let startupUpdateWindow = null;
 let pendingStartupStatus = null;
+
+process.on('uncaughtExceptionMonitor', (error) => {
+  diagnosticsService.capture({
+    type: 'unhandled_exception', featureId: 'core.renderer', errorCode: 'UNHANDLED_EXCEPTION',
+    severity: 'critical', message: error?.message || String(error), stack: error?.stack || '',
+  }, { reason: 'main_process_uncaught_exception' }).catch(() => {});
+});
+process.on('unhandledRejection', (reason) => {
+  const error = reason instanceof Error ? reason : new Error(String(reason));
+  diagnosticsService.capture({
+    type: 'unhandled_rejection', featureId: 'core.renderer', errorCode: 'UNHANDLED_EXCEPTION',
+    severity: 'error', message: error.message, stack: error.stack || '',
+  }, { reason: 'main_process_unhandled_rejection' }).catch(() => {});
+});
 
 const CACHE_DIR_NAMES = [
   'Cache',
@@ -299,11 +315,18 @@ const appShell = createAppShell({
   setPrivacyPickerWindow: (value) => { privacyPickerWindow = value; },
   activityAgent,
   startupPage: STARTUP_PAGE,
-  requestActivityQuit: (exitAll) => {
+  requestActivityQuit: async (exitAll, source = null) => {
+    if (isQuitting) return;
+    statusService.stop();
     activityExitAllRequested = exitAll === true;
     isQuitting = true;
+    if (exitAll === true && source) {
+      try { await lifecycleService.recordUserExit(source); }
+      catch (error) { console.warn('[Lifecycle] 退出事件已保留在 outbox:', error.message); }
+    }
     app.quit();
   },
+  diagnosticsService,
 });
 
 const {
@@ -373,6 +396,7 @@ function sendStartupUpdateStatus(payload) {
     enableExperimentalFeatures: configStore.get('enableExperimentalFeatures') === true,
     enableExperimentalCurveLoaders: configStore.get('enableExperimentalCurveLoaders') === true,
     loadingCurveStyle: configStore.get('loadingCurveStyle') || 'auto',
+    uiAppearanceProfile: configStore.get('uiAppearanceProfile') || 'classic',
   };
   pendingStartupStatus = themePayload;
   if (startupUpdateWindow && !startupUpdateWindow.isDestroyed() && startupUpdateWindow.webContents) {
@@ -482,7 +506,7 @@ function showNotification(title, body) {
 // ═══════════════════════════════════════════════════════════════════════
 function setupIPC() {
   // ── 配置存取 ──────────────────────────────────────────────────────────
-  registerConfigIpc({ ipcMain, configStore, activityAgent });
+  registerConfigIpc({ ipcMain, configStore, activityAgent, statusService, diagnosticsService, lifecycleService });
 
   // ── 上报服务、开机自启、进程信息、权限检测与体检 ──────────────────────
   registerServiceIpc({
@@ -515,13 +539,13 @@ function setupIPC() {
   });
 
   // ── API、设备配对与设备元数据 ──────────────────────────────────────────
-  registerApiIpc({ ipcMain, os, configStore, statusService, apiService });
+  registerApiIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent, diagnosticsService, lifecycleService });
 
   // ── 直播推流 ──────────────────────────────────────────────────────────
   registerStreamIpc({ ipcMain, streamService });
 
   // ── 用户认证 ──────────────────────────────────────────────────────────
-  registerAuthIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent });
+  registerAuthIpc({ ipcMain, os, configStore, statusService, apiService, activityAgent, diagnosticsService, lifecycleService });
 
   // ── 用户关注、应用规则与原生后台代理 ──────────────────────────────────
   registerActivityIpc({ ipcMain, configStore, activityAgent });
@@ -625,6 +649,10 @@ async function autoDownloadUpdate(result) {
       const installError = await launchInstaller(filePath, { silent: true });
       if (installError) {
         console.error('[AutoDL] installer launch failed:', installError);
+        diagnosticsService.capture({
+          type: 'critical_update_failure', featureId: 'core.update', errorCode: 'UPDATE_CRITICAL_FAILURE',
+          severity: 'critical', message: installError,
+        }, { stage: 'forced_installer_launch', version: result.latestVersion }).catch(() => {});
         const pendingInstall = { version: result.latestVersion, filePath, sha256 };
         configStore.set('pendingInstall', pendingInstall);
         _autoDownloadState = { stage: 'ready', ...pendingInstall };
@@ -647,6 +675,10 @@ async function autoDownloadUpdate(result) {
     }
   } catch (err) {
     console.error('[AutoDL] 后台下载失败:', err.message);
+    diagnosticsService.capture({
+      type: 'critical_update_failure', featureId: 'core.update', errorCode: 'UPDATE_CRITICAL_FAILURE',
+      severity: result.forceUpdate ? 'critical' : 'error', message: err.message, stack: err.stack || '',
+    }, { stage: 'background_download', version: result.latestVersion }).catch(() => {});
     _autoDownloadState = null;
     sendToRenderer(IPC_EVENTS.UPDATE_AUTO_DOWNLOAD_FAILED, { version: result.latestVersion, error: err.message });
   }
@@ -1072,29 +1104,30 @@ async function checkForUpdates(options = {}) {
   return await checkSourceForUpdates(source, channel, options);
 }
 
-const dns = require('dns');
-const { promisify } = require('util');
-const dnsLookup = promisify(dns.lookup);
-
-async function waitForNetwork(timeoutMs = 30000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      await dnsLookup('api.github.com');
-      return true;
-    } catch {
-      await new Promise(r => setTimeout(r, 1000));
-    }
-  }
-  return false;
-}
-
 // ═══════════════════════════════════════════════════════════════════════
 //  应 用 生 命 周 期
 // ═══════════════════════════════════════════════════════════════════════
 app.whenReady().then(async () => {
   traceStartup('whenReady entered', `packaged=${app.isPackaged}`);
   ensureWindowsAppIdentity();
+  if (!lifecycleService.ensureOutbox()) {
+    console.warn('[Lifecycle] 本地存储不可用，无法保证退出通知送达');
+  }
+  lifecycleService.flush().catch((error) => console.warn('[Lifecycle] 启动补传失败:', error.message));
+  diagnosticsService.initialize({ statusService });
+  const recovery = configStore.getRecoveryStatus();
+  if (recovery) {
+    if (recovery.source === 'corrupt') {
+      dialog.showErrorBox('Neko Status 配置恢复失败', `${recovery.message}\n\n原文件已隔离：\n${(recovery.isolated || []).join('\n') || '隔离路径不可用'}`);
+    } else {
+      dialog.showMessageBox({ type: 'warning', title: 'Neko Status 配置已恢复', message: recovery.message });
+    }
+    diagnosticsService.capture({
+      type: 'config_recovery', featureId: 'core.config',
+      errorCode: recovery.source === 'corrupt' ? 'CONFIG_UNRECOVERABLE' : 'CONFIG_RECOVERED',
+      severity: recovery.source === 'corrupt' ? 'critical' : 'warning', message: recovery.message,
+    }, { recoverySource: recovery.source, isolatedCount: recovery.isolated?.length || 0 }).catch(() => {});
+  }
   if (STARTUP_PAGE) {
     configStore.set('lastPage', 'page-activity');
   }
@@ -1119,6 +1152,12 @@ app.whenReady().then(async () => {
       isPackaged: app.isPackaged,
     });
     traceStartup('startup gate result', JSON.stringify(startupUpdate || {}));
+    if (startupUpdate.reason === 'installer-launch-failed') {
+      diagnosticsService.capture({
+        type: 'critical_update_failure', featureId: 'core.update', errorCode: 'UPDATE_CRITICAL_FAILURE',
+        severity: 'critical', message: startupUpdate.error || startupUpdate.reason,
+      }, { stage: 'startup_installer_launch', version: startupUpdate.version || '' }).catch(() => {});
+    }
     if (startupUpdate.action === 'installing') return;
     closeStartupUpdateWindow();
   }
@@ -1147,20 +1186,39 @@ app.whenReady().then(async () => {
 
   // StatusService 日志/Tick/状态变更 → 推送到渲染进程
   statusService.setLogCallback((level, msg, time) => {
+    diagnosticsService.recordLog(level, msg, time);
     sendToRenderer(IPC_EVENTS.LOG_ENTRY, { level, msg, time });
   });
   statusService.setTickCallback((data) => {
+    if (data.network && statusService.getRecoveryStats().networkFailureCount >= 6) {
+      diagnosticsService.capture({
+        type: 'continuous_transport_failure', featureId: 'core.status-report',
+        errorCode: 'STATUS_CONTINUOUS_FAILURE', severity: 'warning', message: data.error,
+      }, statusService.getRecoveryStats()).catch(() => {});
+    } else if (data.internal) {
+      diagnosticsService.capture({
+        type: 'internal_error', featureId: 'core.status-report',
+        errorCode: 'STATUS_INTERNAL_ERROR', severity: 'error', message: data.error,
+      }, statusService.getRecoveryStats()).catch(() => {});
+    }
     sendToRenderer(IPC_EVENTS.SERVICE_TICK, data);
     refreshTrayMenu();
   });
-  statusService.setStatusChangeCallback((isRunning) => {
-    sendToRenderer(IPC_EVENTS.SERVICE_STATUS_CHANGED, { isRunning });
+  let wasReporting = statusService.isRunning;
+  statusService.setStatusChangeCallback((isRunning, serviceState) => {
+    sendToRenderer(IPC_EVENTS.SERVICE_STATUS_CHANGED, { isRunning, serviceState });
     refreshTrayMenu();
+    if (wasReporting === isRunning) return;
+    wasReporting = isRunning;
     showNotification('服务状态变更', isRunning ? '上报服务已启动' : '上报服务已停止');
   });
   statusService.setKeyStatusCallback((code, message) => {
+    if (['DEVICE_CREDENTIAL_INVALID', 'KEY_REVOKED', 'KEY_NOT_FOUND'].includes(code)) {
+      diagnosticsService.invalidateSession?.();
+      lifecycleService.invalidateSession?.();
+    }
     sendToRenderer(IPC_EVENTS.SERVICE_KEY_STATUS, { code, message });
-    if (code === 401) showNotification('密钥失效', message || '设备密钥已被吊销，请重新配对');
+    if (code === 401 || ['DEVICE_CREDENTIAL_INVALID', 'KEY_REVOKED', 'KEY_NOT_FOUND'].includes(code)) showNotification('密钥失效', '请重新配对');
     if (code === 429) showNotification('请求限流', message || '上报频率过高，已被服务器限流');
   });
 
@@ -1168,12 +1226,8 @@ app.whenReady().then(async () => {
   if (isAutoStart) {
     const delayMs = configStore.get('startupDelayMs') || 5000;
     console.log(`[Main] 开机自启，延迟 ${delayMs}ms 后启动`);
-    setTimeout(async () => {
-      // 等待网络就绪
-      const networkReady = await waitForNetwork(30000);
-      if (!networkReady) {
-        console.log('[Main] 网络等待超时，仍尝试启动服务');
-      }
+    setTimeout(() => {
+      // 延迟结束后立即进入服务；弱网恢复由状态服务自身无限退避处理。
       if (configStore.get('minimizeOnAutoStart')) {
         if (mainWindow) {
           mainWindow.show();
@@ -1182,20 +1236,11 @@ app.whenReady().then(async () => {
       } else {
         showWindow();
       }
-      if (configStore.get('deviceKey')) statusService.start();
     }, delayMs);
-  } else if (configStore.get('enableAutoServiceStart') && configStore.get('deviceKey')) {
-    setTimeout(() => statusService.start(), 1500);
   }
-
-  // 兜底自启服务：30秒后若服务未运行且配置齐全则自动启动
-  if (configStore.get('enableAutoServiceStart')) {
-    setTimeout(() => {
-      if (!statusService.isRunning && configStore.get('deviceKey')) {
-        console.log('[Main] 兜底自启：30s 后服务仍未运行，自动启动');
-        statusService.start();
-      }
-    }, 30000);
+  // Launching a window at sign-in does not grant permission to start reporting.
+  if (configStore.get('enableAutoServiceStart') === true && configStore.get('deviceKey')) {
+    statusService.startAfter(isAutoStart ? configStore.get('startupDelayMs') || 5000 : 1500);
   }
 
   // 首屏完成后再补一次后台检查：启动门禁失败或开发模式跳过安装时，仍可提示用户。
@@ -1220,36 +1265,24 @@ app.whenReady().then(async () => {
     });
   }, 30 * 60 * 1000);
 
-  // 应用启动后同步设备元数据（兜底机制，防止渲染进程未能正常触发 syncMeta）
-  // 正常情况下 app:init 回调已在渲染进程侧完成首次同步，此处仅在延迟后补发一次确保万无一失
-  setTimeout(() => {
-    const deviceKey = configStore.get('deviceKey');
-    if (deviceKey) {
-      const serverUrl = configStore.getServerUrl();
-      const reportEnabled = statusService.isRunning;
-      const captureEnabled = configStore.get('enableScreenshot') === true;
-      fetch(`${serverUrl}/api/device/meta`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceKey, reportEnabled, captureEnabled, clientVersion: APP_VERSION, appVersion: APP_VERSION }),
-        signal: AbortSignal.timeout(8000),
-      }).then(r => {
-        if (r.ok) console.log('[Meta] 启动元数据同步成功');
-        else console.warn(`[Meta] 启动元数据同步失败: HTTP ${r.status}`);
-      }).catch(e => console.warn('[Meta] 启动元数据同步异常:', e.message));
-    }
-  }, 10000);
+  // Metadata is owned by device:syncMeta. A second startup timer can race
+  // with an explicit stop or a change of destination.
 
-  // 定期采集系统指标（5s 一次，配合 1m 区间每 5s 刷新），延迟首次采集等窗口渲染完成
+  // Keep sampling while the window is hidden. A slow platform call cannot
+  // create parallel workers or add the same sample to history twice.
   setTimeout(() => {
+    let sampling = false;
     setInterval(async () => {
+      if (sampling || isQuitting) return;
+      sampling = true;
       try {
         const m = await systemUtils.getSystemMetrics();
+        if (isQuitting) return;
         m.timestamp = Date.now();
         metricsHistory.push(m);
         if (metricsHistory.length > MAX_METRICS_HISTORY) metricsHistory.shift();
         sendToRenderer(IPC_EVENTS.SYSTEM_METRICS_UPDATE, m);
-      } catch { /* 指标采集失败静默处理 */ }
+      } catch { /* Missing sample */ } finally { sampling = false; }
     }, 5000);
   }, 3000);
 }).catch((error) => {

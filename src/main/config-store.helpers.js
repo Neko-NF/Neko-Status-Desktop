@@ -41,6 +41,7 @@ const DEFAULTS = {
   enableExperimentalUiLabEntry: false,
   enableExperimentalCurveLoaders: false,
   loadingCurveStyle: 'auto',
+  uiAppearanceProfile: 'classic',
   enableActivityFeature: false,
   enableActivityPublishing: false,
   enableActivitySnapshots: false,
@@ -97,10 +98,17 @@ const DEFAULTS = {
   pendingInstall: null,
   readAnnouncementIds: [],
   authToken: '',
+  authRefreshToken: '',
+  authAccessTokenExpiresAt: '',
+  authRefreshTokenExpiresAt: '',
+  authSessionState: 'needs_login',
+  authClientInstanceId: '',
   authUser: null,
   authPromptDismissed: false,
   serverConfigured: false,
   localTestAccounts: [],
+  diagnosticsImprovementEnabled: false,
+  diagnosticsConsentPolicyVersion: 0,
   streamConfig: {
     srsHost: DEFAULT_SRS_HOST,
     srsRtmpPort: DEFAULT_SRS_RTMP_PORT,
@@ -143,11 +151,21 @@ function mergeDefaults(data = {}) {
   if (typeof merged.loadingCurveStyle !== 'string' || !merged.loadingCurveStyle.trim()) {
     merged.loadingCurveStyle = 'auto';
   }
+  merged.uiAppearanceProfile = normalizeUiAppearanceProfile(merged.uiAppearanceProfile);
   if (merged.enableExperimentalFeatures !== true) {
     merged.enableExperimentalUiLabEntry = false;
     merged.enableExperimentalCurveLoaders = false;
+    merged.uiAppearanceProfile = 'classic';
   }
-  merged.enableIncognito = false;
+  // A restart must not re-enable an unprotected screen while restoring capture.
+  merged.enableIncognito = data.enableIncognito === true;
+  merged.enableScreenshot = data.enableScreenshot === true;
+  if ((data.enableIncognito !== undefined && typeof data.enableIncognito !== 'boolean')
+      || (merged.enableIncognito && !['both', 'title', 'screenshot'].includes(data.incognitoScope))) {
+    merged.enableIncognito = true;
+    merged.incognitoScope = 'both';
+    merged.enableScreenshot = false;
+  }
 
   const streamConfig = merged.streamConfig || {};
   const srsHost = String(streamConfig.srsHost || '').trim().toLowerCase();
@@ -162,10 +180,15 @@ function mergeDefaults(data = {}) {
   return merged;
 }
 
+function normalizeUiAppearanceProfile(value) {
+  return value === 'quiet' ? 'quiet' : 'classic';
+}
+
 module.exports = {
   DEFAULTS,
   DEFAULT_SRS_HOST,
   DEFAULT_SRS_RTMP_PORT,
   DEFAULT_SRS_API_PORT,
+  normalizeUiAppearanceProfile,
   mergeDefaults,
 };

@@ -1,0 +1,96 @@
+[
+  {
+    "name": "configured computer with all six prior capabilities",
+    "legacy": {
+      "themeMode": "dark",
+      "reportInterval": 30,
+      "privacyRules": ["Notes.exe", "NOTES.EXE", "私人笔记.exe"],
+      "enableActivityFeature": true,
+      "enableActivityPublishing": true,
+      "enableActivitySnapshots": true,
+      "enableScreenshot": true,
+      "enableExperimentalFeatures": true,
+      "enableExperimentalStreamEntry": true,
+      "enableExperimentalUiLabEntry": true,
+      "diagnosticsImprovementEnabled": true,
+      "diagnosticsConsentPolicyVersion": 1,
+      "enableAutoStart": true,
+      "enableAutoServiceStart": true,
+      "serverMode": "production",
+      "serverUrlProd": "https://legacy.example",
+      "deviceKey": "synthetic-old-key",
+      "authToken": "synthetic-old-token",
+      "authUser": { "username": "synthetic-user" },
+      "autoDownload": true,
+      "updateChannel": "nightly",
+      "pendingInstall": { "filePath": "synthetic-installer.exe" }
+    },
+    "prefs": { "theme": "dark", "reduced": false, "interval": 30, "channel": "stable" },
+    "excluded": ["Notes.exe", "私人笔记.exe"],
+    "priorFeatures": ["activity", "screen", "stream", "diagnostics", "lab", "automatic"]
+  },
+  {
+    "name": "scheduled theme maps to system and default agent autostart is not publishing",
+    "legacy": {
+      "themeMode": "auto",
+      "darkModeStart": "18:00",
+      "darkModeEnd": "07:00",
+      "reportInterval": 120,
+      "enableActivityAutoStart": true,
+      "enableAutoRestart": true,
+      "privacyRules": ["Private App.EXE"],
+      "serverMode": "local",
+      "serverUrlLocal": "http://localhost:3000"
+    },
+    "prefs": { "theme": "system", "reduced": false, "interval": 120, "channel": "stable" },
+    "excluded": ["Private App.EXE"],
+    "priorFeatures": []
+  },
+  {
+    "name": "invalid display preferences and non-boolean flags never imply permission",
+    "legacy": {
+      "themeMode": "invalid",
+      "reportInterval": "60",
+      "enableActivityFeature": "true",
+      "enableScreenshot": 1,
+      "diagnosticsImprovementEnabled": "false",
+      "enableAutoStart": 1,
+      "enableExperimentalActivityEntry": true,
+      "enableExperimentalFeatures": true,
+      "enableExperimentalStreamEntry": false,
+      "privacyRules": []
+    },
+    "prefs": { "theme": "system", "reduced": false, "interval": 10, "channel": "stable" },
+    "excluded": [],
+    "priorFeatures": []
+  },
+  {
+    "name": "independent agent and saved stream configuration with no visible entry",
+    "legacy": {
+      "themeMode": "light",
+      "reportInterval": 5,
+      "enableActivityBackground": true,
+      "uiAppearanceProfile": "quiet",
+      "enableAutoServiceStart": true,
+      "_secure": { "version": 1, "values": { "streamKey": "enc:synthetic-legacy" } }
+    },
+    "prefs": { "theme": "light", "reduced": false, "interval": 5, "channel": "stable" },
+    "excluded": [],
+    "priorFeatures": ["activity", "stream", "lab", "automatic"]
+  },
+  {
+    "name": "old privacy exclusions remain protective even when old sharing was off",
+    "legacy": {
+      "themeMode": "system",
+      "reportInterval": 300,
+      "privacyRules": ["chat.exe", "邮箱.exe", "Chat.exe"],
+      "enableIncognito": false,
+      "enableScreenshot": false,
+      "enableExperimentalCurveLoaders": true,
+      "streamConfig": { "streamKey": "synthetic-stream-key" }
+    },
+    "prefs": { "theme": "system", "reduced": false, "interval": 300, "channel": "stable" },
+    "excluded": ["chat.exe", "邮箱.exe"],
+    "priorFeatures": ["stream", "lab"]
+  }
+]

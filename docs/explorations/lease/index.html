@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neko · 限时分享试验</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#ebeae4;color:#232e2e;font:15px/1.55 "Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;display:grid;place-content:center;min-height:100svh;padding:20px}
+main{width:min(810px,93vw);background:#fffef9;border:1px solid #c8c8bb;border-radius:12px;overflow:hidden;box-shadow:0 20px 52px #202b2b14}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:18px 30px}
+header{border-bottom:1px solid #deded2}header b{display:flex;align-items:center;gap:10px;letter-spacing:.04em}
+section{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:26px;padding:32px}
+footer{background:#f5f4ec;border-top:1px solid #e5e2d6}
+.output{display:grid;grid-template-columns:1fr auto;gap:12px 10px;padding:20px 0;margin:0 0 22px;border-block:1px solid #deded2}dd{margin:0;font-weight:600}
+p{font-size:14px;color:#5c6462;margin:8px 0 22px}h1{font-size:24px;line-height:1.3;letter-spacing:.02em;margin:0}
+.clock{display:grid;place-items:center;text-align:center;position:relative;aspect-ratio:1;font-variant-numeric:tabular-nums}
+.dial{position:absolute;width:100%;height:100%;inset:0;transform:rotate(-90deg)}
+.clock b{display:block;font-size:44px;font-family:"Segoe UI",sans-serif;font-weight:500;line-height:1.5}
+button{font:inherit;cursor:pointer;background:none;border:1px solid #bbbeb5;color:inherit;padding:0 14px;border-radius:6px;min-height:40px}
+button[aria-pressed=true]{color:#fff;background:#23584d;border-color:#23584d}
+button:hover{border-color:#446459;box-shadow:inset 0 0 0 1px #446459}
+button:focus-visible{outline:3px solid #06796a;outline-offset:3px}
+#primary{display:block;width:100%;background:#223933;color:white;font-weight:600;min-height:46px}
+#warning{color:#a34624;font-size:14px;margin:0}#modes{display:flex;gap:6px;flex-wrap:wrap}small{font-size:13px;color:#566360}
+@media(max-width:660px){section{grid-template-columns:1fr;padding:16px 22px}.clock{width:220px;margin:auto}.clock b{font-size:33px}footer,header{padding:15px 22px}}
+</style>
+<main>
+<header><b><svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2"><circle cx="14" cy="15" r="10"/><path d="M7 7 8 2l5 4M21 7l-1-5-5 4M14 10v6l5 2"/></svg>书房电脑</b><small>CPU 26%　内存 9.4 / 16.0 GB　电源已连接</small></header>
+<section>
+<div class="clock">
+<svg viewBox="0 0 320 320" class="dial" aria-hidden="true">
+<circle r="138" cx="160" cy="160" stroke="#c3c6b9" fill="none" stroke-width="8" stroke-dasharray="1.5 5.726"/>
+<circle r="120" cx="160" cy="160" stroke="#e3e6dc" fill="none" stroke-width="10"/>
+<circle id="sweep" r="120" cx="160" cy="160" stroke="#da603b" fill="none" stroke-linecap="round" stroke-width="10" stroke-dasharray="502 754"/>
+<circle id="end" r="7" cx="160" cy="160" fill="#da603b"/>
+</svg><div>本次剩余<b id="time">20:00</b><small id="until">14:55 自动暂停</small></div>
+</div>
+<div aria-live="polite"><h1 id="title">这次只分享 30 分钟</h1>
+<p>发往 demo.example，每 30 秒一次。</p>
+<dl class="output"><dt>设备状态</dt><dd id="send">分享中</dd><dt>整屏截图</dt><dd id="picture">已开启</dd><dt>私人笔记</dt><dd>隐藏标题 · 遮挡画面</dd><dt>上次确认</dt><dd id="ack">14:35:12</dd></dl>
+<button id="primary">立即暂停分享</button>
+</div>
+</section>
+<footer><div><b>到点就停</b><p id="warning">再分享需要重新确认。</p></div><div id="modes"><button aria-pressed="true">日常</button><button aria-pressed="false">断网</button><button aria-pressed="false">到期</button></div></footer>
+</main>
+<small style="text-align:center;margin-top:16px">交互草图 C　·　合成样例，时间固定为 14:35:20</small>
+<script>
+const el=id=>document.getElementById(id);
+const draw=(mode)=>{
+ let closed=mode==='到期'||mode==='暂停', offline=mode==='断网', t=mode==='续期'?30:closed?0:20;
+ el('title').textContent=closed?(mode==='到期'?'分享已到期':'分享已暂停'):offline?'连接中断，计时继续':'这次只分享 30 分钟';
+ el('time').textContent=String(t).padStart(2,'0')+':00';
+ el('until').textContent=closed?'已停止发送':(t===20?'14:55:20':'15:05:20')+' 自动暂停';
+ el('sweep').setAttribute('stroke-dasharray',(t/30*754)+' 755');
+ el('end').setAttribute('cx',160+120*Math.cos(t/30*2*Math.PI));
+ el('end').setAttribute('cy',160+120*Math.sin(t/30*2*Math.PI));
+ el('ack').textContent=offline?'14:32:08':'14:35:12';
+ el('send').textContent=closed?'仅本机':offline?'30 秒后重试':mode==='续期'?'待确认':'分享中';
+ el('picture').textContent=closed?'未采集':offline?'已开启 · 未确认':'已开启';
+ el('warning').textContent=offline?'断线期间不补发旧画面。':'再分享需要重新确认。';
+ el('primary').textContent=closed?'确认分享状态与截图 30 分钟':'立即暂停分享';
+ el('primary').onclick=()=>draw(closed?'续期':'暂停');
+ for(const b of el('modes').children){b.setAttribute('aria-pressed',b.textContent===mode);b.onclick=()=>draw(b.textContent)}
+}
+draw('日常')
+</script>
+</html>

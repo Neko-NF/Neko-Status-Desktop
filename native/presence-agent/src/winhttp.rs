@@ -3,8 +3,7 @@
 use std::{
     ffi::c_void,
     io, ptr,
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
+    sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -12,8 +11,13 @@ use windows_sys::Win32::{
     Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ASYNC_RESULT,
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+        WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_REDIRECT_POLICY,
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_TYPE,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
     },
@@ -102,6 +106,8 @@ struct Handles {
 
 impl Drop for Handles {
     fn drop(&mut self) {
+        // SAFETY: the owner alone initiates calls and closes each handle once, in
+        // child-to-parent order. Pending asynchronous I/O owns its own context.
         unsafe {
             if !self.request.is_null() {
                 WinHttpCloseHandle(self.request);
@@ -127,6 +133,7 @@ fn query_header(request: *mut c_void, query: u32) -> Option<String> {
     // Activity headers are deliberately bounded; an oversized/malformed value is ignored.
     let mut output = vec![0u16; 2048];
     let mut size = (output.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: size is the output allocation in bytes, and querying is synchronous.
     let ok = unsafe {
         WinHttpQueryHeaders(
             request,
@@ -148,43 +155,45 @@ fn query_header(request: *mut c_void, query: u32) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn open_request(
-    method: &str,
-    url: &str,
-    headers: &[(&str, String)],
-    body: &[u8],
-    receive_timeout_ms: i32,
-) -> io::Result<(Handles, ResponseHead)> {
+fn prepare_request(method: &str, url: &str, receive_timeout_ms: i32) -> io::Result<Handles> {
     let parsed = parse_url(url)?;
     let agent = wide(&format!("NekoPresenceAgent/{}", env!("CARGO_PKG_VERSION")));
+    // SAFETY: the UTF-16 user agent is nul-terminated and valid during WinHttpOpen.
     let session = unsafe {
         WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             ptr::null(),
             ptr::null(),
-            0,
+            WINHTTP_FLAG_ASYNC,
         )
     };
     if session.is_null() {
         return Err(last_error("WinHttpOpen"));
     }
     let operation_timeout_ms = receive_timeout_ms.clamp(1, 10_000);
-    unsafe {
+    let mut handles = Handles {
+        session,
+        connection: ptr::null_mut(),
+        request: ptr::null_mut(),
+    };
+    // SAFETY: the session remains live until Handles drops.
+    if unsafe {
         WinHttpSetTimeouts(
             session,
             operation_timeout_ms,
             operation_timeout_ms,
             operation_timeout_ms,
             receive_timeout_ms,
-        );
+        )
+    } == 0
+    {
+        return Err(last_error("WinHttpSetTimeouts"));
     }
     let host = wide(&parsed.host);
-    let connection = unsafe { WinHttpConnect(session, host.as_ptr(), parsed.port, 0) };
-    if connection.is_null() {
-        unsafe {
-            WinHttpCloseHandle(session);
-        }
+    // SAFETY: host is nul-terminated and WinHttpConnect always runs synchronously.
+    handles.connection = unsafe { WinHttpConnect(session, host.as_ptr(), parsed.port, 0) };
+    if handles.connection.is_null() {
         return Err(last_error("WinHttpConnect"));
     }
     let verb = wide(method);
@@ -194,9 +203,10 @@ fn open_request(
     } else {
         0
     };
-    let request = unsafe {
+    // SAFETY: both strings outlive the synchronous creation of the request.
+    handles.request = unsafe {
         WinHttpOpenRequest(
-            connection,
+            handles.connection,
             verb.as_ptr(),
             path.as_ptr(),
             ptr::null(),
@@ -205,19 +215,11 @@ fn open_request(
             flags,
         )
     };
-    if request.is_null() {
-        unsafe {
-            WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
-        }
+    if handles.request.is_null() {
         return Err(last_error("WinHttpOpenRequest"));
     }
-    let handles = Handles {
-        session,
-        connection,
-        request,
-    };
     let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: WinHttpSetOption copies the policy value synchronously.
     if unsafe {
         WinHttpSetOption(
             handles.request,
@@ -229,11 +231,26 @@ fn open_request(
     {
         return Err(last_error("WinHttpSetOption(redirect policy)"));
     }
-    let header_text = headers
-        .iter()
-        .map(|(name, value)| format!("{name}: {value}\r\n"))
-        .collect::<String>();
-    let header_wide = wide(&header_text);
+    Ok(handles)
+}
+
+fn encoded_headers(headers: &[(&str, String)]) -> Vec<u16> {
+    wide(
+        &headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect::<String>(),
+    )
+}
+
+// SAFETY: an asynchronous caller must keep headers, body and context alive through
+// cancellation, until the final HANDLE_CLOSING callback.
+unsafe fn send_request(
+    handles: &Handles,
+    header_wide: &[u16],
+    body: &[u8],
+    context: usize,
+) -> io::Result<()> {
     let optional = if body.is_empty() {
         ptr::null()
     } else {
@@ -242,26 +259,28 @@ fn open_request(
     let sent = unsafe {
         WinHttpSendRequest(
             handles.request,
-            if header_text.is_empty() {
+            if header_wide.len() == 1 {
                 ptr::null()
             } else {
                 header_wide.as_ptr()
             },
-            header_text.encode_utf16().count() as u32,
+            (header_wide.len() - 1) as u32,
             optional,
             body.len() as u32,
             body.len() as u32,
-            0,
+            context,
         )
     };
     if sent == 0 {
         return Err(last_error("WinHttpSendRequest"));
     }
-    if unsafe { WinHttpReceiveResponse(handles.request, ptr::null_mut()) } == 0 {
-        return Err(last_error("WinHttpReceiveResponse"));
-    }
+    Ok(())
+}
+
+fn response_head(handles: &Handles) -> io::Result<ResponseHead> {
     let mut status = 0u32;
     let mut status_size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: called after headers are available. The numeric output size is a DWORD.
     let queried = unsafe {
         WinHttpQueryHeaders(
             handles.request,
@@ -275,37 +294,11 @@ fn open_request(
     if queried == 0 {
         return Err(last_error("WinHttpQueryHeaders"));
     }
-    let head = ResponseHead {
+    Ok(ResponseHead {
         status,
         content_type: query_header(handles.request, WINHTTP_QUERY_CONTENT_TYPE),
         retry_after: query_header(handles.request, WINHTTP_QUERY_RETRY_AFTER),
-    };
-    Ok((handles, head))
-}
-
-fn read_chunk(request: *mut c_void) -> io::Result<Option<Vec<u8>>> {
-    let mut available = 0u32;
-    if unsafe { WinHttpQueryDataAvailable(request, &mut available) } == 0 {
-        return Err(last_error("WinHttpQueryDataAvailable"));
-    }
-    if available == 0 {
-        return Ok(None);
-    }
-    let mut output = vec![0u8; available.min(64 * 1024) as usize];
-    let mut read = 0u32;
-    if unsafe {
-        WinHttpReadData(
-            request,
-            output.as_mut_ptr() as *mut c_void,
-            output.len() as u32,
-            &mut read,
-        )
-    } == 0
-    {
-        return Err(last_error("WinHttpReadData"));
-    }
-    output.truncate(read as usize);
-    Ok((read > 0).then_some(output))
+    })
 }
 
 #[derive(Default)]
@@ -409,9 +402,27 @@ pub fn request(
     body: &[u8],
     timeout_ms: i32,
 ) -> io::Result<Response> {
-    let (handles, head) = open_request(method, url, headers, body, timeout_ms)?;
+    request_while(method, url, headers, body.to_vec(), timeout_ms, || true)
+}
+
+pub fn request_while(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    body: Vec<u8>,
+    timeout_ms: i32,
+    keep: impl Fn() -> bool,
+) -> io::Result<Response> {
+    // Per-read WinHTTP timeouts do not bound a peer that trickles bytes.
+    // The event stream has its own heartbeat budget and never uses this path.
+    let started = std::time::Instant::now();
+    let limit = Duration::from_millis(timeout_ms.max(1) as u64);
+    let keep = || started.elapsed() < limit && keep();
+    check_request(&keep)?;
+    let mut request = AsyncRequest::new(method, url, headers, body, timeout_ms)?;
+    let head = request.open(&keep)?;
     let mut output = Vec::new();
-    while let Some(chunk) = read_chunk(handles.request)? {
+    while let Some(chunk) = request.read(&keep)? {
         if output.len() + chunk.len() > 2 * 1024 * 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -428,6 +439,214 @@ pub fn request(
     })
 }
 
+// Only the request owner calls WinHTTP. Closing a synchronous request on a second
+// thread races its reader. For an asynchronous request, WinHttpCloseHandle may
+// return before the last callback, so WinHTTP owns one reference until then.
+struct RequestContext {
+    completed: mpsc::Sender<(u32, u32)>,
+    headers: Vec<u16>,
+    body: Vec<u8>,
+    read_buffer: Mutex<Vec<u8>>,
+}
+
+unsafe extern "system" fn request_status(
+    _: *mut c_void,
+    context: usize,
+    status: u32,
+    info: *mut c_void,
+    length: u32,
+) {
+    if context == 0 {
+        return;
+    }
+    let raw = context as *const RequestContext;
+    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+        // SAFETY: this is the final callback for the one request bound below.
+        // WinHTTP releases precisely its reference, even after caller cancellation.
+        unsafe { drop(Arc::from_raw(raw)) };
+        return;
+    }
+    // SAFETY: our WinHTTP reference remains live through this callback. Only
+    // copied scalars leave it. WinHTTP owns the status-specific info pointer.
+    let completed = unsafe { &*raw }.completed.clone();
+    let value = match status {
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE if !info.is_null() && length == 4 => {
+            // SAFETY: DATA_AVAILABLE supplies one DWORD.
+            unsafe { info.cast::<u32>().read_unaligned() }
+        }
+        WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
+            if !info.is_null()
+                && length as usize >= std::mem::size_of::<WINHTTP_ASYNC_RESULT>() =>
+        {
+            // SAFETY: REQUEST_ERROR supplies a WINHTTP_ASYNC_RESULT.
+            unsafe { info.cast::<WINHTTP_ASYNC_RESULT>().read_unaligned().dwError }
+        }
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE => length,
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+        | WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => 0,
+        _ => {
+            let _ = completed.send((WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, 0));
+            return;
+        }
+    };
+    let _ = completed.send((status, value));
+}
+
+struct AsyncRequest {
+    handles: Handles,
+    context: Arc<RequestContext>,
+    completions: mpsc::Receiver<(u32, u32)>,
+}
+
+fn check_request(should_continue: &impl Fn() -> bool) -> io::Result<()> {
+    if should_continue() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "request cancelled",
+        ))
+    }
+}
+
+impl AsyncRequest {
+    fn new(
+        method: &str,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+        timeout_ms: i32,
+    ) -> io::Result<Self> {
+        let handles = prepare_request(method, url, timeout_ms)?;
+        // WINHTTP_CALLBACK_FLAG_HANDLES is the union of the two handle flags.
+        let mask = WINHTTP_CALLBACK_STATUS_HANDLE_CREATED
+            | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING
+            | WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+            | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+            | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
+            | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
+            | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR;
+        // SAFETY: a fresh request has no previous callback. A non-null previous
+        // pointer (including WINHTTP_INVALID_STATUS_CALLBACK) is unexpected.
+        if unsafe { WinHttpSetStatusCallback(handles.request, Some(request_status), mask, 0) }
+            .is_some()
+        {
+            return Err(last_error("WinHttpSetStatusCallback"));
+        }
+        let (completed, completions) = mpsc::channel();
+        let context = Arc::new(RequestContext {
+            completed,
+            headers: encoded_headers(headers),
+            body,
+            read_buffer: Mutex::new(Vec::new()),
+        });
+        let raw = Arc::into_raw(context.clone());
+        // SAFETY: bind a nonzero DWORD_PTR before the first send, including
+        // synchronous send failures. The request has no children.
+        if unsafe {
+            WinHttpSetOption(
+                handles.request,
+                WINHTTP_OPTION_CONTEXT_VALUE,
+                ptr::from_ref(&raw).cast(),
+                std::mem::size_of_val(&raw) as u32,
+            )
+        } == 0
+        {
+            let error = last_error("WinHttpSetOption(context)");
+            // SAFETY: the failed option never transferred ownership to WinHTTP.
+            unsafe { drop(Arc::from_raw(raw)) };
+            return Err(error);
+        }
+        Ok(Self {
+            handles,
+            context,
+            completions,
+        })
+    }
+
+    fn wait(&self, expected: u32, keep: &impl Fn() -> bool) -> io::Result<u32> {
+        // One operation in flight. Completions may be inline or asynchronous.
+        // A blocking wait replaces the per-stream monitoring thread.
+        loop {
+            check_request(keep)?;
+            match self.completions.recv_timeout(Duration::from_millis(200)) {
+                Ok((status, value)) if status == expected => {
+                    check_request(keep)?;
+                    return Ok(value);
+                }
+                Ok((WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, code)) => {
+                    return Err(io::Error::other(format!(
+                        "WinHTTP request failed: Win32 {code}"
+                    )));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return Err(io::Error::other("unexpected WinHTTP completion")),
+            }
+        }
+    }
+
+    fn open(&self, keep: &impl Fn() -> bool) -> io::Result<ResponseHead> {
+        check_request(keep)?;
+        // SAFETY: the registered context owns headers and body until HANDLE_CLOSING.
+        unsafe {
+            send_request(
+                &self.handles,
+                &self.context.headers,
+                &self.context.body,
+                Arc::as_ptr(&self.context) as usize,
+            )?;
+        }
+        self.wait(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, keep)?;
+        // SAFETY: the send completed and no other operation is in flight.
+        if unsafe { WinHttpReceiveResponse(self.handles.request, ptr::null_mut()) } == 0 {
+            return Err(last_error("WinHttpReceiveResponse"));
+        }
+        self.wait(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, keep)?;
+        response_head(&self.handles)
+    }
+
+    fn read(&mut self, keep: &impl Fn() -> bool) -> io::Result<Option<Vec<u8>>> {
+        check_request(keep)?;
+        // SAFETY: async mode requires a null output pointer. Wait for available
+        // bytes so a single heartbeat can be delivered without filling a buffer.
+        if unsafe { WinHttpQueryDataAvailable(self.handles.request, ptr::null_mut()) } == 0 {
+            return Err(last_error("WinHttpQueryDataAvailable"));
+        }
+        let available = self.wait(WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, keep)?;
+        // Confirm EOF with READ_COMPLETE, including a zero availability hint.
+        let size = if available == 0 {
+            8192
+        } else {
+            available.min(64 * 1024)
+        };
+        let mut buffer = self.context.read_buffer.lock().unwrap();
+        if !buffer.is_empty() {
+            return Err(io::Error::other("previous stream read still pending"));
+        }
+        buffer.resize(size as usize, 0);
+        // SAFETY: the allocation belongs to the registered context even if the
+        // caller cancels. No code reads or resizes it until READ_COMPLETE, and the
+        // callback never takes this mutex. Async byte counts must use NULL.
+        if unsafe {
+            WinHttpReadData(
+                self.handles.request,
+                buffer.as_mut_ptr().cast(),
+                size,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(last_error("WinHttpReadData"));
+        }
+        let read = self.wait(WINHTTP_CALLBACK_STATUS_READ_COMPLETE, keep)?;
+        if read > size {
+            return Err(io::Error::other("invalid WinHTTP read size"));
+        }
+        buffer.truncate(read as usize);
+        Ok((read != 0).then(|| std::mem::take(&mut *buffer)))
+    }
+}
+
 pub fn stream_lines<F, O, C>(
     url: &str,
     headers: &[(&str, String)],
@@ -440,10 +659,12 @@ where
     O: FnMut(&ResponseHead),
     C: Fn() -> bool + Sync,
 {
-    let (mut handles, head) = open_request("GET", url, headers, &[], 45_000)?;
+    check_request(&should_continue)?;
+    let mut stream = AsyncRequest::new("GET", url, headers, Vec::new(), 45_000)?;
+    let head = stream.open(&should_continue)?;
     if head.status != 200 || !is_content_type(&head.content_type, "text/event-stream") {
         let mut error_body = Vec::new();
-        while let Some(chunk) = read_chunk(handles.request)? {
+        while let Some(chunk) = stream.read(&should_continue)? {
             if error_body.len() + chunk.len() > 64 * 1024 {
                 break;
             }
@@ -455,52 +676,16 @@ where
     // not the later point at which the long-lived response happens to end.
     on_open(&head);
     let mut decoder = SseLineDecoder::new();
-    let stop_monitor = AtomicBool::new(false);
-    let request_closed = AtomicBool::new(false);
-    let request_handle = handles.request as usize;
-    let read_result = thread::scope(|scope| {
-        let monitor = scope.spawn(|| {
-            while !stop_monitor.load(Ordering::Acquire) {
-                if !should_continue() {
-                    request_closed.store(true, Ordering::Release);
-                    unsafe {
-                        WinHttpCloseHandle(request_handle as *mut c_void);
-                    }
-                    break;
-                }
-                thread::sleep(Duration::from_millis(25));
-            }
-        });
-        let result = (|| -> io::Result<()> {
-            while should_continue() {
-                let Some(chunk) = read_chunk(handles.request)? else {
-                    break;
-                };
-                let mut dispatch = |line: &str| {
-                    if should_continue() {
-                        on_line(line);
-                    }
-                };
-                decoder.push(&chunk, &mut dispatch)?;
-            }
-            let mut dispatch = |line: &str| {
-                if should_continue() {
-                    on_line(line);
-                }
-            };
-            decoder.finish(&mut dispatch);
-            Ok(())
-        })();
-        stop_monitor.store(true, Ordering::Release);
-        let _ = monitor.join();
-        result
-    });
-    if request_closed.load(Ordering::Acquire) {
-        // The cancellation monitor owns this close. Prevent Handles::drop from closing the
-        // same WinHTTP request a second time.
-        handles.request = ptr::null_mut();
+    let mut dispatch = |line: &str| {
+        if should_continue() {
+            on_line(line);
+        }
+    };
+    while let Some(chunk) = stream.read(&should_continue)? {
+        decoder.push(&chunk, &mut dispatch)?;
     }
-    read_result?;
+    decoder.finish(&mut dispatch);
+    check_request(&should_continue)?;
     Ok(StreamResponse {
         head,
         error_body: Vec::new(),
@@ -542,6 +727,102 @@ mod tests {
             stream.flush().unwrap();
         });
         (format!("http://{address}/activity"), handle)
+    }
+
+    #[test]
+    fn a_trickling_response_cannot_renew_the_request_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n");
+            for _ in 0..40 {
+                if stream.write_all(b"a").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let started = Instant::now();
+        let result = super::request_while(
+            "GET",
+            &format!("http://{address}/status"),
+            &[],
+            vec![],
+            300,
+            || true,
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cancelled_response_headers_release_context_after_late_completion() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = Arc::new(AtomicBool::new(false));
+        let signal = received.clone();
+        let (release, wait) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            signal.store(true, Ordering::Release);
+            // Keep the connection open until after the owner has closed the handle.
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+        });
+        let stream = super::AsyncRequest::new(
+            "GET",
+            &format!("http://{address}/events"),
+            &[],
+            Vec::new(),
+            45_000,
+        )
+        .unwrap();
+        let started = Instant::now();
+        let result = stream.open(&|| !received.load(Ordering::Acquire));
+        let elapsed = started.elapsed();
+        drop(stream.handles);
+        drop(stream.context);
+        let _ = release.send(());
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(elapsed < Duration::from_secs(1), "cancel took {elapsed:?}");
+        // Late completions are permitted. Only HANDLE_CLOSING releases the last
+        // sender. A leaked context would time out instead of disconnecting.
+        loop {
+            match stream.completions.recv_timeout(Duration::from_secs(3)) {
+                Ok(_) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("context was retained"),
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_a_stream_discards_remaining_buffered_lines() {
+        let (url, server) = mock_response(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nid: 1\ndata: pending\n\n",
+        );
+        let mut lines = Vec::new();
+        let keep = AtomicBool::new(true);
+        let result = stream_lines(
+            &url,
+            &[],
+            |line| {
+                lines.push(line.to_owned());
+                keep.store(false, Ordering::Release);
+            },
+            |_| {},
+            || keep.load(Ordering::Acquire),
+        );
+        server.join().unwrap();
+        assert!(matches!(result, Err(error) if error.kind() == std::io::ErrorKind::Interrupted));
+        assert_eq!(lines, ["id: 1"]);
     }
 
     #[test]
