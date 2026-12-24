@@ -15,10 +15,11 @@ const executablePath = process.platform === 'win32'
   ? resolve('dist/electron-next/win-unpacked/NekoNextElectron.exe')
   : resolve('dist/electron-linux/linux-unpacked/neko-next');
 let current;
-const errors = [], requests = [], answers = ['success','drop','success'];
+const errors = [], requests = [], presence = [], answers = ['success','drop','success'];
 const service = await startServer({scenarios:answers, onRequest(req) {
   requests.push(req.route);
   if (req.route === '/api/v2/status/report') {
+    presence.push(req.data.status);
     if (req.image || req.data.appName !== '隐身模式' || req.data.packageName !== '') errors.push('unexpected sensitive data');
   }
 }});
@@ -144,6 +145,46 @@ async function pairingBoundaries(app,w) {
   assert.equal(service.counts.reports,0);
   assert.equal(await profile(),before);
 }
+// Replay requests recorded from a real open consent screen across each
+// native boundary, including a same-renderer reopen inside the grace period.
+async function grantBoundaries(app,w) {
+  const read = async () => (await command(w,{kind:'read'})).state;
+  const start = context => command(w,{kind:'start',context,minutes:15,
+    scope:{title:false,screen:false,excluded:[]}});
+  const initial = await read();
+  const total = requests.length;
+  const disk = await profile();
+  await w.locator('label[for="basic"]').click();
+  await hideAndRestore(app,w,false,async () => {
+    const hidden = await read();
+    assert.ok(hidden.context > initial.context);
+    assert.equal((await start(hidden.context)).issue,'cancelled');
+  });
+  await panel(w,'home');
+  assert.equal((await start(initial.context)).issue,'stale');
+  for (const [pause,wake] of [['lock-screen','unlock-screen'],['suspend','resume']]) {
+    await click(w,'primary-action');
+    await panel(w,'scope');
+    assert.equal(await w.locator('#basic').isChecked(),false);
+    await w.locator('label[for="basic"]').click();
+    const prior = await read();
+    await app.evaluate(({powerMonitor},event) => { powerMonitor.emit(event); },pause);
+    try {
+      await panel(w,'home');
+      assert.equal((await start((await read()).context)).issue,'cancelled');
+    } finally {
+      await app.evaluate(({powerMonitor},event) => { powerMonitor.emit(event); },wake);
+    }
+    assert.equal((await start(prior.context)).issue,'stale');
+    assert.equal((await read()).stage,'ready');
+  }
+  assert.equal(requests.length,total);
+  assert.equal(await profile(),disk);
+  await click(w,'primary-action');
+  await panel(w,'scope');
+  assert.equal(await w.locator('#basic').isChecked(),false);
+}
+
 async function pair(w,login) {
   await w.keyboard.press('Control+Enter');
   await panel(w,'pair');
@@ -220,6 +261,8 @@ try {
   await pairingBoundaries(app,w);
   console.log('Two-stage pairing, native hide, synthetic lock/suspend and stale IPC rejection passed');
   await pair(w,false);
+  await grantBoundaries(app,w);
+  console.log('Delayed consent requests rejected before and after a rapid reopen, screen lock and suspend');
   assert.equal(service.counts.reports,0);
   await w.keyboard.press('Control+Enter');
   assert.equal(service.counts.reports,0);
@@ -309,8 +352,27 @@ try {
   w = await recalled;
   await ready(w);
   await pair(w,false);
+  // Substitute the input-idle reading only in this final disposable process.
+  // Its independent power events must override a zero-second idle reading.
+  await session.evaluate(({powerMonitor}) => {
+    Object.defineProperty(powerMonitor, 'getSystemIdleTime', {value: () => 0, configurable: true});
+  });
   await begin(w);
   await stage(w,'confirmed');
+  assert.equal(presence.at(-1),'online');
+  for (const [event,idle,target] of [['lock-screen',0,'away'],['unlock-screen',299,'online'],[null,300,'away']]) {
+    const n = presence.length;
+    await session.evaluate(({powerMonitor},[name,seconds]) => {
+      Object.defineProperty(powerMonitor, 'getSystemIdleTime', {value: () => seconds, configurable: true});
+      if (name) powerMonitor.emit(name);
+    },[event,idle]);
+    const until = Date.now() + 13000;
+    while (presence.length === n && Date.now() < until) await wait(40);
+    assert.ok(presence.length > n);
+    assert.equal(presence[n],target);
+    await stage(w,'confirmed');
+  }
+  console.log('Lock takes effect on the next report, with idle checks at 299 and 300 seconds');
   const stopped = session.waitForEvent('close',{timeout:9000});
   await session.evaluate(({BrowserWindow}) => {
     const owners = BrowserWindow.getAllWindows().filter(win => win.isVisible());

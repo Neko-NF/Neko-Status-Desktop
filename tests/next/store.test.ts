@@ -542,3 +542,25 @@ for (const fallback of [false,true]) {
     assert.equal(reopened.profile.key,fallback ? null : paired.key);
   });
 }
+
+test('cancellation before either file replacement never commits credentials or narrows the fallback rules', t => {
+  for (const when of [1, 2]) {
+    const { store, folder, primary, backup } = setup(t);
+    const previous = { ...initial(), excluded: ['Private.exe'] };
+    store.write(previous);
+    store.write(previous);
+    const original = readFileSync(primary);
+    let calls = 0;
+    assert.throws(() => store.write({ ...paired, excluded: [] }, () => {
+      if (++calls === when) throw new Fault('cancelled');
+    }), issue('cancelled'));
+    assert.equal(calls, when);
+    assert.deepEqual(readFileSync(primary), original);
+    assert.deepEqual(store.read().profile, previous);
+    assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).excluded, previous.excluded);
+    assert.deepEqual(readdirSync(folder).sort(), ['profile.v1.json', 'profile.v1.json.bak']);
+  }
+  const { store, folder } = setup(t);
+  assert.throws(() => store.write(paired, () => { throw new Fault('stale'); }), issue('stale'));
+  assert.deepEqual(readdirSync(folder), []);
+});

@@ -849,3 +849,163 @@ test('failed disk removal revokes memory immediately, preserves the warning and 
   assert.ok(!retry.state.saved && !retry.state.lockedCredential);
   assert.equal(f.profile.key,null);
 });
+
+test('closing a draft invalidates start even after a quick reopen, with no change to a completed grant', async () => {
+  for (const phase of ['ready', 'paused']) {
+    for (const boundary of ['hide', 'interrupt', 'minimize']) {
+      const f = fixture({ saved: true });
+      if (phase === 'paused') await f.send('pause');
+      const context = f.state().context;
+      if (boundary === 'hide') await f.send('hide');
+      if (boundary === 'interrupt') f.engine.interruptCapture();
+      if (boundary === 'minimize') f.engine.dismissWindow();
+      f.clock.open = true;
+      assert.equal((await f.send('start', { context, scope: grant, minutes: 15 })).issue, 'stale');
+      assert.equal((await f.step()).stage, phase);
+      assert.equal(f.state().receipts.length, 0);
+      assert(!f.logs.includes('write') && !f.logs.includes('validate'));
+      assert.equal((await f.start(15)).state.stage, 'queued');
+      const authorized = f.state().context;
+      await f.send('hide');
+      assert.equal((await f.step()).stage, 'confirmed');
+      assert.equal(f.state().context, authorized);
+      assert.equal((await f.edit('withdraw', { item: 'all' })).state.stage, 'paused');
+      assert.equal((await f.step(120_000)).receipts.length, 1);
+    }
+  }
+});
+
+test('start must still have a visible, unlocked owner before and after slow checks', async () => {
+  for (const boundary of ['already hidden', 'cannot tell', 'during probe', 'during write']) {
+    const f = fixture({ saved: true });
+    const context = f.state().context;
+    const check = f.env.canPair;
+    if (boundary === 'already hidden') f.clock.open = false;
+    if (boundary === 'cannot tell') f.env.canPair = () => { throw new Error('unmapped'); };
+    if (boundary === 'during probe') f.env.previous = () => { f.clock.open = false; return 'clear'; };
+    if (boundary === 'during write') {
+      const write = f.env.store.write;
+      f.env.store.write = p => { write(p); f.clock.open = false; };
+    }
+    assert.equal((await f.start(30)).issue, 'cancelled', boundary);
+    assert.equal(f.logs.includes('write'), boundary === 'during write');
+    f.clock.open = true;
+    f.env.canPair = check;
+    assert.equal((await f.send('start', { context, minutes: 30, scope: grant })).issue, 'stale');
+    assert.equal((await f.step()).stage, 'ready');
+    assert(!f.state().scope.screen && !f.state().scope.title && !f.logs.includes('validate'));
+    assert.deepEqual(f.state().scope.excluded, f.profile.excluded);
+  }
+});
+
+test('a competing client discovered at dispatch stops all scopes including basic-only and title-only', async () => {
+  for (const scope of [emptyScope(), { ...grant, screen: false }, { ...grant, title: false }, grant]) {
+    for (const result of ['running','configured','unknown'] as const) {
+      const f = fixture({ saved: true });
+      const power = f.env.power;
+      f.env.power = () => { f.clock.previous = result; return power(); };
+      await f.start(15, scope);
+      const state = await f.step();
+      assert.equal(state.stage, 'paused');
+      assert.equal(state.previous, result);
+      assert.equal(state.issue, 'legacy');
+      assert.equal(state.receipts.length, 0);
+      assert.equal(state.nextAt, null);
+      assert(!f.logs.some(x => x.startsWith('sent-')));
+    }
+  }
+});
+
+test('a lock or unreadable desktop immediately before dispatch discards the protected payload', async () => {
+  for (const scope of [grant, { ...grant, screen: false }, { ...grant, title: false }]) {
+    for (const fails of [false, true]) {
+      const f = fixture({ saved: true });
+      const power = f.env.power;
+      f.env.power = () => {
+        f.env.source.locked = () => { if (fails) throw new Error('desktop unavailable'); return true; };
+        return power();
+      };
+      await f.start(15, scope);
+      const state = await f.step();
+      assert.equal(state.stage, 'queued');
+      assert.equal(state.receipts.length, 0);
+      assert(!f.logs.some(x => x.startsWith('sent-')));
+      assert(f.logs.includes('foreground'));
+      f.env.power = power;
+      f.env.source.locked = () => false;
+      const first = (await f.step(10_000)).receipts[0]!;
+      assert.equal(first.title, scope.title ? 'retry' : 'off');
+      assert.equal(first.screen, scope.screen ? 'retry' : 'off');
+      assert.equal(first.outcome, 'confirmed');
+      assert.equal((await f.step(10_000)).receipts.length, 2);
+    }
+  }
+});
+
+test('pair preflight and staged replacement cannot outlive a dismissal or the confirmation deadline', async t => {
+  for (const at of ['before network', 'after preparation', 'before swap', 'deadline']) {
+    const { launch, open, folder } = localProfile(t);
+    const f = launch();
+    if (at === 'before network') {
+      f.env.store.checkPairing = () => { f.clock.open = false; };
+    } else {
+      const saved = f.env.store.write.bind(f.env.store);
+      f.env.store.write = (profile, guard) => saved(profile, () => {
+        if (at === 'deadline') f.clock.wall += 20_001;
+        if (at === 'before swap') f.clock.open = false;
+        guard?.();
+      });
+    }
+    const context = f.state().context;
+    const pending = await f.verify(true);
+    if (at === 'after preparation') f.env.store.checkPairing = () => { f.engine.dismissWindow(); };
+    const result = pending.issue ? pending : await f.send('acceptPair', { context });
+    assert.equal(f.logs.includes('pair'), at !== 'before network');
+    assert.equal(result.issue, at === 'deadline' ? 'stale' : 'cancelled');
+    assert(!f.state().paired && !f.state().connecting && !f.state().storageWarning);
+    assert.equal(open().read().profile.key, null);
+    assert.deepEqual(readdirSync(folder), []);
+  }
+});
+
+test('an idle-state lock retires a visible grant once without a new timer or a power event', async () => {
+  const f = fixture({ saved: true });
+  const context = (await f.send('read')).state.context;
+  f.clock.open = false;
+  const closed = await f.step();
+  assert.equal(closed.context, context + 1);
+  assert.equal((await f.step(5000)).context, closed.context);
+  f.clock.open = true;
+  assert.equal((await f.send('start', { context, scope:grant, minutes:0 })).issue, 'stale');
+  assert.equal((await f.start()).state.stage, 'queued');
+});
+
+test('hiding only invalidates drafts, without blocking a pending removal for the same device', async () => {
+  for (const locked of [false, true]) {
+    const f = fixture({ saved: !locked, locked });
+    const context = f.state().context;
+    await f.send('hide');
+    f.engine.interruptCapture();
+    const removed = await f.send('forget', { context });
+    assert.equal(removed.issue, undefined);
+    assert(!removed.state.saved && !removed.state.paired && !removed.state.lockedCredential);
+    f.clock.open = true;
+    assert.equal((await f.pair()).issue, undefined);
+    assert.equal((await f.send('forget', { context })).issue, 'stale');
+    assert(f.state().paired);
+  }
+});
+
+test('a hidden window cannot start new work, edit preferences or launch an installer', async () => {
+  const f = fixture({ saved: true });
+  await f.send('hide');
+  for (const command of ['checkUpdate','install','rollback','download','retry']) {
+    assert.equal((await f.send(command)).issue, 'cancelled');
+  }
+  assert.equal((await f.send('migrate', { apply:true })).issue, 'cancelled');
+  assert.equal((await f.send('startup', { enabled:true })).issue, 'cancelled');
+  assert.equal((await f.edit('settings', { prefs:DEFAULTS })).issue, 'cancelled');
+  assert.equal((await f.edit('rules', { excluded:['Private.exe'] })).issue, 'cancelled');
+  assert.deepEqual(f.logs, ['hide']);
+  assert.equal((await f.send('pause')).state.stage, 'paused');
+});

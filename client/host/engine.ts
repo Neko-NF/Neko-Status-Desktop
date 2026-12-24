@@ -77,6 +77,8 @@ export class Engine {
   private sampleAt = 0;
   private deadline = Infinity;
   private grantedAt?: number;
+  private dismissed?: { first: number; last: number };
+  private formVisible = false;
   private due = Infinity;
   private readonly retryByOrigin = new Map<string, number>();
   private get limitedUntil() { return this.retryByOrigin.get(this.s.endpoint) ?? 0; }
@@ -160,6 +162,11 @@ export class Engine {
     let changed = false;
     if (mono >= this.sampleAt) {
       this.sampleAt = mono + SAMPLE_MS; // skip missed samples on wake
+      if (this.auth && !active(this.s.stage)) {
+        const open = this.canPair();
+        if (this.formVisible && !open) this.dismissWindow();
+        this.formVisible = open;
+      }
       const at = this.host.now();
       try { this.s.samples.push(this.host.sample(at)); }
       catch { this.s.samples.push({ at, cpu: null, used: null, total: null, ac: null, battery: null }); }
@@ -224,8 +231,19 @@ export class Engine {
       await this.host.api.authorize(auth, signal);
       if (!this.current(op) || !this.alone()) return;
       const data = await collect(this.s.scope, this.host.source, this.failures > 0, signal);
-      if (!this.current(op) || (this.s.scope.screen && !this.alone())) return;
+      if (!this.current(op)) return;
       const power = this.host.power();
+      // Even a title-only or device-only report may now compete with a
+      // newly started legacy agent. No receipt exists before dispatch.
+      if (!this.current(op) || !this.alone()) return;
+      if (data.app || data.png) {
+        let locked = true;
+        try { locked = this.host.source.locked(); } catch { /* drop this snapshot */ }
+        if (locked) {
+          if (this.current(op)) this.interruptCapture();
+          return;
+        }
+      }
       if (!this.current(op)) return;
       const receipt: Receipt = {
         id: ++this.serial, at: this.host.now(), acknowledgedAt: null, outcome: 'pending',
@@ -274,7 +292,7 @@ export class Engine {
   // screenshot queued across a lock or suspend boundary.
   interruptCapture() {
     if (this.stopped) return;
-    this.cancelPair();
+    this.dismissWindow();
     if (!this.flight) return;
     this.abortAttempt();
     this.failures = Math.max(this.failures, 1);
@@ -283,10 +301,10 @@ export class Engine {
     this.notify();
   }
 
-  private save(changes: Partial<Profile>, forgetting = false) {
+  private save(changes: Partial<Profile>, forgetting = false, beforeCommit?: () => void) {
     if (this.s.lockedCredential && !forgetting) throw new Fault('secret');
     const profile = { ...this.profile, ...changes };
-    this.host.store.write(profile);
+    this.host.store.write(profile, beforeCommit);
     this.profile = profile;
     this.s.storageWarning = false;
   }
@@ -304,6 +322,7 @@ export class Engine {
       if (remember && !this.s.canSave) throw new Fault('secret');
       this.notify();
       const origin = endpoint(cmd.endpoint);
+      if (this.pairing !== op || context !== this.s.context || !this.canPair()) throw new Fault('cancelled');
       const key = await this.host.api.pair({ ...cmd, endpoint: origin }, op.controller.signal);
       if (this.pairing !== op || context !== this.s.context || !this.canPair()) throw new Fault('cancelled');
       op.verified = { auth: { key, endpoint: origin }, remember,
@@ -338,13 +357,19 @@ export class Engine {
     this.s.connecting = false;
     this.s.context++;
     try {
-      if (!this.canPair()) throw new Fault('cancelled');
-      if (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until) throw new Fault('stale');
       const { auth, remember } = pending;
+      const expected = this.s.context;
+      const verify = () => {
+        if (!this.canPair() || this.s.context !== expected) throw new Fault('cancelled');
+        if (this.host.elapsed() >= pending.deadline || this.host.now() >= pending.until) throw new Fault('stale');
+      };
+      verify();
       this.host.store.checkPairing(this.profile);
-      this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null });
+      verify();
+      this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null }, false, verify);
       this.grantedAt = undefined;
       this.auth = auth;
+      this.formVisible = true;
       this.failures = 0;
       Object.assign(this.s, { paired: true, saved: remember, stage: 'ready', endpoint: auth.endpoint,
         issue: null, lastAck: null, receipts: [] });
@@ -369,6 +394,33 @@ export class Engine {
     this.notify();
   }
 
+  // A dismissed grant form can leave a Start message behind. Make its
+  // context invalid even if the same window is already visible again.
+  // An active, previously authorized session can continue in the tray.
+  dismissWindow() {
+    this.formVisible = false;
+    if (this.stopped || active(this.s.stage)) return;
+    const first = this.reductionFloor();
+    if (!this.auth) this.dropPair();
+    this.s.context++;
+    this.dismissed = { first, last: this.s.context };
+    this.notify();
+  }
+
+  // Closing a view must not defeat a pending request to remove this same
+  // device. Any intervening identity or settings change closes this range.
+  private reductionFloor() {
+    return this.dismissed?.last === this.s.context ? this.dismissed.first : this.s.context;
+  }
+
+  private requireGrantOwner(context: number) {
+    if (this.s.context !== context) throw new Fault('stale');
+    if (!this.canPair()) {
+      this.dismissWindow();
+      throw new Fault('cancelled');
+    }
+  }
+
   private forget() {
     this.dropPair();
     this.halt('paused');
@@ -391,6 +443,8 @@ export class Engine {
     if (this.host.store.storageBlocked) throw new Fault('storage');
     if (!this.auth || this.s.stage === 'denied') throw new Fault('denied');
     requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
+    const verify = () => this.requireGrantOwner(cmd.context);
+    verify();
     this.s.previous = this.previous();
     if (this.s.previous !== 'clear') {
       this.s.issue = 'legacy';
@@ -399,8 +453,11 @@ export class Engine {
     }
     if (!this.s.windows && (cmd.scope.title || cmd.scope.screen)) throw new Fault('unavailable');
     if (JSON.stringify(this.profile.excluded) !== JSON.stringify(cmd.scope.excluded)) {
-      this.save({ excluded: [...cmd.scope.excluded] });
+      verify();
+      this.save({ excluded: [...cmd.scope.excluded] }, false, verify);
+      this.s.scope.excluded = this.profile.excluded;
     }
+    verify();
     this.s.scope = structuredClone(cmd.scope);
     this.s.context++;
     this.grantedAt = this.s.context;
@@ -440,11 +497,16 @@ export class Engine {
       if ('context' in c) {
         // A partially revoked grant may share a frame with a theme change.
         // Permit only narrowing the very same grant, even after a pause.
-        const first = c.kind === 'withdraw' ? this.grantedAt ?? this.s.context : this.s.context;
+        const first = c.kind === 'withdraw' ? this.grantedAt ?? this.reductionFloor()
+          : c.kind === 'forget' ? this.reductionFloor() : this.s.context;
         if (c.context < first || c.context > this.s.context) throw new Fault('stale');
       }
+      if (['rules','settings','startup','migrate','retry','checkUpdate','download','install','rollback'].includes(c.kind)
+          && !this.canPair()) throw new Fault('cancelled');
       switch (c.kind) {
-        case 'read': break;
+        case 'read':
+          if (this.auth && !active(this.s.stage) && this.canPair()) this.formVisible = true;
+          break;
         case 'recheck':
           if (active(this.s.stage)) this.alone();
           else {
@@ -529,7 +591,7 @@ export class Engine {
           } finally { if (launch) this.handedOff = false; }
           break;
         }
-        case 'hide': this.cancelPair(); this.host.hide(); break;
+        case 'hide': this.dismissWindow(); this.host.hide(); break;
         case 'exit': void this.shutdown('window_close'); break;
       }
       return { state: this.snapshot() };

@@ -222,7 +222,7 @@ function stage(file: string, value: Stored): Staged {
   }
 }
 
-function atomicWrite(file: string, next: Stored, previous: Stored | undefined) {
+function atomicWrite(file: string, next: Stored, previous: Stored | undefined, beforeCommit?: () => void) {
   const replacement = stage(file, next);
   let recovery: Staged | undefined, fallback: Staged | undefined;
   try {
@@ -233,9 +233,15 @@ function atomicWrite(file: string, next: Stored, previous: Stored | undefined) {
       const safe = { ...previous, protectedKey: null };
       if (JSON.stringify(previous.excluded) !== JSON.stringify(next.excluded)) recovery = stage(backup, safe);
       fallback = stage(backup, { ...safe, excluded: next.excluded });
-      fallback.commit();
     }
-    try { replacement.commit(); }
+    // Vault access and flushing the staged files can take long enough
+    // for the credential or sharing form to lose its owner.
+    beforeCommit?.();
+    fallback?.commit();
+    try {
+      if (fallback) beforeCommit?.();
+      replacement.commit();
+    }
     catch (error) { recovery?.commit(); throw error; }
   } finally {
     replacement.discard();
@@ -400,7 +406,7 @@ export class Store {
     } catch { throw new Fault('storage'); }
   }
 
-  write(profile: Profile): void {
+  write(profile: Profile, beforeCommit?: () => void): void {
     try {
       if (this.incomplete) throw new Fault('storage');
       exact(profile, [...fields, 'key']);
@@ -413,9 +419,9 @@ export class Store {
       const previous = stored(primary) ?? stored(savedBackup) ?? (savedBackup.state === 'missing' ? undefined : {
         version: 1, prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, migration: null, excluded: [], protectedKey: null,
       });
-      atomicWrite(this.file, next, previous);
+      atomicWrite(this.file, next, previous, beforeCommit);
     } catch (error) {
-      if (error instanceof Fault && error.issue === 'secret') throw error;
+      if (error instanceof Fault && ['secret','cancelled','stale'].includes(error.issue)) throw error;
       throw new Fault('storage');
     }
   }

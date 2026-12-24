@@ -133,6 +133,11 @@ function show() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.webContents.on('did-start-navigation', details => {
+    if (main === window && pairWindow && details.isMainFrame && !details.isSameDocument) {
+      engine.dismissWindow();
+    }
+  });
   window.webContents.on('render-process-gone', () => {
     if (closing || main !== window) return;
     pairWindow = false;
@@ -149,7 +154,7 @@ function show() {
     if (closing || main !== window || window.isDestroyed()) return;
     const revoke = !open && pairWindow;
     pairWindow = open;
-    if (revoke) engine.cancelPair();
+    if (revoke) engine.dismissWindow();
     publishVisibility();
   }
   window.on('hide', () => availability(false));
@@ -173,7 +178,7 @@ function show() {
     if (main !== window) return;
     main = undefined;
     visible = false;
-    if (pairWindow && !closing) engine.cancelPair();
+    if (pairWindow && !closing) engine.dismissWindow();
     pairWindow = false;
   });
   window.once('ready-to-show', () => { if (main === window && !closing) window.show(); });
@@ -282,7 +287,8 @@ function start() {
       mark(point.cpu != null && point.used != null ? 'S' : 's');
       return point;
     },
-    power: () => ({ ...power(), away: powerMonitor.getSystemIdleTime() >= 300 }),
+    power: () => ({ ...power(), away: asleep || locked ||
+      powerMonitor.getSystemIdleState(300) === 'locked' || powerMonitor.getSystemIdleTime() >= 300 }),
     previous, getStartup: readStartup,
     setStartup(enabled) {
       if (!canStart) throw new Fault('unavailable');
@@ -290,7 +296,7 @@ function start() {
       return readStartup();
     },
     source: {
-      locked: () => !!isolated || !win || asleep || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
+      locked: () => !!isolated || !win || asleep || locked || win.locked() || powerMonitor.getSystemIdleState(300) === 'locked',
       foreground: title => win?.foreground(title) ?? null,
       async thumbnail(signal) {
         signal.throwIfAborted();
