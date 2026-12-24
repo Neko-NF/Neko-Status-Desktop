@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 由 Rust 接管限时分享、撤回、断线重试、休眠和退出。更新检查限定同一产品，安装与回退前要求完整性和 Windows 同签名验证。
+
 - 修复 Windows 长期无人输入时的离开状态，保留系统时钟计数回绕边界。
 
 - 修复比较版主文件被占用时，备份可能提前丢失排除规则的问题。

@@ -6,5 +6,8 @@ pub mod model;
 pub mod platform;
 pub mod privacy;
 pub mod protocol;
+pub mod service;
+mod session;
 pub mod store;
+pub mod update;
 pub mod validate;

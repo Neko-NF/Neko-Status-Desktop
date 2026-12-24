@@ -97,3 +97,9 @@
 - 在 Electron 比较版复现相同的备份回退问题。Linux 注入重命名失败，Windows Node 22 + Wine 中用 `CreateFileW` 占用测试文件。两个场景修复前各 35 通过、2 失败，修正后分别 37 通过。独立复跑 106 项、类型检查和整个窗口冒烟流程成功。Rust release 内核构建已通过。
 - [远端 Rust](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51639245384) Linux 和 Windows 原生 MSVC 的全套内核检查、release 编译成功。[窗口测试](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51639245625) 在 Windows 便携包通过，Linux Chrome 发现过快按 Tab 会跳过分享记录。禁用布局观察复现，滚动区存在但焦点跳到返回。改在装入时同步设置滚动区语义，并添加同一点击事件内的检查。已复跑 109 个场景、60 次 axe、立即取值与真实点击、Page Down。
 - [平台边界](rewrite/rust-platform.md)修复 Windows 约 25 天无人输入后又显示在线的判断。增加一个月无人输入与计数器跨零时的 299999/300000 毫秒回归，隔离 Wine 15 项平台测试通过。另有[五项隔离交接](rewrite/evidence/platform/wine.json)实测，不触及用户自启项。修正后的 [Linux 交互与 Windows 便携包](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51640027582)和[双平台 Rust](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51640027546)均成功。
+
+## Rust 第三批 · 生命周期与更新
+
+- [服务和时钟](rewrite/rust-service.md)现在从首次采样到显式退出都由单个后台线程协调。九个可控时钟场景覆盖休眠与时钟跳变、跨账号限流和过期。独立套接字测试先后拦住配对、预检、上报，验证用户暂停或锁屏后旧响应不会成为新回执。队列打满时保留停发容量，按下按钮的顺序不被重排。
+- [更新和回退](rewrite/rust-update.md)已迁到 Rust，包括固定产品与仓库来源、通道、摘要、WinVerifyTrust、文件写删锁、安装与历史凭证。隔离测试发现只用目录属性权限无法阻止目录改名，修正后再次验证。读取无入口点合成文件的版本信息通过。未签名试验包不能安装未验证更新，尚未用正式证书实测升级。
+- `cargo fmt --all -- --check`、Linux 与 MSVC 的严格 Clippy、Linux 含实验标记的 Clippy、Linux release 内核构建通过。Linux 88 项和隔离 Wine 96 项均通过。当前诊断登记 74 项，未变更数据类别和同意版本。Windows CI 及宿主联调继续进行。
