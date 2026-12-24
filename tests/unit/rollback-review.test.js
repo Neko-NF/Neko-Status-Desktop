@@ -137,3 +137,132 @@ for (const [result, screenshot] of [
     else assert.ok(!tick.hasScreenshot || tick.imageResult === result, 'attachment is not a storage receipt');
   });
 }
+
+test('rollback: simultaneous startup and profile reads cannot reuse a rotating refresh token', async () => {
+  const { registerAuthIpc } = require('../../src/main/ipc/auth.ipc');
+  const state = { authToken: 'old', authRefreshToken: 'one-use', authUser: { id: 1 } };
+  const handlers = new Map();
+  let calls = 0;
+  const inFlight = Promise.withResolvers();
+  registerAuthIpc({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    configStore: {
+      getServerUrl: () => 'https://example.invalid',
+      get: k => state[k],
+      set: (k, v) => { state[k] = v; },
+      setMany: updates => Object.assign(state, updates),
+    },
+    apiService: {
+      authGetMe: async () => { throw Object.assign(new Error('expired'), { code: 'AUTH_TOKEN_EXPIRED', trustedJson: true }); },
+      authRefresh: async () => {
+        ++calls;
+        await inFlight.promise;
+        return { success: true, accessToken: 'new', refreshToken: 'next', user: { id: 1 } };
+      },
+    },
+  });
+  const getMe = handlers.get(IPC_CHANNELS.AUTH_ME);
+  const results = Promise.all([getMe(), getMe()]);
+  await new Promise(resolve => setImmediate(resolve));
+  inFlight.resolve();
+  const replies = await results;
+  assert.equal(calls, 1, 'second refresh would cause server-import to revoke the token family');
+  assert.ok(replies.every(result => result.ok && result.data.user.id === 1));
+  assert.equal(state.authRefreshToken, 'next');
+});
+
+function vaultFixture() {
+  const { registerConfigIpc } = require('../../src/main/ipc/config.ipc');
+  let disk = null;
+  const storage = {
+    available: true,
+    isEncryptionAvailable() { return this.available; },
+    encryptString: text => Buffer.from(text),
+    decryptString: bytes => bytes.toString(),
+  };
+  const module = { exports: {} };
+  const filename = require.resolve('../../src/main/config-store');
+  const imports = {
+    electron: { app: { getPath: () => 'synthetic' }, safeStorage: storage },
+    './resilient-json-store': {
+      readResilientJson: () => ({ value: disk, source: disk ? 'primary' : 'missing' }),
+      atomicWriteJson: (_, data) => { disk = structuredClone(data); },
+    },
+  };
+  const nodeRequire = createRequire(filename);
+  runInNewContext(readFileSync(filename, 'utf8'), {
+    module, Buffer, structuredClone, require: id => imports[id] || nodeRequire(id),
+  }, { filename });
+  const configStore = module.exports;
+  const handlers = new Map();
+  registerConfigIpc({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, configStore });
+  return { configStore, storage, save: values => handlers.get(IPC_CHANNELS.CONFIG_SET_MANY)(null, values),
+    read: () => handlers.get(IPC_CHANNELS.CONFIG_GET_ALL)().data,
+    saved: () => disk._secure.values };
+}
+
+for (const [field, value] of [
+  ['deviceKey', 'paired-key'],
+  ['updateSources', [{ id: 'private', owner: 'fixture', repo: 'example', baseUrl: 'https://example.invalid', token: 'synthetic' }]],
+]) {
+  test('rollback: saving a locked redacted ' + field + ' cannot delete its protected value', async () => {
+    const f = vaultFixture();
+    f.configStore.set(field, value);
+    const ciphertext = f.saved()[field];
+    assert.ok(ciphertext);
+    f.storage.available = false;
+    const hidden = f.read()[field];
+    await f.save({ [field]: hidden });
+    assert.ok(f.saved()[field] === ciphertext, 'unavailable is not a request to erase a credential');
+    f.storage.available = true;
+    assert.equal(JSON.stringify(f.configStore.get(field)), JSON.stringify(value));
+  });
+}
+
+function activityFixture({ failure } = {}) {
+  const { registerConfigIpc } = require('../../src/main/ipc/config.ipc');
+  const { ActivityAgentController } = require('../../src/main/activity-agent-controller');
+  const cfg = mergeDefaults({ enableExperimentalFeatures: true, enableActivityFeature: true,
+    enableActivityPublishing: true, enableActivitySnapshots: true, enableIncognito: true,
+    incognitoScope: 'screenshot', privacyRules: [] });
+  const configStore = { get: key => cfg[key], setMany: values => Object.assign(cfg, values) };
+  const calls = [];
+  const activityAgent = {
+    app: { getPath: () => 'synthetic' }, configStore,
+    isEnabled: () => cfg.enableActivityFeature, isActive: () => true,
+    snapshotProfileFields: ActivityAgentController.prototype.snapshotProfileFields,
+    async syncProfile() {
+      calls.push(this.snapshotProfileFields());
+      return { ok: !failure };
+    },
+    async revoke() { calls.push('revoked'); return { ok: true }; },
+    async releaseForAppExit({ exitAll }) { if (exitAll) calls.push('stopped'); return { ok: true }; },
+  };
+  const handlers = new Map();
+  registerConfigIpc({ configStore, activityAgent, ipcMain: { handle: (name, handler) => handlers.set(name, handler) } });
+  return { cfg, fields: () => activityAgent.snapshotProfileFields(), calls,
+    save: rules => handlers.get(IPC_CHANNELS.CONFIG_SET)(null, 'privacyRules', rules) };
+}
+
+test('rollback: editing the privacy list also protects an active legacy snapshot agent', async () => {
+  const f = activityFixture();
+  const outcome = await f.save(['Notes.exe']);
+  assert.ok(outcome.ok);
+  assert.ok(f.calls.some(c => c.snapshotBlockedProcesses?.includes('notes.exe') || c.snapshotPrivacyBlockAll));
+});
+
+test('rollback: a failed privacy sync cannot leave an old snapshot publisher active', async () => {
+  const f = activityFixture({ failure: true });
+  const outcome = await f.save(['Notes.exe']);
+  assert.equal(outcome.ok, false);
+  assert.ok(f.calls.includes('revoked') || f.calls.includes('stopped'));
+});
+
+test('rollback: corrupt privacy list cannot become unrestricted agent snapshots', () => {
+  const f = activityFixture();
+  for (const rules of [null, 'invalid', [null], [{ name: 'Notes.exe' }]]) {
+    f.cfg.privacyRules = rules;
+    const profile = f.fields();
+    assert.ok(!profile.snapshotEnabled || profile.snapshotPrivacyBlockAll, 'invalid privacy list silently ignored');
+  }
+});
