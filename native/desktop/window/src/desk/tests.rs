@@ -1207,3 +1207,57 @@ fn segmented_preferences_have_radio_semantics_and_restore_keyboard_focus() {
     assert_eq!(theme(&v, "深色"), (Some(Toggled::True), true));
     assert_eq!(theme(&v, "浅色"), (Some(Toggled::False), false));
 }
+
+#[test]
+fn chinese_login_edits_and_keyboard_return_stay_in_the_intended_field() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.isolated = true;
+    v.ctx.enable_accesskit();
+    let focus = |v: &Viewport| {
+        let tree = v.tree.as_ref().unwrap();
+        let (_, item) = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .expect("missing focused node");
+        (tree.focus, item.role(), item.label().map(str::to_owned))
+    };
+    assert!(v.click("连接服务").is_none());
+    assert!(v.click("账号登录").is_none());
+    v.idle();
+    let (target_node, role, _) = focus(&v);
+    assert_eq!(role, Role::TextInput);
+    let request = ActionRequest {
+        target_node,
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        data: Some(ActionData::Value("示例用户".into())),
+    };
+    let id = v.desk.replace_accessible_value(request, &v.state).unwrap();
+    egui::text_edit::TextEditState::default().store(&v.ctx, id);
+    v.idle();
+    assert_eq!(v.desk.pairing.user.as_str(), "示例用户");
+    assert!(v.key(Key::Backspace, Modifiers::NONE).is_none());
+    v.idle();
+    assert_eq!(v.desk.pairing.user.as_str(), "示例用");
+    assert!(v.key(Key::Tab, Modifiers::NONE).is_none());
+    v.idle();
+    assert_eq!(focus(&v).1, Role::PasswordInput);
+    assert!(v.click("设备密钥").is_none());
+    assert!(v.click("账号登录").is_none());
+    v.idle();
+    assert!(v.desk.pairing.user.is_empty());
+    assert_eq!(focus(&v).1, Role::TextInput);
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    v.idle();
+    assert_eq!(focus(&v).2.as_deref(), Some("连接服务"));
+    assert!(v.click("设置").is_none());
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    v.idle();
+    assert_eq!(focus(&v).2.as_deref(), Some("设置"));
+    assert!(v.key(Key::Enter, Modifiers::NONE).is_none());
+    assert_eq!(v.desk.place.page, Preferences);
+}

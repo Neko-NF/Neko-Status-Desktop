@@ -91,7 +91,7 @@ function Assert-NekoHome {
     $script:stage = $sourceStage
 }
 
-function Invoke-NekoButton([ValidateSet('设置','退出 Neko')][string]$Name) {
+function Invoke-NekoButton([ValidateSet('设置','退出 Neko','连接服务')][string]$Name) {
     $element = Wait-NekoState {
         $button = Find-NekoControl $Name
         if ($null -ne $button -and $button.Current.IsEnabled) { return $button }
@@ -112,6 +112,59 @@ function Get-NekoSelection([string]$Name, [bool]$Expected) {
     if ($null -eq $item -or !$item.Current.IsEnabled) { return }
     $pattern = $item.GetCurrentPattern([SelectionItemPattern]::Pattern)
     if ($pattern.Current.IsSelected -eq $Expected) { return $pattern }
+}
+
+function Test-NekoFocus([string]$Name, [ControlType]$Kind = [ControlType]::Button) {
+    $element = Find-NekoControl $Name $Kind
+    return $null -ne $element -and $element.Current.IsEnabled -and $element.Current.HasKeyboardFocus
+}
+
+function Select-NekoChoice([ValidateSet('深色','账号登录','设备密钥')][string]$Name) {
+    $selector = Wait-NekoState { Get-NekoSelection $Name $false }
+    if (![NekoNativeUi]::Visible($owner, $window)) { throw 'Target disappeared' }
+    $selector.Select()
+    $null = Wait-NekoState { Get-NekoSelection $Name $true }
+}
+
+function Get-NekoTestName([AllowEmptyString()][string]$Expected) {
+    # There is no generic read helper. Never query the value of other fields.
+    $field = Find-NekoControl '用户名' ([ControlType]::Edit)
+    if (!$field -or !$field.Current.HasKeyboardFocus -or !$field.Current.IsEnabled -or
+        $field.Current.IsPassword -or $field.Current.Name -cne '用户名') { return }
+    $value = $field.GetCurrentPattern([ValuePattern]::Pattern)
+    if (!$value.Current.IsReadOnly -and $value.Current.Value -ceq $Expected) { return $value }
+}
+
+function Test-NekoChineseEditing {
+    $script:stage = 'connection-form'
+    Invoke-NekoButton '连接服务'
+    $null = Wait-NekoState { Get-NekoSelection '设备密钥' $true }
+    $script:stage = 'login-choice'
+    Select-NekoChoice '账号登录'
+    $script:stage = 'username-focus'
+    $edit = Wait-NekoState { Get-NekoTestName '' }
+    $script:stage = 'username-write'
+    if (![NekoNativeUi]::Visible($owner, $window)) { throw 'Lost login form' }
+    $edit.SetValue('示例用户甲')
+    $null = Wait-NekoState { Get-NekoTestName '示例用户甲' }
+    $script:stage = 'username-edit'
+    [NekoNativeUi]::Backspace($owner,$window)
+    $null = Wait-NekoState { Get-NekoTestName '示例用户' }
+    $script:stage = 'password-tab'
+    [NekoNativeUi]::Tab($owner,$window)
+    $null = Wait-NekoState {
+        $password = Find-NekoControl '密码' ([ControlType]::Edit)
+        $password -and $password.Current.IsPassword -and $password.Current.HasKeyboardFocus
+    }
+    $script:stage = 'method-reset'
+    Select-NekoChoice '设备密钥'
+    Select-NekoChoice '账号登录'
+    $null = Wait-NekoState { Get-NekoTestName '' }
+    $script:stage = 'login-escape'
+    [NekoNativeUi]::Escape($owner,$window)
+    Assert-NekoHome
+    $null = Wait-NekoState { Test-NekoFocus '连接服务' }
+    if ([IO.File]::Exists($profileFile)) { throw 'Unsubmitted form persisted' }
 }
 
 function Assert-NekoDark {
@@ -155,19 +208,24 @@ try {
     $stage = 'startup-profile'
     if ([IO.File]::Exists($profileFile)) { throw 'Unexpected startup write' }
 
+    Test-NekoChineseEditing
+
     $stage = 'settings-invoke'
     Invoke-NekoButton '设置'
-    $dark = Wait-NekoState {
-        if ((Find-NekoControl '返回') -and (Get-NekoSelection '跟随系统' $true)) {
-            Get-NekoSelection '深色' $false
-        }
-    }
+    $null = Wait-NekoState { (Find-NekoControl '返回') -and (Get-NekoSelection '跟随系统' $true) }
     $stage = 'theme-select'
-    if (![NekoNativeUi]::Visible($owner, $window)) { throw 'Target disappeared' }
-    $dark.Select()
+    Select-NekoChoice '深色'
     Assert-NekoDark
+    $stage = 'theme-focus'
+    $null = Wait-NekoState { Test-NekoFocus '深色' ([ControlType]::RadioButton) }
 
     $stage = 'escape-back'
+    [NekoNativeUi]::Escape($owner, $window)
+    Assert-NekoHome
+    $stage = 'focus-return'
+    $null = Wait-NekoState { Test-NekoFocus '设置' }
+    [NekoNativeUi]::Enter($owner, $window)
+    Assert-NekoDark
     [NekoNativeUi]::Escape($owner, $window)
     Assert-NekoHome
     $stage = 'escape-hide'
@@ -210,5 +268,6 @@ try {
 if ($null -ne $failure) { throw "Native UI verification failed at $failure." }
 [ordered]@{
     window='visible'; accessibility='AccessKit'; theme='dark'; escape='back-and-hide'
+    editing='synthetic-cjk'; password='tab-and-role'; focus='restored'
     activation='restored'; sharing='off'; exit='clean'
 } | ConvertTo-Json -Compress

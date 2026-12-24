@@ -77,6 +77,21 @@ public static class NekoNativeUi
         Press(owner, hwnd, 0x1b, 0x01);
     }
 
+    public static void Backspace(Process owner, IntPtr hwnd)
+    {
+        Press(owner, hwnd, 0x08, 0x0e);
+    }
+
+    public static void Tab(Process owner, IntPtr hwnd)
+    {
+        Press(owner, hwnd, 0x09, 0x0f);
+    }
+
+    public static void Enter(Process owner, IntPtr hwnd)
+    {
+        Press(owner, hwnd, 0x0d, 0x1c);
+    }
+
     public static void PageDown(Process owner, IntPtr hwnd)
     {
         Press(owner, hwnd, 0x22, 0x151);

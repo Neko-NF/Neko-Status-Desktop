@@ -61,6 +61,7 @@ impl Route {
 struct Pairing {
     address: String,
     login: bool,
+    focus_method_input: bool,
     user: Zeroizing<String>,
     secret: Zeroizing<String>,
     remember: bool,

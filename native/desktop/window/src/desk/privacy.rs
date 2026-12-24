@@ -151,6 +151,16 @@ impl View<'_> {
                 node.set_value("");
             }
         });
+        // The pointer release on the method selector counts as a click
+        // outside a newly created edit. Focus it after egui processes that
+        // release, without carrying the event into the next frame.
+        if self.d.pairing.focus_method_input
+            && enabled
+            && matches!(field, Field::User | Field::Secret)
+        {
+            self.d.pairing.focus_method_input = false;
+            r.request_focus();
+        }
         if r.gained_focus() {
             r.scroll_to_me(None);
         }
@@ -218,8 +228,7 @@ impl View<'_> {
             self.d.pairing.login = login;
             self.d.pairing.secret.zeroize();
             self.d.pairing.user.zeroize();
-            let next = if login { Field::User } else { Field::Secret };
-            ui.memory_mut(|m| m.request_focus(next.id(self.d.generation)));
+            self.d.pairing.focus_method_input = true;
         }
         y += 57.;
         let login = self.d.pairing.login;
