@@ -1110,7 +1110,9 @@ async function checkForUpdates(options = {}) {
 app.whenReady().then(async () => {
   traceStartup('whenReady entered', `packaged=${app.isPackaged}`);
   ensureWindowsAppIdentity();
-  lifecycleService.ensureOutbox();
+  if (!lifecycleService.ensureOutbox()) {
+    console.warn('[Lifecycle] 本地存储不可用，无法保证退出通知送达');
+  }
   lifecycleService.flush().catch((error) => console.warn('[Lifecycle] 启动补传失败:', error.message));
   diagnosticsService.initialize({ statusService });
   const recovery = configStore.getRecoveryStatus();

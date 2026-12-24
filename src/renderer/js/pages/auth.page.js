@@ -167,7 +167,15 @@
     if (errReg) errReg.style.display = 'none';
   }
 
+  function clearAuthFields() {
+    for (const id of ['authLoginPassword','authRegPassword','authRegConfirm','configApiKeyInput']) {
+      const input = document.getElementById(id);
+      if (input) input.value = '';
+    }
+  }
+
   function closeAuthModal() {
+    clearAuthFields();
     if (authModal) authModal.style.display = 'none';
   }
 
@@ -216,6 +224,7 @@
 
       window._nekoUIHelpers?.setButtonBusy?.(authLoginBtn, true, { label: '登录中…' });
 
+      clearAuthFields();
       const result = await callAuth('login', 'authLogin', username, password);
 
       if (result.success) {
@@ -292,12 +301,11 @@
     btnLogout.addEventListener('click', async () => {
       if (btnLogout.disabled) return;
       btnLogout.disabled = true;
+      clearAuthFields();
       try {
         const result = await callAuth('logout', 'authLogout');
         if (!result?.success) throw new Error('Logout not confirmed');
         updateAuthUI(false, null);
-        const key = document.getElementById('inputDeviceKey');
-        if (key) key.value = '';
         showAuthNotice('已退出登录并停止上报，重新登录或配对后可继续', 'info');
       } catch {
         showAuthNotice('未能确认退出登录，请检查本地配置后重试', 'error');
@@ -333,8 +341,6 @@
     const result = await callAuth('generateDeviceKey', 'authGenerateDeviceKey');
     if (result.success && result.deviceKey) {
       // deviceKey 已由主进程 IPC handler 自动写入 configStore
-      const keyInputEl = document.getElementById('inputDeviceKey');
-      if (keyInputEl) keyInputEl.value = result.deviceKey;
 
       const msg = result.isExisting
         ? '已自动恢复此设备的密钥'

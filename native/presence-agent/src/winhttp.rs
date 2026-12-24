@@ -402,11 +402,7 @@ pub fn request(
     body: &[u8],
     timeout_ms: i32,
 ) -> io::Result<Response> {
-    let started = std::time::Instant::now();
-    let limit = Duration::from_millis(timeout_ms.max(1) as u64);
-    request_while(method, url, headers, body.to_vec(), timeout_ms, || {
-        started.elapsed() < limit
-    })
+    request_while(method, url, headers, body.to_vec(), timeout_ms, || true)
 }
 
 pub fn request_while(
@@ -417,6 +413,11 @@ pub fn request_while(
     timeout_ms: i32,
     keep: impl Fn() -> bool,
 ) -> io::Result<Response> {
+    // Per-read WinHTTP timeouts do not bound a peer that trickles bytes.
+    // The event stream has its own heartbeat budget and never uses this path.
+    let started = std::time::Instant::now();
+    let limit = Duration::from_millis(timeout_ms.max(1) as u64);
+    let keep = || started.elapsed() < limit && keep();
     check_request(&keep)?;
     let mut request = AsyncRequest::new(method, url, headers, body, timeout_ms)?;
     let head = request.open(&keep)?;
@@ -726,6 +727,37 @@ mod tests {
             stream.flush().unwrap();
         });
         (format!("http://{address}/activity"), handle)
+    }
+
+    #[test]
+    fn a_trickling_response_cannot_renew_the_request_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n");
+            for _ in 0..40 {
+                if stream.write_all(b"a").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let started = Instant::now();
+        let result = super::request_while(
+            "GET",
+            &format!("http://{address}/status"),
+            &[],
+            vec![],
+            300,
+            || true,
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.join().unwrap();
     }
 
     #[test]

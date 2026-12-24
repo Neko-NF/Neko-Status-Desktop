@@ -102,7 +102,13 @@ class LifecycleService {
   }
 
   ensureOutbox() {
-    if (!fs.existsSync(this._outboxPath())) this._writeOutbox([], null);
+    try {
+      if (!fs.existsSync(this._outboxPath())) this._writeOutbox([], null);
+      return true;
+    } catch {
+      // Keep read-only configurations usable. Never claim an event was queued.
+      return false;
+    }
   }
 }
 

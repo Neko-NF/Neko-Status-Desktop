@@ -179,7 +179,9 @@ fn main() {
     state
         .launched_background
         .store(launched_background, Ordering::Relaxed);
-    let (transition_tx, transition_rx) = mpsc::channel();
+    // Bound pending transitions during a slow status request. Backpressure
+    // applies to this sampler only and never holds a configuration lock.
+    let (transition_tx, transition_rx) = mpsc::sync_channel(32);
 
     let pipe_worker = {
         let state = state.clone();

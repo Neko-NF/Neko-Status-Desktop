@@ -201,12 +201,17 @@ fn wait_for_client<T>(state: &RuntimeState, operation: impl FnOnce() -> T) -> Op
 }
 
 pub fn finish_pipe_server(state: &RuntimeState, worker: thread::JoinHandle<()>) {
-    // Only interrupt ConnectNamedPipe/read_frame. Never interrupt a profile
-    // write, identity cleanup or the reply acknowledging shutdown. Retry only
-    // during exit in case cancellation preceded the actual blocking call.
-    while state.pipe_waiting.load(Ordering::SeqCst) && !worker.is_finished() {
-        // SAFETY: the join handle owns this thread handle until join below.
-        unsafe { CancelSynchronousIo(worker.as_raw_handle()) };
+    // Give a shutdown reply time to reach its reader. A disconnected or
+    // stalled peer must not keep this process alive. Only the pipe operations
+    // set pipe_waiting, never profile writes or credential cleanup.
+    let grace = std::time::Instant::now();
+    while !worker.is_finished() {
+        if grace.elapsed() >= Duration::from_millis(200)
+            && state.pipe_waiting.load(Ordering::SeqCst)
+        {
+            // SAFETY: the join handle owns this thread handle until join below.
+            unsafe { CancelSynchronousIo(worker.as_raw_handle()) };
+        }
         thread::sleep(Duration::from_millis(20));
     }
     let _ = worker.join();
@@ -270,7 +275,12 @@ pub fn run_pipe_server(state: Arc<RuntimeState>) {
                     data: json!({"code":"INVALID_COMMAND","message":error.to_string()}),
                 },
             };
-            if write_reply(&mut file, &reply).is_err() {
+            // A synchronous flush can wait for the client to drain the pipe.
+            // Mark only the pipe call, including the final shutdown response.
+            state.pipe_waiting.store(true, Ordering::SeqCst);
+            let sent = write_reply(&mut file, &reply);
+            state.pipe_waiting.store(false, Ordering::SeqCst);
+            if sent.is_err() {
                 break;
             }
         }
