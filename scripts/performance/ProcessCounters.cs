@@ -42,17 +42,17 @@ namespace Neko.Bench {
         IntPtr query;
         readonly IntPtr[] counters = new IntPtr[Fields.Length];
 
-        static void Check(uint status) {
-            if (status != 0) throw new InvalidOperationException($"PDH error 0x{status:X8}");
+        static void Check(uint status, string step) {
+            if (status != 0) throw new InvalidOperationException($"PDH {step} 0x{status:X8}");
         }
 
         public ProcessCounters() {
             if (!OperatingSystem.IsWindows() || IntPtr.Size != 8 || Marshal.SizeOf<Item>() != 48)
                 throw new PlatformNotSupportedException("64-bit Windows required");
-            Check(PdhOpenQueryW(IntPtr.Zero, UIntPtr.Zero, out query));
+            Check(PdhOpenQueryW(IntPtr.Zero, UIntPtr.Zero, out query), "open");
             try {
                 for (int i = 0; i < Fields.Length; i++)
-                    Check(PdhAddEnglishCounterW(query, @"\Process(*)\" + Fields[i], UIntPtr.Zero, out counters[i]));
+                    Check(PdhAddEnglishCounterW(query, @"\Process(*)\" + Fields[i], UIntPtr.Zero, out counters[i]), $"register column {i}");
             } catch {
                 Dispose();
                 throw;
@@ -76,7 +76,7 @@ namespace Neko.Bench {
             try {
                 // Do not retry an individual column against a newer sample. Discard the tick.
                 uint capacity = size;
-                Check(PdhGetRawCounterArrayW(counter, ref size, out count, pointer));
+                Check(PdhGetRawCounterArrayW(counter, ref size, out count, pointer), "read column");
                 int stride = Marshal.SizeOf<Item>();
                 if ((long)count * stride > capacity) throw new InvalidOperationException("Invalid PDH count");
                 for (int i = 0; i < count; i++) {
@@ -98,7 +98,7 @@ namespace Neko.Bench {
         }
 
         public Row[] Read() {
-            Check(PdhCollectQueryData(query));
+            Check(PdhCollectQueryData(query), "collect");
             var columns = Array.ConvertAll(counters, ReadColumn);
             var rows = new List<Row>();
             foreach (var pair in columns[0]) {

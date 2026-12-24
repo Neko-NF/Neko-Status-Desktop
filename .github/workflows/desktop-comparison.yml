@@ -7,6 +7,8 @@ on:
     branches: [rewrite-v2]
     paths:
       - 'scripts/performance/hosted/**'
+      - 'scripts/performance/ProcessCounters.cs'
+      - 'scripts/performance/ProcessTree.ps1'
       - '.github/workflows/desktop-comparison.yml'
 
 permissions:
@@ -32,6 +34,8 @@ jobs:
         run: |
           ./scripts/performance/hosted/Test-Hosted.ps1
           node --test scripts/performance/hosted/report.test.mjs
+      - name: Check raw Windows counter availability on the runner
+        run: ./scripts/performance/hosted/Test-Counters.ps1
       - run: npm ci
       - name: Package the Electron comparison build without publishing
         run: npm run build:next:zip

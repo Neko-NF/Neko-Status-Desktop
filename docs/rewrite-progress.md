@@ -163,3 +163,5 @@
 
 - 在[读取前取得目录互斥](rewrite/rust-store.md)，同时保留单实例唤回和同一会话的上报互斥。目录不同写法、文件被原子替换、另一进程异常退出、跨 Linux 网络命名空间、首次写入时发现其他进程已保存设置，均有回归。锁本身不创建持久文件。
 - 独立复制已提交的工作区清单再加入本次改动，Linux 104 项、Windows GNU 在 Wine 下 110 项、Linux 和 MSVC 严格 Clippy 通过。86 个源完成诊断声明，无新增收集。尚未验证 Windows 跨登录会话，部署端未结问题检查未完成。
+
+- [首轮 Windows 短测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51649469851)通过两份二进制的身份门禁，PDH 首次读取失败，没有可用数据。增加构建前自测，连续检查当前 PowerShell 的三次快照，错误仅允许固定阶段编号和计数器状态码。两组 PowerShell 合成测试各 32 与 31 项通过。
