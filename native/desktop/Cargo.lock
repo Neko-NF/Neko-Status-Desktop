@@ -1913,7 +1913,9 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "httpdate",
+ "ksni",
  "libc",
  "png",
  "reqwest",
@@ -1925,6 +1927,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.59.0",
+ "zbus",
  "zeroize",
 ]
 
@@ -1937,7 +1940,6 @@ dependencies = [
  "egui",
  "egui-winit",
  "egui_software_backend",
- "ksni",
  "libc",
  "neko-core",
  "png",

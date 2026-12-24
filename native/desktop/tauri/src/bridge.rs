@@ -105,13 +105,16 @@ pub(crate) async fn request(
         Err(issue) => Err(issue),
     };
     match result {
-        Ok(reply) => Ok(reply),
+        Ok(reply) => Ok(Reply {
+            state: host.for_window(reply.state),
+            ..reply
+        }),
         Err(issue) => {
             if exiting {
                 client.quit(Some(ExitSource::WindowClose));
             }
             Ok(Reply {
-                state: (*client.latest()).clone(),
+                state: host.for_window((*client.latest()).clone()),
                 issue: Some(issue),
                 preview: None,
             })

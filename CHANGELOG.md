@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 两个 Rust 候选共用 Linux 托盘实现。检测到隐藏时丢失控制入口后会暂停并恢复窗口。无托盘时可以最小化，点 × 退出。Windows 在初始化和收窗前检查系统能否更新通知图标。
+
 - 当旧设置不可读、编码无效或超过读取上限时，导入会停止。较早的备份可能缺少最新的隐私排除项。
 
 - 试用版遇到系统托盘初始化或更新失败时提供最小化和明确退出入口。隐藏中失去控制入口会暂停分享并尝试恢复窗口。

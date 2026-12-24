@@ -903,6 +903,25 @@ fn missing_session_monitor_erases_credentials_and_explains_how_to_exit() {
 }
 
 #[test]
+fn tray_loss_keeps_a_distinct_minimize_control_even_after_erasing_a_form() {
+    let mut v = Viewport::layout();
+    v.state.stage = Stage::Local;
+    v.state.paired = false;
+    v.state.scope = Scope::default();
+    v.desk.tray_lost();
+    v.idle();
+    assert!(v.at("最小化").1);
+    assert!(v.desk.info.is_some_and(|(text, _)| text.contains("将退出")));
+    v.desk.enter(Pair, &v.state);
+    v.desk.pairing.secret = Zeroizing::new("fixture".into());
+    v.desk.hidden();
+    v.idle();
+    assert!(v.desk.pairing.secret.is_empty());
+    assert!(matches!(v.click("最小化"), Some(Effect::Hide)));
+    assert!(!v.desk.hits.iter().any(|(label, _, _)| label == "收回托盘"));
+}
+
+#[test]
 fn delayed_accessibility_clicks_cannot_grant_a_reopened_consent_form() {
     use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
     let mut v = Viewport::layout();

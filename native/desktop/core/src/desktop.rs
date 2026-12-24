@@ -3,6 +3,8 @@ use crate::model::{Previous, Snapshot, Stage};
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(all(target_os = "linux", feature = "linux-tray"))]
+pub mod sni;
 #[cfg(windows)]
 pub mod windows;
 

@@ -56,12 +56,13 @@ export function preferences(s: Snapshot) {
       ${THEMES.map(x => `<button id="theme-${x}" type="button" data-action="theme" data-value="${x}" aria-pressed="${x === s.prefs.theme}">${icon(symbols[x],16)}${themes[x]}</button>`).join('')}
     </div>
     ${callout('reduced','减少动态效果','同时尊重系统中的减少动态设置。','switch',s.prefs.reduced)}
-    ${s.windows ? callout('startup','登录 Windows 时启动','进入托盘，不会自动分享。','switch',s.startup) : ''}
+    ${s.windows ? callout('startup','登录 Windows 时启动',s.trayUnavailable
+      ? '托盘不可用时将显示窗口，不会自动分享。' : '进入托盘，不会自动分享。','switch',s.startup) : ''}
   </section>
   <section>
     <h2 class="section-name">Neko Next</h2>
     ${row('updates','update','版本与更新',`${escape(s.version)} · ${engines[s.runtime]}`)}
-    ${row('keys','pc','快捷键与托盘','关闭窗口后，已授权的分享会继续')}
+    ${row('keys','pc','快捷键与托盘',s.trayUnavailable ? '最小化可继续分享，点 × 将退出' : '关闭窗口后，已授权的分享会继续')}
     <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
   </section>`;
 }

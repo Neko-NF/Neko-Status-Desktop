@@ -37,6 +37,7 @@ use winit::{
 
 enum Signal {
     Service(Event),
+    TrayLost,
     Open,
     Pause,
     Quit,
@@ -71,6 +72,7 @@ struct Host {
     release: Option<Instant>,
     closing: Option<Instant>,
     started: bool,
+    stopped: bool,
     visible: bool,
     failed: bool,
 }
@@ -91,6 +93,7 @@ impl Host {
             release: None,
             closing: None,
             started: false,
+            stopped: false,
             visible: false,
             failed: false,
         }
@@ -124,8 +127,10 @@ impl Host {
         if self.snapshot.revision >= s.revision {
             return;
         }
-        if let Some(tray) = &mut self.tray {
-            tray.refresh(Presentation::from(s.as_ref()));
+        if let Some(tray) = &mut self.tray
+            && !tray.refresh(Presentation::from(s.as_ref()), false)
+        {
+            let _ = self.proxy.send_event(Signal::TrayLost);
         }
         if self.snapshot.now != s.now {
             self.changed = Instant::now();
@@ -174,12 +179,20 @@ impl Host {
         if !self.visible {
             return;
         }
-        self.visible = false;
+        if !minimized
+            && let Some(tray) = &mut self.tray
+            && !tray.refresh(Presentation::from(self.snapshot.as_ref()), true)
+        {
+            self.tray = None;
+            self.desk.tray_lost();
+        }
+        let fallback = !minimized && self.tray.is_none();
+        self.visible = fallback;
         self.repaint = None;
         let sensitive = self.desk.sensitive();
         if let Some(v) = self.view.as_mut() {
             self.geometry.remember(&v.window);
-            if !minimized {
+            if !minimized && !fallback {
                 v.prepare_hide();
             }
         }
@@ -198,7 +211,22 @@ impl Host {
         {
             self.pending = None;
         }
-        if minimized {
+        if fallback {
+            // With no tray only the taskbar can restore the app. A WM
+            // may ignore minimization entirely. Retire sensitive input
+            // immediately, but wait for a real minimize event to go idle.
+            if let Some(view) = &mut self.view {
+                view.clear_input();
+            }
+            if self.paint()
+                && let Some(view) = &mut self.view
+            {
+                view.window.set_minimized(true);
+                view.resume_input();
+                view.window.request_redraw();
+            }
+            return;
+        } else if minimized {
             // Keep the normal taskbar restore target. No stale text or
             // focused field survives a minimize/restore transition.
             if let Some(view) = &mut self.view {
@@ -322,12 +350,16 @@ impl ApplicationHandler<Signal> for Host {
             self.proxy.clone(),
             Presentation::from(self.snapshot.as_ref()),
         );
+        if self.tray.is_none() {
+            self.desk.tray_lost();
+        }
         if self.tray.is_none() || !std::env::args_os().any(|a| a == "--background") {
             self.open(el);
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, event: Signal) {
         if matches!(event, Signal::Service(Event::Stopped)) {
+            self.stopped = true;
             el.exit();
             return;
         }
@@ -335,6 +367,21 @@ impl ApplicationHandler<Signal> for Host {
             return;
         }
         match event {
+            Signal::TrayLost => {
+                if self.tray.take().is_none() {
+                    return;
+                }
+                if !self.visible {
+                    // Do not rely on the previous paint for the grant state.
+                    // A report may just have started in the background.
+                    if self.client.latest().stage.active() {
+                        self.effect(Effect::Send(Command::Pause {}, Finish::Paused));
+                    }
+                    self.open(el);
+                }
+                self.desk.tray_lost();
+                self.redraw();
+            }
             Signal::Open => self.open(el),
             Signal::Pause => self.effect(Effect::Send(Command::Pause {}, Finish::Paused)),
             Signal::Quit => self.shutdown(Some(ExitSource::Tray)),
@@ -359,7 +406,6 @@ impl ApplicationHandler<Signal> for Host {
         };
         match event {
             WindowEvent::CloseRequested => {
-                #[cfg(windows)]
                 if self.tray.is_none() {
                     self.shutdown(Some(ExitSource::WindowClose));
                     return;
@@ -467,7 +513,13 @@ fn run() -> Result<(), Issue> {
     let code = el.run_app(&mut host);
     #[cfg(windows)]
     neko_core::desktop::windows::stop();
-    service.close(None);
+    // Only join a worker that already reported completion. On a timeout
+    // Drop sends Quit without undoing the exit deadline via an endless join.
+    if host.stopped {
+        service.close(None);
+    } else {
+        drop(service);
+    }
     if code.is_err() || host.failed {
         Err(Issue::Unavailable)
     } else {

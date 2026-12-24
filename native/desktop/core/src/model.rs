@@ -154,6 +154,9 @@ pub struct Snapshot {
     // Absent on existing snapshots and hosts without a registration failure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_monitor_unavailable: bool,
+    // Local window status only, never stored or sent to the service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tray_unavailable: bool,
     pub device: String,
     pub prefs: Preferences,
     pub startup: bool,

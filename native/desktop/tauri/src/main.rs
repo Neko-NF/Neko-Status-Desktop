@@ -4,13 +4,16 @@
 mod bridge;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+use linux as tray;
+#[cfg(windows)]
 mod tray;
 mod window;
 #[cfg(windows)]
 mod windows;
 
 use neko_core::{
-    model::{Command, ExitSource, Issue, Runtime},
+    model::{Command, ExitSource, Issue, Runtime, Snapshot},
     service::{Client, Event, Service},
 };
 use std::{
@@ -26,6 +29,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 struct Host {
     service: Service,
     tray: Option<tray::Tray>,
+    tray_failed: AtomicBool,
     view: Mutex<window::View>,
     data: PathBuf,
     closing: AtomicBool,
@@ -45,6 +49,24 @@ impl Host {
         self.closing.load(Ordering::Acquire)
     }
 
+    fn tray_available(&self) -> bool {
+        self.tray.is_some() && !self.tray_failed.load(Ordering::Acquire)
+    }
+
+    fn for_window(&self, mut state: Snapshot) -> Snapshot {
+        state.tray_unavailable = !self.tray_available();
+        state
+    }
+
+    fn refresh(&self, app: &AppHandle, state: &Snapshot, check: bool) {
+        if self.tray_available()
+            && let Some(menu) = &self.tray
+            && !menu.refresh(state, check)
+        {
+            tray_lost(app);
+        }
+    }
+
     fn pause(&self) {
         // If even the reserved urgent slots are full, stop the service.
         // A failed tray action must never silently leave sharing enabled.
@@ -52,6 +74,22 @@ impl Host {
             self.client().quit(None);
         }
     }
+}
+
+fn tray_lost(app: &AppHandle) {
+    let Some(host) = app.try_state::<Host>() else {
+        return;
+    };
+    if host.closing() || host.tray_failed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if !host.view().available() {
+        if host.client().latest().stage.active() {
+            host.pause();
+        }
+        window::open(app);
+    }
+    window::publish(&host, &host.client().latest());
 }
 
 /// All UI work remains on the native event loop. In particular, no possibly
@@ -94,9 +132,7 @@ fn update(app: &AppHandle, event: Event) {
     };
     match event {
         Event::Changed(snapshot) if !host.closing() => {
-            if let Some(menu) = &host.tray {
-                menu.refresh(&snapshot);
-            }
+            host.refresh(app, &snapshot, false);
             window::appearance(app, &host, snapshot.prefs.theme);
             window::publish(&host, &snapshot);
         }
@@ -120,11 +156,12 @@ fn setup(
     let service = Service::start(Runtime::Tauri, move |event| {
         dispatch(&ui, move |app| update(app, event));
     })?;
-    let tray = tray::Tray::create(app).ok();
+    let tray = tray::Tray::create(app, &service.client.latest()).ok();
     let show = tray.is_none() || !std::env::args_os().any(|arg| arg == "--background");
     app.manage(Host {
         service,
         tray,
+        tray_failed: AtomicBool::new(false),
         data,
         view: Mutex::default(),
         closing: AtomicBool::new(false),
@@ -135,9 +172,7 @@ fn setup(
     neko_core::desktop::windows::observe(host.client().clone(), None)?;
     #[cfg(target_os = "linux")]
     incoming.listen(app)?;
-    if let Some(menu) = &host.tray {
-        menu.refresh(&host.client().latest());
-    }
+    host.refresh(app, &host.client().latest(), true);
     #[cfg(windows)]
     let show = show || requested.load(Ordering::Acquire);
     if show {

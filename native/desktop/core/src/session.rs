@@ -59,6 +59,7 @@ impl Session {
             runtime,
             windows: cfg!(windows),
             session_monitor_unavailable: false,
+            tray_unavailable: false,
             device,
             previous,
             prefs: profile.prefs,

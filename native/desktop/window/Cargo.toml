@@ -13,7 +13,7 @@ path = "src/main.rs"
 bench = ["neko-core/bench"]
 
 [dependencies]
-neko-core = { path = "../core" }
+neko-core = { path = "../core", features = ["linux-tray"] }
 egui = "0.34.3"
 egui-winit = { version = "0.34.3", default-features = false, features = ["accesskit", "x11", "clipboard"] }
 egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
@@ -34,7 +34,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3.3", features = ["blocking"] }
 libc = "0.2"
 
 [build-dependencies]

@@ -516,7 +516,11 @@ impl View<'_> {
                 ui,
                 lane(area, y, 52.),
                 "登录 Windows 时启动",
-                "进入托盘，不会自动分享。",
+                if self.d.tray_unavailable {
+                    "托盘不可用时将显示窗口，不会自动分享。"
+                } else {
+                    "进入托盘，不会自动分享。"
+                },
                 s.startup,
                 !self.d.busy,
             ) {
@@ -541,7 +545,11 @@ impl View<'_> {
             ui,
             lane(area, y, 54.),
             "快捷键与托盘",
-            "收起窗口后会继续已授权的分享",
+            if self.d.tray_unavailable {
+                "最小化可继续分享，点 × 将退出"
+            } else {
+                "收起窗口后会继续已授权的分享"
+            },
             "pc",
             Help,
         );
@@ -685,7 +693,14 @@ impl View<'_> {
                     ("Ctrl + ,", "从首页打开设置"),
                     ("Ctrl + H", "从首页打开分享记录"),
                     ("Esc", "返回，或收起首页"),
-                    ("Ctrl + W", "收回托盘"),
+                    (
+                        "Ctrl + W",
+                        if self.d.tray_unavailable {
+                            "最小化"
+                        } else {
+                            "收回托盘"
+                        },
+                    ),
                     ("Ctrl + Q", "彻底退出"),
                     ("Page Up / Down", "翻阅当前页面"),
                 ] {
@@ -713,7 +728,11 @@ impl View<'_> {
                 y = body(
                     ui,
                     y,
-                    "关闭窗口会继续已授权的分享。在托盘中可以暂停、打开窗台或退出。再次启动也能唤回窗口。",
+                    if self.d.tray_unavailable {
+                        "系统托盘不可用。点 × 将退出。最小化会继续已授权的分享，打开窗口即可暂停。"
+                    } else {
+                        "关闭窗口会继续已授权的分享。在托盘中可以暂停、打开窗台或退出。再次启动也能唤回窗口。"
+                    },
                 );
                 y = body(
                     ui,

@@ -48,6 +48,7 @@ pub struct Tray {
     label: MenuItem,
     pause: MenuItem,
     state: Presentation,
+    verified: std::time::Instant,
 }
 impl Tray {
     pub fn new(proxy: Proxy, state: Presentation) -> Option<Self> {
@@ -79,6 +80,11 @@ impl Tray {
             .with_tooltip(format!("Neko · {}", state.label()))
             .build()
             .ok()?;
+        // Shell_NotifyIcon(NIM_ADD) is not reflected in build's result.
+        // Verify this process's icon before relying on background access.
+        handle
+            .set_tooltip(Some(format!("Neko · {}", state.label())))
+            .ok()?;
         let launcher = proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |event| {
             if matches!(
@@ -106,21 +112,26 @@ impl Tray {
             label,
             pause,
             state,
+            verified: std::time::Instant::now(),
         })
     }
 
-    pub fn refresh(&mut self, next: Presentation) {
-        if self.state == next {
-            return;
+    pub fn refresh(&mut self, next: Presentation, check: bool) -> bool {
+        if self.state != next {
+            self.pause.set_enabled(next.active());
+            self.label.set_text(next.label());
+        } else if !check && self.verified.elapsed() < std::time::Duration::from_secs(15) {
+            return true;
         }
-        self.pause.set_enabled(next.active());
-        self.label.set_text(next.label());
         if self
             .handle
             .set_tooltip(Some(format!("Neko · {}", next.label())))
             .is_ok()
         {
             self.state = next;
+            self.verified = std::time::Instant::now();
+            return true;
         }
+        false
     }
 }

@@ -231,7 +231,7 @@ pub(crate) fn publish(host: &Host, snapshot: &Snapshot) {
     };
     if let Some(channel) = channel {
         let _ = channel.send(Notice::State {
-            payload: Box::new(snapshot.clone()),
+            payload: Box::new(host.for_window(snapshot.clone())),
         });
     }
 }
@@ -288,7 +288,7 @@ fn unavailable(app: &AppHandle, label: &str) {
     host.pause();
     discard(app, &host, label);
     startup_issue(Issue::Unavailable);
-    if host.tray.is_none() {
+    if !host.tray_available() {
         quit(app, None);
     }
 }
@@ -309,6 +309,7 @@ pub(crate) fn hide(app: &AppHandle, host: &Host) {
     let Some(view) = app.get_webview_window(&label) else {
         return;
     };
+    host.refresh(app, &host.client().latest(), true);
     {
         let mut state = host.view();
         if state.withdrawn {
@@ -320,9 +321,9 @@ pub(crate) fn hide(app: &AppHandle, host: &Host) {
         host.view().bounds = Some(now);
     }
     visibility(host, false);
-    if host.tray.is_none() || view.hide().is_err() {
+    if !host.tray_available() || view.hide().is_err() {
         host.view().withdrawn = false;
-        if view.minimize().is_err() {
+        if view.minimize().is_err() || !view.is_minimized().unwrap_or(false) {
             visibility(host, true);
         }
         return;
@@ -356,6 +357,10 @@ fn handle(app: &AppHandle, label: &str, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
+            if !host.tray_available() {
+                quit(app, Some(neko_core::model::ExitSource::WindowClose));
+                return;
+            }
             if host.client().submit(Command::Hide {}).is_err() {
                 host.pause();
                 hide(app, &host);
@@ -537,6 +542,7 @@ pub(crate) fn open(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn activate(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

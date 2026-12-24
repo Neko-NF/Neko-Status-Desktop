@@ -2,7 +2,6 @@
 //! One blocking listener keeps "launch again to show" available with no
 //! timeouts. A private second fd lets shutdown join it deterministically.
 use crate::{Proxy, Signal, art::Palette};
-use ksni::{blocking::TrayMethods, menu::StandardItem};
 use neko_core::{desktop::Presentation, model::Issue};
 use std::{
     io::ErrorKind,
@@ -82,101 +81,29 @@ impl Drop for Listener {
     }
 }
 
-struct Menu {
-    proxy: Proxy,
-    state: Presentation,
-}
-impl ksni::Tray for Menu {
-    fn id(&self) -> String {
-        "neko-next-native".into()
-    }
-    fn title(&self) -> String {
-        "Neko Next".into()
-    }
-    fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip {
-            title: self.title(),
-            description: self.state.label(),
-            ..Default::default()
-        }
-    }
-    fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.proxy.send_event(Signal::Open);
-    }
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let ico = crate::art::icon();
-        let data = ico
-            .pixels
-            .iter()
-            .flat_map(|p| {
-                let [r, g, b, a] = p.to_srgba_unmultiplied();
-                [a, r, g, b]
-            })
-            .collect();
-        vec![ksni::Icon {
-            width: ico.width() as i32,
-            height: ico.height() as i32,
-            data,
-        }]
-    }
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        vec![
-            StandardItem {
-                label: self.state.label(),
-                enabled: false,
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "打开 Neko".into(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.proxy.send_event(Signal::Open);
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "暂停分享".into(),
-                enabled: self.state.active(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.proxy.send_event(Signal::Pause);
-                }),
-                ..Default::default()
-            }
-            .into(),
-            ksni::MenuItem::Separator,
-            StandardItem {
-                label: "退出 Neko".into(),
-                activate: Box::new(|s: &mut Self| {
-                    let _ = s.proxy.send_event(Signal::Quit);
-                }),
-                ..Default::default()
-            }
-            .into(),
-        ]
-    }
-}
+pub struct Tray(neko_core::desktop::sni::Tray);
 
-pub struct Tray {
-    handle: ksni::blocking::Handle<Menu>,
-    state: Presentation,
-}
 impl Tray {
     pub fn new(proxy: Proxy, state: Presentation) -> Option<Self> {
-        std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
-        let handle = Menu { proxy, state }.spawn().ok()?;
-        Some(Self { handle, state })
+        use neko_core::desktop::sni::{Action, Tray};
+        let icon = crate::art::icon();
+        let rgba = icon
+            .pixels
+            .iter()
+            .flat_map(|p| p.to_srgba_unmultiplied())
+            .collect::<Vec<_>>();
+        Tray::new(state, &rgba, icon.width(), icon.height(), move |action| {
+            let _ = proxy.send_event(match action {
+                Action::Open => Signal::Open,
+                Action::Pause => Signal::Pause,
+                Action::Quit => Signal::Quit,
+                Action::Lost => Signal::TrayLost,
+            });
+        })
+        .map(Self)
     }
 
-    pub fn refresh(&mut self, state: Presentation) {
-        if self.state != state && self.handle.update(|m| m.state = state).is_some() {
-            self.state = state;
-        }
-    }
-}
-
-impl Drop for Tray {
-    fn drop(&mut self) {
-        self.handle.shutdown().wait();
+    pub fn refresh(&mut self, next: Presentation, _check: bool) -> bool {
+        self.0.refresh(next)
     }
 }

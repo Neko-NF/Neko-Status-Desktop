@@ -131,6 +131,7 @@ pub struct Desk {
     trial: TrialData,
     opened_at: u64,
     info: Option<(&'static str, bool)>,
+    tray_unavailable: bool,
     action: Option<Effect>,
     pub busy: bool,
     accepting: bool,
@@ -142,6 +143,12 @@ pub struct Desk {
 }
 
 impl Desk {
+    pub fn tray_lost(&mut self) {
+        self.tray_unavailable = true;
+        if self.info.is_none() {
+            self.warn("系统托盘不可用，点 × 将退出。");
+        }
+    }
     fn notice(&mut self, value: &'static str) {
         self.info = Some((value, false));
     }

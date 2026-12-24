@@ -5,7 +5,10 @@ use neko_core::{
     desktop::Presentation,
     model::{ExitSource, Snapshot},
 };
-use std::sync::Mutex;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tauri::{
     AppHandle, Manager, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -16,11 +19,11 @@ pub(crate) struct Tray {
     icon: TrayIcon,
     status: MenuItem<Wry>,
     pause: MenuItem<Wry>,
-    last: Mutex<Option<Presentation>>,
+    last: Mutex<Option<(Presentation, Instant)>>,
 }
 
 impl Tray {
-    pub(crate) fn create(app: &AppHandle) -> tauri::Result<Self> {
+    pub(crate) fn create(app: &AppHandle, _state: &Snapshot) -> tauri::Result<Self> {
         let status = MenuItem::new(app, "只在本机", false, None::<&str>)?;
         let open = MenuItem::with_id(app, "open", "打开 Neko", true, None::<&str>)?;
         let pause = MenuItem::with_id(app, "pause", "暂停分享", false, None::<&str>)?;
@@ -72,21 +75,27 @@ impl Tray {
         })
     }
 
-    pub(crate) fn refresh(&self, state: &Snapshot) {
+    pub(crate) fn refresh(&self, state: &Snapshot, check: bool) -> bool {
         let next = Presentation::from(state);
-        if *self.last.lock().unwrap_or_else(|e| e.into_inner()) == Some(next) {
-            return;
+        let previous = *self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = previous.is_none_or(|(last, _)| last != next);
+        if !changed
+            && !check
+            && previous.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(15))
+        {
+            return true;
         }
         let text = next.label();
         // Pause remains independently actionable if drawing the label fails.
-        let pause = self.pause.set_enabled(next.active());
-        let status = self.status.set_text(&text);
+        let pause = !changed || self.pause.set_enabled(next.active()).is_ok();
+        let status = !changed || self.status.set_text(&text).is_ok();
         let tooltip = self.icon.set_tooltip(Some(format!("Neko · {text}")));
-        // Linux shell implementations may not support tray tooltips.
-        // On Windows keep trying a failed update to avoid stale consent text.
-        let updated = !cfg!(windows) || tooltip.is_ok();
-        // Retry partial transitions on the next sample.
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
-            (pause.is_ok() && status.is_ok() && updated).then_some(next);
+        // A failed notification-area update is not a usable stop control.
+        let ok = pause && status && tooltip.is_ok();
+        if !ok {
+            let _ = self.icon.set_visible(false);
+        }
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = ok.then_some((next, Instant::now()));
+        ok
     }
 }

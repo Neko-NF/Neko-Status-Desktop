@@ -7,7 +7,7 @@
 ## 窗口与后台
 
 - [入口](../../native/desktop/tauri/src/main.rs)启动一次 `Service::start(Runtime::Tauri, …)`。[后台](../../native/desktop/core/src/service.rs)持有报告互斥，管理读数、配对、授权、撤销和退出。服务事件由宿主投递给系统消息循环，采样线程不等待前端绘制。
-- [原生托盘](../../native/desktop/tauri/src/tray.rs)直接显示本机、等待确认、已分享、中断、限流、到期、暂停和拒绝。分享时附带当前保护图权限。托盘可打开、暂停或退出，不提供免确认开始。系统图标和菜单项复用，只在状态变化时更新。Windows 支持左键唤回。无法创建托盘时主动显示窗口，关闭改为最小化。
+- [Windows 托盘](../../native/desktop/tauri/src/tray.rs)和 [Linux 托盘](../../native/desktop/core/src/desktop/sni.rs)直接显示本机、等待确认、已分享、中断、限流、到期、暂停和拒绝，分享时标出授权范围。托盘可打开、暂停或退出，不提供免确认开始。Windows 支持左键唤回，并在收起前检查图标是否仍能更新。隐藏时丢失托盘会暂停并恢复窗口。无法创建托盘时主动显窗，Esc 或 Ctrl + W 改为最小化，点 × 会退出。
 - `--background` 在托盘可用时只启动后台。二次启动唤回原窗口。Windows 使用单实例插件，只处理激活请求，忽略其转发的参数与工作目录。Linux 使用按用户和配置目录区分的抽象 Unix 套接字，只接受一个字节的显示请求，不依赖会话总线。此信号不能指定命令或修改授权。
 - [窗口](../../native/desktop/tauri/src/window.rs)首次使用 520 × 716 逻辑像素，根据工作区、缩放和边框约束大小。二次显示时保留本次运行内的位置。偏好改变时同步原生窗口外观。关闭窗口取消未完成的配对，前端收到隐藏消息后清除凭据草稿，后台继续已授权分享。隐藏后 20 秒释放窗口和渲染器。窗口编号隔离旧消息，每次可见状态变化另设序号，过期的计时器回调不能关闭重新打开的窗口。
 - 重建只恢复首页、记录或设置的页名和滚动位置。窗口销毁时不保留输入值。渲染器异常退出或显示后 20 秒仍未确认可用，宿主请求暂停并丢弃故障窗口。后台紧急队列也无法接受暂停时，直接通知服务收尾。
@@ -36,7 +36,7 @@ Linux 此处有一项已复现的兼容性差异。Tauri 2.13.1 的运行时按�
 
 ## 构建与回归
 
-从仓库根目录运行。Windows x64 MSVC 需要 Rust、Visual Studio C++ 工具、Windows SDK 和 WebView2 Evergreen 运行时。Linux 需要 GTK 3、WebKitGTK 4.1 和 AppIndicator 开发包。依赖随当前锁文件固定。Windows 的 MSVC 版本静态链接 WebView2 加载器，仍需系统运行时。GNU 交叉版本另需同架构 `WebView2Loader.dll`，仅供验证。
+从仓库根目录运行。Windows x64 MSVC 需要 Rust、Visual Studio C++ 工具、Windows SDK 和 WebView2 Evergreen 运行时。Linux 需要 GTK 3、WebKitGTK 4.1 开发包，桌面提供 StatusNotifierItem 时可用托盘。依赖随当前锁文件固定。Windows 的 MSVC 版本静态链接 WebView2 加载器，仍需系统运行时。GNU 交叉版本另需同架构 `WebView2Loader.dll`，仅供验证。
 
 ```sh
 npm ci
@@ -50,7 +50,7 @@ cargo build --release --locked --manifest-path native/desktop/tauri/Cargo.toml
 
 无需 Tauri CLI。默认输出目录为 `native/desktop/tauri/target/release`。窗口标题为 Neko Next，Windows 程序为 `NekoNextTauri.exe`，产品名为 Neko Next Tauri。完整预发布版本来自 [client/version.json](../../client/version.json)。图标与 Web 视图资源均随构建嵌入。
 
-Linux 的[独立交互回归](../../scripts/tauri-lab/smoke.py)还需 Python 3.10 以上、Bubblewrap、用户命名空间、iproute2、util-linux、Xvfb、XTest、xauth 和 xdpyinfo。可选 `--captures` 依赖 ImageMagick，使用虚拟显示的软件绘制并比较设置页。无显示用的会话总线时 AppIndicator 会警告，不能据此验收实际托盘外观。
+Linux 的[独立交互回归](../../scripts/tauri-lab/smoke.py)还需 Python 3.10 以上、Bubblewrap、用户命名空间、iproute2、util-linux、Xvfb、XTest、xauth、xdpyinfo 及[私有测试面板](../../scripts/performance/sni/README.md)使用的 dbus-daemon、PyGObject。可选 `--captures` 依赖 ImageMagick，使用虚拟显示的软件绘制并比较设置页。私有面板验证菜单、注册及退出请求，仍需在发行版桌面核对图标实际外观。
 
 ```sh
 cargo build --release --locked --features bench --manifest-path native/desktop/tauri/Cargo.toml

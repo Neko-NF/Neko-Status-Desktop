@@ -304,6 +304,10 @@ function receive(state: Snapshot) {
     message('配对或分享状态已变，请重新打开管理配对。');
     return;
   }
+  if ((page === 'preferences' || page === 'keys') && before?.trayUnavailable !== s.trayUnavailable) {
+    mount({page,offset:el('content').scrollTop,focus:document.activeElement?.id ?? ''});
+    return;
+  }
   if (page === 'access' && (screenContext !== state.context || before?.until !== state.until ||
       !!document.getElementById('stopping-at') !== (active(state.stage) && state.until != null) ||
       !!document.getElementById('pause-now') !== active(state.stage))) {
@@ -665,6 +669,6 @@ async function open() {
 }
 
 void open().catch(() => {
-  sheet.innerHTML = '<div id="starting"><h1>暂时无法读取状态</h1><p>请从托盘暂停分享，再完整退出并重新打开 Neko。</p></div>';
+  sheet.innerHTML = '<div id="starting"><h1>暂时无法读取状态</h1><p>请从托盘暂停分享，或完全退出 Neko 后重新打开。请确认旧进程已经结束。</p></div>';
   disconnected();
 });

@@ -17,8 +17,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 LAB = ROOT / "scripts" / "performance" / "linux"
 OUTPUT = ROOT / "dist" / "tauri-lab"
-sys.path.insert(0, str(LAB))
-from bench import Events, Fixture, isolate, isolated_desktop, launch, stop, until
+sys.path[:0] = [str(LAB), str(LAB.parent / "sni")]
+from bench import Events, Fixture, launch, stop, until
 
 
 def require(value, message):
@@ -26,21 +26,22 @@ def require(value, message):
         raise RuntimeError(message)
 
 
-def enter():
-    if os.getpid() != 1:
-        OUTPUT.mkdir(parents=True, exist_ok=True)
-        env = {name: os.environ[name] for name in ("PATH", "LD_LIBRARY_PATH") if name in os.environ}
-        env.update(LANG="C.UTF-8", TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
-        os.execvpe("bwrap", [
-            "bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc",
-            "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(OUTPUT), str(OUTPUT), "--",
-            "unshare", "--user", "--map-current-user", "--keep-caps", "--net", "--ipc", "--uts",
-            "--pid", "--fork", "--mount-proc", "--kill-child=SIGTERM", "--", "sh", "-ec",
-            "ip link set lo up; hostname neko-bench; "
-            'exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"',
-            "tauri-lab", sys.executable, "-B", str(Path(__file__).resolve()), *sys.argv[1:]
-        ], env)
-    isolate()
+def enter(program, result_name):
+    if os.getpid() == 1:
+        from scenario import private_address
+        return private_address()
+
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    env = {name: os.environ[name] for name in ("PATH", "LD_LIBRARY_PATH") if name in os.environ}
+    env.update(LANG="C.UTF-8", TZ="UTC", PYTHONDONTWRITEBYTECODE="1", HOME="/tmp",
+               DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/no-system-bus")
+    os.execvpe("bwrap", [
+        "bwrap", "--die-with-parent", "--unshare-all", "--hostname", "neko-panel", "--new-session",
+        "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--tmpfs", "/run", "--bind", str(OUTPUT), str(OUTPUT), "--",
+        "/usr/bin/python3", "-IB", str(Path(__file__).resolve().with_name("panel.py")),
+        str(program), result_name, *sys.argv[1:]
+    ], env)
 
 
 def renderers(owner):
@@ -80,9 +81,11 @@ def compare(first, second):
     return float(result.stderr.strip().split()[0])
 
 
-def exercise(options, desktop, fixture):
+def exercise(options, desktop, fixture, address):
     events = Events()
-    env = os.environ.copy()
+    # Do not expose the observer's bus to Xvfb, Node, or capture tools.
+    resume_env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address)
+    env = resume_env.copy()
     env["NEKO_BENCH_FD"] = str(events.tx)
     # Xvfb lacks a compositor able to display DMA-BUF surfaces reliably.
     env["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
@@ -114,7 +117,7 @@ def exercise(options, desktop, fixture):
 
     def reopen():
         before = events.collect()["interactive"]
-        child = launch(launch_args, stderr=None)
+        child = launch(launch_args, env=resume_env, stderr=None)
         try:
             if child.wait(10) != 0:
                 raise RuntimeError("second launch failed")
@@ -324,24 +327,25 @@ def main():
     mode.add_argument("--pair-race", action="store_true", help="dismiss during validation, then retry")
     mode.add_argument("--interrupt", choices=("key", "renderer"), help="verify pausing after restore")
     options = parser.parse_args()
-    enter()
+    if options.program.name != "NekoNextTauri" or not os.access(options.program, os.X_OK):
+        parser.error("expected an executable NekoNextTauri")
     scenario = options.interrupt or "standard"
     if options.probe:
         scenario = "probe"
     elif options.pair_race:
         scenario = "pair-race"
-    result_path = OUTPUT / f"{scenario}.json"
-    result_path.write_text('{"status":"incomplete"}\n', encoding="utf-8")
+    address = enter(options.program, f"{scenario}.json")
+    from scenario import clean_desktop
     with tempfile.TemporaryDirectory(prefix="neko-tauri-") as folder:
         root = Path(folder)
         profile = root / "fixture"
         profile.mkdir(mode=0o700)
         os.environ["NEKO_NEXT_HOME"] = str(profile)
-        with isolated_desktop(root) as (desktop, _), Fixture() as fixture:
-            result = exercise(options, desktop, fixture)
-    result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        with clean_desktop(root) as (desktop, _), Fixture() as fixture:
+            result = exercise(options, desktop, fixture, address)
     print(json.dumps(result))
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     main()

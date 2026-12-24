@@ -1,14 +1,50 @@
 //! Linux lab builds also run without a session bus. A private abstract
 //! socket accepts exactly one signal: reveal the existing window. A second
 //! process never forwards arguments, paths, or a command to the service.
-use crate::{dispatch, window};
-use neko_core::model::Issue;
+use crate::{Host, dispatch, quit, tray_lost, window};
+use neko_core::{
+    desktop::{Presentation, sni},
+    model::{ExitSource, Issue, Snapshot},
+};
 use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use webkit2gtk::{
     CacheModel, CookieAcceptPolicy, CookieManagerExt, SettingsExt, WebContextExt, WebViewExt,
     WebsiteDataManagerExt,
 };
+
+pub(crate) struct Tray(sni::Tray);
+
+impl Tray {
+    pub(crate) fn create(app: &AppHandle, state: &Snapshot) -> Result<Self, Issue> {
+        let icon = app.default_window_icon().ok_or(Issue::Unavailable)?;
+        let ui = app.clone();
+        sni::Tray::new(
+            Presentation::from(state),
+            icon.rgba(),
+            icon.width() as usize,
+            icon.height() as usize,
+            move |action| {
+                dispatch(&ui, move |app| match action {
+                    sni::Action::Lost => tray_lost(app),
+                    sni::Action::Open => window::open(app),
+                    sni::Action::Pause => {
+                        if let Some(host) = app.try_state::<Host>() {
+                            host.pause();
+                        }
+                    }
+                    sni::Action::Quit => quit(app, Some(ExitSource::Tray)),
+                });
+            },
+        )
+        .map(Self)
+        .ok_or(Issue::Unavailable)
+    }
+
+    pub(crate) fn refresh(&self, state: &Snapshot, _check: bool) -> bool {
+        self.0.refresh(Presentation::from(state))
+    }
+}
 
 // Tauri registers each WebKit URI scheme once per data directory, whereas
 // wry's Linux incognito mode creates a new context for every window. Using

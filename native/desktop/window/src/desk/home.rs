@@ -176,7 +176,12 @@ impl View<'_> {
         if self.button(ui, tool(2.), Target::new("设置", "tune", Tool)) {
             self.d.enter(Preferences, s);
         }
-        if self.button(ui, tool(1.), Target::new("收回托盘", "hide", Tool)) {
+        let hide = if self.d.tray_unavailable {
+            "最小化"
+        } else {
+            "收回托盘"
+        };
+        if self.button(ui, tool(1.), Target::new(hide, "hide", Tool)) {
             self.d.action = Some(Effect::Hide);
         }
     }

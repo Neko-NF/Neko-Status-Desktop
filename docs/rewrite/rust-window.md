@@ -53,6 +53,8 @@ NEKO_NATIVE_EVIDENCE="$PWD/target/screens" cargo test --locked -p neko-native --
 - [主循环](../../native/desktop/window/src/main.rs)用 winit 等待系统事件，egui 负责布局与 AccessKit 语义，softbuffer 呈现软件光栅化的内容。无持续动画。常规收窗后保留约 20 秒，随后释放视图。敏感输入立即清理。托盘、会话事件与[共享后台](rust-service.md)分离。可视历史有 60 个采样和 12 条收据的上限。
 - [构建脚本](../../native/desktop/window/build.rs)将同一组 SVG、图标和主题色编成日夜场景。内置正文和粗体由 Noto Sans CJK SC 按 OFL 子集化并改名，见[许可证](../../native/desktop/window/assets/FONT-LICENSE.txt)。更新中文静态文案后运行 `python scripts/native/subset.py`，需要脚本注明的字体和 fontTools。动态名称按需尝试系统字体。
 - [Windows](../../native/desktop/window/src/windows.rs)使用系统托盘和会话观察窗。Linux 仅支持 X11，桌面提供 StatusNotifierItem 时才有托盘，可再次运行同一程序唤回。具体采集、凭据与系统绑定能力依[平台实现](rust-platform.md)而异。Linux 和 Wine 不能代替 Windows 交互验收。
+- 托盘可用时，点 × 会收起窗口并继续已授权的分享。**托盘不可用时点 × 会退出**，Esc 或 Ctrl + W 改为最小化。若系统忽略最小化请求，仍可在原窗口暂停或退出。隐藏时失去托盘会暂停分享并唤回窗口，不会自动重启分享。已在途的数据可能已经到达服务端。
+- Windows 在初始化和收窗前通过更新提示确认图标可用，常驻中借用状态刷新每隔至少 15 秒复查一次。Windows Shell 重建测试只针对本进程的临时图标。Linux 与 Tauri 共用[异步托盘](../../native/desktop/core/src/desktop/sni.rs)，监听总线和面板生命周期，状态更新只保留最新值。参见[隔离测试](../../scripts/performance/sni/README.md)。
 - [WebView 候选](tauri.md)与 [Electron 窗台](visual-review.md)仍用于交叉检查。正式迁移前保留原构建、历史凭据、旧实验功能的退路。运行时与生产服务的切换条件见[能力表](capability-audit.md)。部署端未结问题检查未完成。
 
 ## 锁屏保护不可用
