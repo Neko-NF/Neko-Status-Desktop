@@ -17,7 +17,7 @@ const compact = { width: 360, height: 440 };
 await mkdir('dist/visual-review', { recursive: true });
 const out = await mkdtemp('dist/visual-review/run-');
 console.log(out);
-const { browser, render } = await launch();
+const { browser, render } = await launch({ fullRaster: true });
 const report = { chromium: browser.version(), history: [], checks: [] };
 
 // Decode both images in the same isolated blank page. No masks, channel tolerance,
