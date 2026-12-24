@@ -10,3 +10,11 @@
 - 根规则要求诊断贡献门禁。schema 和同意策略均为 v1。保持默认关闭，无新增采集类别。开始基线检查及相互独立的设计探索。
 
 下一步在同一 SHA 核验 `npm ci`、`npm run verify`、`npm run test:smoke`、`npm run test:visual`、`npm run build:zip`，区分平台差异。恢复工作先核对 `git status -sb`、`git log -5 --oneline` 和实际文件。
+
+## 基线实测与探索
+
+[基线、清单与复现](rewrite/baseline.md) · [官方参考与取舍](rewrite/research.md) · [方向 C](explorations/lease/concept.md)
+
+- 代理 npm 安装与原版 npm verify、Xvfb 冒烟通过。3,011 条视觉断言含 52 个仅缺 Linux 基准的失败。未修改 Windows 金图。原生 ZIP 命令不支持本机组合，MinGW 代理加 electron-builder 的对照 ZIP 通过压缩完整性检查。
+- 原代理在 Windows 目标通过编译，隔离 Wine 10 执行测试为 54 通过、SSE 取消失败 1 项、已有真实通知手工项 1 项。严格 Clippy 有 1 个过时切片写法。Wine 不能替代 Windows。验证手段限于合成材料与环回地址。
+- 独立 A 与 B 已先写概念再调研，C 的定时分享草图实测日常、离线、到期、重新授权与暂停。下一步对照两条完整路径，先写隐私与取消的失败断言。切换前维持原始默认构建。
