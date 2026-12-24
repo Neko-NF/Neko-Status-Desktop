@@ -1,0 +1,138 @@
+import { CHANNELS, INTERVALS, THEMES, active, type Snapshot } from '../shared/model';
+import { button, callout, disabled, el, escape, options, show, text, tool } from './dom';
+import { icon, type Icon } from './icons';
+import { endpointLabel } from './consent';
+import { heading, issueText, period } from './status';
+
+export function panel(title: string, content: string, foot = '', className = '') {
+  return `<div id="panel" class="${className}">
+    <header id="bar">${tool('back','返回 (Esc)','back')}<h1 id="title" tabindex="-1">${title}</h1>
+      ${button('quick-pause','暂停分享','inline pause','pause',14)}</header>
+    <div id="content" class="scroller" tabindex="-1"><div class="inner">${content}</div></div>
+    ${foot ? `<footer class="actions">${foot}</footer>` : ''}
+  </div>`;
+}
+function row(id: string, glyph: Icon, title: string, detail = '') {
+  return `<button type="button" id="${id}" data-action="${id}" class="row-link">
+    ${icon(glyph,19)}<span class="grow"><b>${title}</b>${detail ? `<small>${detail}</small>` : ''}</span>${icon('right',15)}</button>`;
+}
+
+const themes = { system:'跟随系统', light:'浅色', dark:'深色' };
+const symbols = { system:'system', light:'sun', dark:'moon' } as const;
+const channels = { stable:'稳定版', beta:'测试版', nightly:'每日构建' };
+const engines = { electron: 'Electron', tauri: 'Rust · WebView2', native: 'Rust' };
+
+export function preferences(s: Snapshot) {
+  const migration = s.legacy === 'available' || s.legacy === 'damaged';
+  return `<section>
+    <h2 class="section-name">连接与隐私</h2>
+    ${s.paired || s.lockedCredential
+      ? row('forget','link',s.lockedCredential ? '处理受锁凭据' : '管理配对', `${escape(s.endpoint)} · ${s.lockedCredential ? '无法解密' : s.saved ? '已在本机加密保存' : '仅本次运行'}`)
+      : row('pair','link','连接服务','用设备密钥或账号配对')}
+    ${row('simulate','shield', '排除应用与隐私试算',s.scope.excluded.length ? `已排除 ${s.scope.excluded.length} 个应用` : '用合成桌面验证规则')}
+    ${migration || s.previous !== 'clear' ? row('import','archive','旧版交接',s.previous !== 'clear' ? '请先检查旧版进程与自启项' : '可选择导入旧偏好') : ''}
+    <label class="select-line" for="interval"><span class="grow"><b>发送间隔</b><small>只在分享时生效</small></span>
+      <select id="interval">${options(INTERVALS,s.prefs.interval,period)}</select></label>
+  </section>
+  <section>
+    <h2 class="section-name">窗口与外观</h2>
+    <div class="segments" role="group" aria-label="外观">
+      ${THEMES.map(x => `<button id="theme-${x}" type="button" data-action="theme" data-value="${x}" aria-pressed="${x === s.prefs.theme}">${icon(symbols[x],16)}${themes[x]}</button>`).join('')}
+    </div>
+    ${callout('reduced','减少动态效果','同时尊重系统中的减少动态设置。','switch',s.prefs.reduced)}
+    ${s.windows ? callout('startup','登录 Windows 时启动','进入托盘，不会自动分享。','switch',s.startup) : ''}
+  </section>
+  <section>
+    <h2 class="section-name">Neko Next</h2>
+    ${row('updates','update','版本与更新',`${escape(s.version)} · ${engines[s.runtime]}`)}
+    ${row('keys','pc','快捷键与托盘','关闭窗口后，已授权的分享会继续')}
+    <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
+  </section>`;
+}
+export function paintPreferences(s: Snapshot) {
+  for (const theme of THEMES) el('theme-' + theme).setAttribute('aria-pressed', String(s.prefs.theme === theme));
+  el<HTMLInputElement>('reduced').checked = s.prefs.reduced;
+  if (s.windows) el<HTMLInputElement>('startup').checked = s.startup;
+  el<HTMLSelectElement>('interval').value = String(s.prefs.interval);
+}
+
+export function pairingInfo(s: Snapshot) {
+  return `${endpointLabel(s)}
+    <h2 class="question">${s.lockedCredential ? '无法解密已保存的密钥' : s.stage === 'denied' ? '凭据已无法使用' : '移除这台电脑的配对？'}</h2>
+    <p>${s.lockedCredential ? '请先尝试用原 Windows 账户启动。移除后，原来的加密密钥也将从本机配置中删除。'
+      : s.stage === 'denied' ? '请检查设备是否已换绑。若要换用新的密钥，需要先移除本机配对。'
+      : '移除会停止本次分享，清除本机密钥和本次记录。你随时可以重新配对。'}</p>
+    <p class="fine">不影响排除名单，不会注销远端设备、吊销服务器密钥或删除已上传的内容。</p>`;
+}
+
+export function handoff(s: Snapshot) {
+  const old = { activity: '关注与通知', screen: '图像', stream:'直播', diagnostics:'诊断', lab:'界面实验', automatic:'自动任务' };
+  const reason = { clear:'未发现已知旧版冲突', running:'旧版或活动代理仍在运行', configured:'旧版自启仍然开启', unknown:'无法确定旧版运行状态' };
+  const migrating = s.legacy === 'available' || s.legacy === 'damaged';
+  return `<h2 class="question">${reason[s.previous]}</h2>
+    <p>旧版有独立的后台任务。请在旧版关闭自动启动和关注动态，再从托盘彻底退出。必要时在 Windows 启动应用中核对旧版与活动代理。</p>
+    ${button('recheck','重新检查','inline','retry',16)}
+    ${migrating ? `<h2 class="section-name">旧设置</h2>
+      <p>${s.legacy === 'damaged' ? '设置损坏或有无法识别的排除规则，已保留文件。可先在旧版恢复设置，然后重新打开 Neko。'
+       : '只导入支持的外观、发送间隔和排除名单。名单合并，其余支持的偏好会覆盖本机对应设置。'}</p>
+      ${s.priorFeatures.length ? `<p>曾使用的旧功能包括${s.priorFeatures.map(x => old[x]).join('、')}。</p>` : ''}
+      <p class="fine">不导入服务器、密钥或分享授权。不会启动旧版的代理、推流或诊断任务，原配置保持不变。</p>
+      ${active(s.stage) ? '<p>请先暂停分享，再处理导入。</p>' : ''}
+      ${s.lockedCredential ? '<p>请先处理受锁凭据。</p>' : ''}` : ''}`;
+}
+
+export function updatePage(s: Snapshot) {
+  return `<div class="version"><div class="seal">${icon('update',26)}</div><div><h2>Neko Next</h2>
+    <p class="fine">${escape(s.version)} · ${engines[s.runtime]}</p></div></div>
+    <label class="select-line" for="channel"><b>更新通道</b><select id="channel">${options(CHANNELS,s.prefs.channel,x => channels[x])}</select></label>
+    <p id="channel-note" class="fine"></p>
+    <div class="update-status">
+      <p id="update-status" role="status"></p>
+      ${button('check','检查更新','secondary','retry')}
+      ${button('cancel-update','取消','secondary')}
+      ${button('download','下载并验证','primary','update')}
+      ${button('install','准备安装','primary')}
+    </div>
+    <p class="fine">手动检查会联系 GitHub。安装需验证完整性、产品版本及发布者签名。未签名的开发构建无法自动安装更新。</p>
+    ${button('rollback','回退到已验证的上一版本','inline','history',16)}
+    <p id="rollback-note" class="fine">仅在上一版本仍可验证且保留本机安装包时提供回退。</p>`;
+}
+export function paintUpdate(s: Snapshot) {
+  const u = s.update;
+  const working = u.phase === 'checking' || u.phase === 'downloading';
+  const status = {
+    idle:'尚未检查更新', checking:'正在检查…', current:'此通道未找到可用的新版本',
+    available:'可下载 ' + u.version, downloading:'正在下载并验证…', verified:`${u.version} 已通过验证`,
+    failed: issueText[u.issue ?? 'internal'],
+  };
+  text('channel-note', s.prefs.channel === 'stable' ? '仅正式发布的版本。' : '包含预发布构建，功能和配置可能变化。');
+  text('update-status', !s.windows ? '此构建不支持 Windows 安装包更新。' : status[u.phase]);
+  el<HTMLSelectElement>('channel').value = s.prefs.channel;
+  disabled('channel',working);
+  show('check',s.windows && !working);
+  show('cancel-update',working);
+  show('download',u.phase === 'available');
+  show('install',u.phase === 'verified');
+  show('rollback',!working && u.rollback);
+  show('rollback-note',s.windows && !u.rollback && !working);
+}
+export function confirmChange(s: Snapshot, undo: boolean) {
+  return `<h2 class="question">${undo ? '回退至上一版本？' : `安装 ${escape(s.update.version ?? '')}？`}</h2>
+    <p>将再次核验安装包，验证成功后 Neko 会退出并交给安装程序。升级失败时，保留当前安装目录和设置才能手动恢复。</p>
+    ${active(s.stage) ? '<p class="warning">请先暂停分享。</p>' : ''}
+    <p class="fine">安装过程不会开启分享。如需使用旧版，请先关闭当前版本的自启并退出。</p>`;
+}
+export function shortcuts() {
+  const keys = [
+    ['Ctrl + Enter','打开配对或范围确认'], ['Ctrl + .','立即暂停分享'], ['Ctrl + ,','打开设置'],
+    ['Esc','返回上一级，或收回托盘'], ['Ctrl + Q','退出 Neko'],
+  ];
+  return `<p class="lead">单击托盘图标唤回，右键可直接暂停分享或彻底退出。</p>
+    <div class="shortcuts">${keys.map(([key,use])=>`<div><span>${use}</span><kbd>${key}</kbd></div>`).join('')}</div>
+    <p class="fine">快捷键仅在窗口内有效。收起时不保存未提交的凭据和授权草稿。若系统没有显示托盘图标，可再次启动程序唤回。</p>`;
+}
+export function historyIntro(s: Snapshot) {
+  const h = heading(s,s.now);
+  return `<div class="history-intro"><h2 id="latest">${h.ack}</h2>
+    ${s.paired ? endpointLabel(s) : ''}<p class="fine">记录以本机时间显示。没有成功确认的发送可能已经到达服务，恢复时只发新状态。</p></div>`;
+}

@@ -1,0 +1,535 @@
+import './style.css';
+import {
+  active, type Bridge, type Channel, type Command, type Example, type Interval, type Limit,
+  type Preferences, type Reply, type Snapshot, type Theme,
+} from '../shared/model';
+import { endpoint, parse, validRule } from '../shared/validate';
+import { place, type Place, type WindowControls } from '../shared/view';
+import { desktop } from './bridge';
+import {
+  accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
+  scopePage, simulator, type Draft,
+} from './consent';
+import { button, checked, disabled, el, setButton, show, text, value } from './dom';
+import { home, journal, paintHome, paintJournal } from './home';
+import {
+  confirmChange, handoff, historyIntro, paintPreferences, paintUpdate, pairingInfo,
+  panel, preferences, shortcuts, updatePage,
+} from './panels';
+import { heading, issueText } from './status';
+
+type Page = Place['page'] | 'pair' | 'scope' | 'access' | 'simulate' | 'forget' | 'import'
+  | 'updates' | 'keys' | 'install' | 'rollback';
+interface Back { page: Page; offset: number; focus: string }
+
+let bridge: Bridge, shell: WindowControls | undefined, s: Snapshot;
+let page: Page = 'home', stack: Back[] = [];
+let grant: Draft, simulation: Draft;
+let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
+let screenContext = 0, login = false, running = false, background = false;
+const sheet = el('surface');
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const rail = matchMedia('(min-width: 860px)');
+const linkedTrial = () => stack.at(-1)?.page === 'scope';
+const editing = () => !active(s.stage) && !s.lockedCredential;
+const now = () => s.now + Math.max(0, Date.now() - lastRead);
+
+function message(detail = '', temporary = false) {
+  clearTimeout(notice);
+  show('message', !!detail);
+  text('message',detail);
+  el('message').classList.toggle('success',temporary);
+  if (temporary) notice = window.setTimeout(() => message(), 4500);
+}
+
+function disconnected() {
+  message('暂时无法联系后台。分享可能仍在继续，请用托盘暂停或退出。');
+}
+
+function acknowledge() {
+  requestAnimationFrame(() => { if (!background && !document.hidden && s) shell?.interactive(); });
+}
+
+function retire() {
+  if (page === 'pair') {
+    pairingId++;
+    el<HTMLInputElement>('secret').value = '';
+    el<HTMLInputElement>('user').value = '';
+    if (s.connecting) void dispatch({kind:'cancel'});
+  }
+  if (page === 'simulate') exampleId++;
+}
+
+function remember() {
+  if (!running) return;
+  const next = place({ page, scroll: Math.max(0,Math.round(el('content').scrollTop)) });
+  if (next) shell?.remember(next);
+}
+
+function move(next: Page, preserve = true) {
+  if (preserve) {
+    stack.push({ page, offset:el('content').scrollTop, focus:document.activeElement?.id ?? '' });
+    if (stack.length > 8) stack.shift();
+  } else stack = [];
+  retire();
+  if (next === 'scope') grant = draft(s);
+  if (next === 'pair') login = false;
+  if (next === 'simulate') {
+    simulation = page === 'scope' ? structuredClone(grant) : draft(s, true);
+    if (page === 'access' || active(s.stage)) simulation.scope = structuredClone(s.scope);
+  }
+  page = next;
+  mount();
+}
+
+function back() {
+  if (page === 'home') { void dispatch({kind:'hide'}); return; }
+  retire();
+  const last = stack.pop();
+  page = last?.page ?? 'home';
+  if (page === 'scope' && grant.context !== s.context) {
+    page = 'home'; stack = [];
+  }
+  mount(last);
+}
+
+function pause() {
+  void dispatch({ kind:'pause' }).then(reply => {
+    if (!reply) return;
+    if (page === 'access' || page === 'simulate') move('home',false);
+    message('已暂停，不会自动恢复。',true);
+  });
+}
+
+function begin() {
+  if (active(s.stage)) return;
+  if (s.lockedCredential || s.stage === 'denied') move('forget');
+  else if (s.previous !== 'clear') move('import');
+  else move(s.paired ? 'scope' : 'pair');
+}
+
+function secondary() {
+  const has = s.paired && s.stage !== 'denied';
+  move(has && (active(s.stage) || s.scope.title || s.scope.screen) ? 'access' : 'simulate');
+}
+
+function markup(): string {
+  const cancel = button('cancel','取消','secondary');
+  switch (page) {
+    case 'home': return home();
+    case 'history': return panel('分享记录',historyIntro(s) + journal('full'), '', 'history');
+    case 'pair': return panel('连接服务', pairing(s,login),
+      button('cancel-pair','取消','secondary') + button('connect','验证并配对','primary'));
+    case 'scope': return panel('核对分享范围',scopePage(s,grant),cancel + button('start','确认并开始','primary','play'));
+    case 'access': return panel('查看与撤回',accessPage(s),button('withdraw','撤回全部并停发','secondary danger','shield'));
+    case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial()),
+      button('finish-trial', linkedTrial() ? '返回核对范围' : '完成','primary'));
+    case 'preferences': return panel('设置',preferences(s),'','settings');
+    case 'forget': return panel('管理配对',pairingInfo(s),cancel + button('forget-now','移除本机配对','primary critical'));
+    case 'import': {
+      const can = !active(s.stage) && !s.lockedCredential;
+      const foot = s.legacy === 'available' && can ? button('dismiss','不再提示','secondary') + button('apply','导入偏好','primary') :
+        s.legacy === 'damaged' && can ? button('dismiss','不再提示','secondary') : button('cancel','返回','primary');
+      return panel('旧版交接',handoff(s),foot);
+    }
+    case 'updates': return panel('版本与更新',updatePage(s));
+    case 'keys': return panel('快捷键与托盘',shortcuts());
+    case 'install': case 'rollback': return panel('安装确认',confirmChange(s,page === 'rollback'),
+      cancel + button('execute','确认并退出','primary'));
+  }
+}
+
+// Give overflowing reading panes a real Tab stop. Arrow and Page keys then
+// reach all entries even when there are no links in the scrollable text.
+const scrollWatch = new ResizeObserver(() => {
+  for (const id of ['content','side-journal']) {
+    const pane = document.getElementById(id);
+    if (!pane) continue;
+    pane.tabIndex = pane.scrollHeight > pane.clientHeight + 1 ? 0 : -1;
+    pane.setAttribute('role','region');
+    if (id === 'content') pane.setAttribute('aria-labelledby','title');
+    else pane.setAttribute('aria-label','最近的发送');
+  }
+});
+
+function mount(last?: Back) {
+  scrollWatch.disconnect();
+  generation++;
+  screenContext = s.context;
+  message();
+  sheet.dataset.page = page;
+  sheet.innerHTML = markup();
+  if (page === 'simulate') {
+    paintRules(simulation.scope,editing());
+    void preview();
+  }
+  paint();
+  const scroll = el('content');
+  if (last) scroll.scrollTop = last.offset;
+  const prior = last?.focus ? document.getElementById(last.focus) : null;
+  const focus = prior && !prior.closest('[hidden],:disabled') ? prior : el('title');
+  focus.focus({preventScroll:true});
+  if (document.activeElement !== focus) el('title').focus({preventScroll:true});
+  scroll.addEventListener('scrollend', remember);
+  scrollWatch.observe(scroll);
+  if (scroll.firstElementChild) scrollWatch.observe(scroll.firstElementChild);
+  for (const other of document.querySelectorAll('#content > .inside, #side-journal, #side-rows')) scrollWatch.observe(other);
+  remember();
+}
+
+function paint() {
+  if (!running) return;
+  const root = document.documentElement;
+  root.dataset.theme = s.prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : s.prefs.theme;
+  root.classList.toggle('still',s.prefs.reduced);
+  const live = active(s.stage);
+  const lastFocus = document.activeElement?.id;
+  const clock = now();
+  if (page !== 'home') show('quick-pause',live && page !== 'access');
+  if (page === 'home') paintHome(s,clock);
+  if (page === 'history') {
+    text('latest',heading(s,clock).ack);
+    paintJournal('full',s);
+  }
+  if (page === 'preferences') paintPreferences(s);
+  if (page === 'updates') paintUpdate(s);
+  if (page === 'pair') paintPair(s,login);
+  if (page === 'scope') paintScope(s,grant);
+  if (page === 'install' || page === 'rollback') disabled('execute',live);
+  if (page === 'simulate') {
+    const changed = JSON.stringify(simulation.scope.excluded) !== JSON.stringify(s.scope.excluded);
+    setButton('finish-trial',linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
+  }
+  if ((lastFocus === 'quick-pause' && !live) || (lastFocus === 'retry' && s.stage !== 'waiting')) {
+    el('title').focus({preventScroll:true});
+  }
+  // A single visible-only wake-up makes stalled samples visibly stale, even
+  // if the host stops sending events. Rendering never drives system sampling.
+  clearTimeout(staleTick);
+  if (!background && !document.hidden && (page === 'home' || page === 'history')) {
+    const at = s.samples.at(-1)?.at;
+    const deadlines = [
+      at == null ? 0 : at + 15001,
+      s.lastAck == null ? 0 : s.lastAck + Math.max(30000, s.prefs.interval * 2000 + 8000) + 1,
+    ].filter(deadline => deadline > clock);
+    if (deadlines.length) staleTick = window.setTimeout(paint,Math.min(...deadlines) - clock);
+  }
+}
+
+function receive(state: Snapshot) {
+  if (state.protocol !== 1) { disconnected(); return; }
+  if (s && state.revision < s.revision) return;
+  const before = s;
+  s = state;
+  lastRead = Date.now();
+  if (!running || background || document.hidden) return;
+  if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
+    text('announce',heading(s,s.now).title);
+  }
+  if (before?.context !== state.context && page === 'access') {
+    const focus = document.activeElement?.id ?? '';
+    mount({page,offset:el('content').scrollTop,focus});
+    return;
+  }
+  if (before && active(before.stage) && !active(s.stage) && (page === 'simulate' || page === 'import' || page === 'rollback' || page === 'install')) {
+    move('home',false);
+    return;
+  }
+  paint();
+}
+
+async function dispatch(command: Command): Promise<Reply | undefined> {
+  let timer = 0;
+  const id = generation;
+  try {
+    const checked = parse(command);
+    const timeout = command.kind === 'download' ? 310000
+      : ['install','rollback','checkUpdate'].includes(command.kind) ? 70000
+      : command.kind === 'pair' ? 23000 : 9000;
+    const reply = await Promise.race([bridge.request(checked), new Promise<never>((_ok, fail) => {
+      timer = window.setTimeout(fail,timeout);
+    })]);
+    receive(reply.state);
+    if (reply.issue) {
+      if (command.kind !== 'preview' && id === generation && reply.issue !== 'cancelled') {
+        if (reply.issue === 'stale') move('home', false);
+        message(issueText[reply.issue]);
+      }
+      return;
+    }
+    return reply;
+  } catch {
+    if (id === generation && command.kind !== 'preview') {
+      if (command.kind === 'pair' || command.kind === 'download' || command.kind === 'checkUpdate') {
+        void bridge.request({kind:'cancel'}).catch(() => {});
+      }
+      disconnected();
+    }
+    return;
+  } finally { clearTimeout(timer); }
+}
+
+async function preview() {
+  const id = ++exampleId;
+  resetExample();
+  const reply = await dispatch({kind:'preview', example:simulation.example,scope:structuredClone(simulation.scope)});
+  if (page !== 'simulate' || id !== exampleId) return;
+  if (!reply?.preview) resetExample(true);
+  else paintExample(simulation,reply.preview);
+}
+
+function validation(id: string, reason: string) {
+  const field = el(id);
+  field.focus();
+  field.setAttribute('aria-invalid','true');
+  field.setAttribute('aria-describedby','message');
+  message(reason);
+}
+
+async function connect() {
+  if (s.connecting) return;
+  const id = ++pairingId;
+  let origin: string;
+  try { origin = endpoint(value('endpoint').trim()); }
+  catch { validation('endpoint','请填写 HTTPS 服务地址，不要附带路径或账号。'); return; }
+  const user = login ? value('user').trim() : '';
+  if (login && !user) { validation('user','请填写用户名。'); return; }
+  const secret = value('secret');
+  if (!secret || (!login && !/^[!-~]+$/u.test(secret))) {
+    validation('secret',login ? '请填写密码。' : '请填写完整密钥，去掉空格。'); return;
+  }
+  el<HTMLInputElement>('secret').value = '';
+  disabled('connect',true);
+  const result = await dispatch({kind:'pair',method:login ? 'login' : 'key',user,secret,
+    endpoint:origin, remember:s.canSave && checked('remember'),context:screenContext});
+  if (id !== pairingId || page !== 'pair') return;
+  if (result && s.paired) {
+    move('scope',false);
+  } else {
+    disabled('connect',false);
+    el('secret').focus();
+  }
+}
+
+function addRule() {
+  const name = value('app-rule').trim();
+  const rules = simulation.scope.excluded;
+  if (!validRule(name)) return validation('app-rule','请只填程序文件名，例如 Notes.exe，不含目录。');
+  if (rules.some(x => x.toLowerCase() === name.toLowerCase())) return validation('app-rule','该程序已在排除名单。');
+  if (rules.length >= 64) return validation('app-rule','最多可排除 64 个程序，请先移除不需要的项目。');
+  rules.push(name);
+  el<HTMLInputElement>('app-rule').value = '';
+  paintRules(simulation.scope,editing());
+  el('app-rule').focus();
+  paint();
+  void preview();
+}
+
+function option(prefs: Partial<Preferences>) {
+  void dispatch({ kind:'settings', context:s.context, prefs:{ ...s.prefs, ...prefs } });
+}
+async function commitAction(command: Command, note: string, destination: Page = 'home') {
+  const id = generation;
+  const result = await dispatch(command);
+  if (result && id === generation) { move(destination,false); message(note,true); }
+}
+
+async function choose(action: string, sender: HTMLButtonElement) {
+  message();
+  switch (action) {
+    case 'back': case 'cancel': case 'cancel-pair': back(); break;
+    case 'history': case 'all-history': move('history'); break;
+    case 'preferences': case 'keys': case 'updates': case 'pair': case 'import': case 'forget':
+    case 'install': case 'rollback': move(action); break;
+    case 'primary-action': if (active(s.stage)) pause(); else begin(); break;
+    case 'secondary': secondary(); break;
+    case 'origin': {
+      const expanded = sender.getAttribute('aria-expanded') !== 'true';
+      sender.setAttribute('aria-expanded', String(expanded));
+      paintHome(s,now());
+      if (expanded) el('destination').scrollIntoView({block:'nearest'});
+      break;
+    }
+    case 'quick-pause': case 'pause-now': pause(); break;
+    case 'resolve': move(s.lockedCredential ? 'forget' : s.previous !== 'clear' || s.legacy === 'available' || s.legacy === 'damaged' ? 'import' : 'preferences'); break;
+    case 'exit': case 'hide': case 'retry': case 'download': await dispatch({kind:action}); break;
+    case 'check': await dispatch({kind:'checkUpdate'}); break;
+    case 'cancel-update': await dispatch({kind:'cancel'}); break;
+    case 'execute':
+      disabled('execute',true);
+      await dispatch({kind: page === 'rollback' ? 'rollback' : 'install'});
+      if (page === 'install' || page === 'rollback') disabled('execute',active(s.stage));
+      break;
+    case 'recheck':
+      await dispatch({kind:'recheck'});
+      if (page === 'import') mount();
+      break;
+    case 'dismiss': case 'apply':
+      await commitAction({kind:'migrate',apply:action === 'apply'},action === 'apply' ? '已导入本机偏好，分享仍关闭。' : '原设置保持不变。');
+      break;
+    case 'theme': option({theme:sender.dataset.value as Theme}); break;
+    case 'by-key': case 'by-login': {
+      const next = action === 'by-login';
+      if (login === next) break;
+      const origin = value('endpoint');
+      login = next;
+      mount();
+      el<HTMLInputElement>('endpoint').value = origin;
+      el(login ? 'user' : 'secret').focus();
+      break;
+    }
+    case 'connect': await connect(); break;
+    case 'forget-now': await commitAction({kind:'forget',context:screenContext},'已移除本机配对。'); break;
+    case 'start': {
+      if (!grant.basic || active(s.stage)) break;
+      disabled('start', true);
+      const reply = await dispatch({kind:'start',scope:structuredClone(grant.scope),minutes:grant.minutes,context:grant.context});
+      if (page !== 'scope') break;
+      if (reply) move('home',false);
+      else if (s.previous !== 'clear') move('import');
+      else paintScope(s,grant);
+      break;
+    }
+    case 'withdraw': case 'revoke-title': case 'revoke-screen': {
+      const item = action === 'withdraw' ? 'all' : action === 'revoke-title' ? 'title' : 'screen';
+      const result = await dispatch({kind:'withdraw',item,context:screenContext});
+      if (result) {
+        if (item === 'all') move('home',false);
+        message(item === 'all' ? '已停止分享并撤回全部选择。' : item === 'title' ? '已撤回应用与标题。' : '已撤回屏幕截图。',true);
+      }
+      break;
+    }
+    case 'simulate': case 'try-scope': move('simulate'); break;
+    case 'example':
+      simulation.example = sender.dataset.value as Example;
+      for (const b of document.querySelectorAll('[data-action="example"]')) b.setAttribute('aria-pressed',String(b === sender));
+      await preview();
+      break;
+    case 'append-rule': addRule(); break;
+    case 'remove-rule': {
+      const index = Number(sender.dataset.index);
+      simulation.scope.excluded.splice(index,1);
+      paintRules(simulation.scope,editing());
+      const removers = document.querySelectorAll<HTMLButtonElement>('[data-action="remove-rule"]');
+      (removers[index] ?? removers[index-1] ?? el('app-rule')).focus();
+      paint();
+      await preview();
+      break;
+    }
+    case 'finish-trial': {
+      if (editing() && value('app-rule').trim()) { validation('app-rule','请先添加这个名称，或清空输入。'); break; }
+      const excluded = [...simulation.scope.excluded];
+      if (linkedTrial()) grant.scope.excluded = excluded;
+      else if (editing() && JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded)) {
+        if (!await dispatch({ kind:'rules', excluded, context:simulation.context })) break;
+      }
+      back();
+      break;
+    }
+  }
+}
+
+function change(target: HTMLInputElement | HTMLSelectElement) {
+  message();
+  switch (target.id) {
+    case 'basic':
+      grant.basic = checked('basic');
+      if (!grant.basic) grant.scope.title = grant.scope.screen = false;
+      paintScope(s,grant);
+      break;
+    case 'allow-title': grant.scope.title = checked('allow-title'); break;
+    case 'allow-screen': grant.scope.screen = checked('allow-screen'); break;
+    case 'until': grant.minutes = Number(value('until')) as Limit; break;
+    case 'test-title': case 'test-screen':
+      simulation.scope.title = checked('test-title');
+      simulation.scope.screen = checked('test-screen');
+      void preview(); break;
+    case 'interval': option({interval:Number(value('interval')) as Interval}); break;
+    case 'reduced': option({reduced:checked('reduced')}); break;
+    case 'channel': option({channel:value('channel') as Channel}); break;
+    case 'startup': void dispatch({kind:'startup',enabled:checked('startup')}); break;
+  }
+}
+
+function bindings() {
+  sheet.addEventListener('click',e => {
+    const sender = (e.target as Element).closest<HTMLButtonElement>('button[data-action]');
+    if (!sender || sender.disabled) return;
+    void choose(sender.dataset.action!,sender).catch(disconnected);
+  });
+  sheet.addEventListener('submit',e => {
+    e.preventDefault();
+    const id = (e.target as Element).id;
+    if (id === 'pair-form') void connect();
+    if (id === 'rule-form') addRule();
+  });
+  sheet.addEventListener('change',e => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) change(e.target);
+  });
+  sheet.addEventListener('input',e => {
+    if (!(e.target instanceof HTMLInputElement)) return;
+    if (e.target.hasAttribute('aria-invalid')) message();
+    e.target.removeAttribute('aria-invalid');
+    e.target.removeAttribute('aria-describedby');
+  });
+  document.addEventListener('keydown',e => {
+    if (!running || e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) back();
+    } else if (e.ctrlKey && !e.shiftKey) {
+      const key = e.key.toLowerCase();
+      if (!['enter','q',',','.','w'].includes(key)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      if (key === 'q') { void dispatch({kind:'exit'}); return; }
+      if (key === 'w') { void dispatch({kind:'hide'}); return; }
+      if (key === '.' && active(s.stage)) { pause(); return; }
+      if (page !== 'home') return;
+      if (key === 'enter') begin();
+      if (key === ',') move('preferences');
+    } else if (e.key === 'Enter' && page === 'pair' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') {
+      e.preventDefault();
+      if (!e.repeat) void connect();
+    }
+  });
+  systemDark.addEventListener('change',paint);
+  rail.addEventListener('change',() => { if (!document.hidden) paint(); });
+  function visibility(open: boolean) {
+    if (!running || background === !open) return;
+    background = !open;
+    if (!open) {
+      clearTimeout(staleTick);
+      remember();
+      if (['pair','scope','simulate','forget','install','rollback'].includes(page)) move('home',false);
+    } else {
+      void dispatch({kind:'read'}).then(acknowledge);
+    }
+  }
+  if (shell) {
+    const forgetVisibility = shell.visibility(visibility);
+    window.addEventListener('pagehide',forgetVisibility,{once:true});
+  }
+  document.addEventListener('visibilitychange',() => visibility(!document.hidden));
+}
+
+async function open() {
+  const host = desktop();
+  bridge = host.bridge;
+  shell = host.controls;
+  const stop = bridge.subscribe(receive);
+  window.addEventListener('pagehide',stop,{once:true});
+  const [first, last] = await Promise.all([dispatch({kind:'read'}),shell?.resume()]);
+  if (!first || !s) throw new Error('No state');
+  bindings();
+  const saved = place(last);
+  page = saved?.page ?? 'home';
+  running = true;
+  mount(saved ? {page,offset:saved.scroll,focus:''} : undefined);
+  acknowledge();
+}
+
+void open().catch(() => {
+  sheet.innerHTML = '<div id="starting"><h1>暂时无法读取状态</h1><p>请从托盘暂停分享，再完整退出并重新打开 Neko。</p></div>';
+  disconnected();
+});

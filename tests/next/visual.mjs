@@ -1,0 +1,208 @@
+import { strict as assert } from 'node:assert';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { launch, artifacts } from './browser.mjs';
+
+const dir = resolve(artifacts,'review');
+const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
+const {browser,render} = await launch();
+const failures = [], captures = [];
+let scans = 0;
+const compact = [360,440], full = [520,716];
+const find = id => ['basic','allow-screen'].includes(id) ? 'label[for="' + id + '"]' : '#' + id;
+function check(key,ok,message) { if (!ok) failures.push({key,message}); }
+async function settle(page) {
+  await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+}
+
+async function capture(id,scene,route,terms,opts={}) {
+  const [width,height] = opts.size ?? full;
+  const key = id + '-' + (opts.theme ?? 'light') + (opts.suffix ?? '');
+  const {page,context,errors} = await render(scene,{width,height,...opts});
+  try {
+    if (route !== 'home') for (const step of route.split(' ')) await page.click(find(step));
+    await settle(page);
+    const result = await page.evaluate(() => {
+      const n = document.getElementById('content');
+      const top = n.getBoundingClientRect().top;
+      const bottom = n.getBoundingClientRect().bottom;
+      const fits = selector => {
+        const node = document.querySelector(selector);
+        if (!node || !node.getClientRects().length) return true;
+        const r = node.getBoundingClientRect();
+        return r.left >= -1 && r.right <= innerWidth+1 && r.top >= -1 && r.bottom <= innerHeight+1;
+      };
+      const reach = [...document.querySelectorAll('button,input,select')].filter(e => {
+        if (!e.getClientRects().length) return false;
+        const r = e.getBoundingClientRect();
+        return r.left < -1 || r.right > innerWidth+1 || (!n.contains(e) && !fits('#'+e.id));
+      }).map(e=>e.id || e.getAttribute('data-action'));
+      const row = document.getElementById('line-screen')?.getBoundingClientRect();
+      return {
+        title:document.getElementById('title').textContent, text:document.body.innerText, reach,
+        horizontal: Math.max(document.body.scrollWidth-innerWidth,n.scrollWidth-n.clientWidth),
+        statusVisible:!row || (row.top >= top-1 && row.bottom <= bottom+1),
+        controls: ['#last','#primary-action','#start','#quick-pause'].every(fits),
+        noMotion:[...document.getAnimations()].every(a=>a.playState !== 'running'),
+        scale:devicePixelRatio, stage:document.getElementById('scene')?.dataset.stage,
+        contentScroll:n.scrollHeight-n.clientHeight,
+      };
+    });
+    for (const value of terms) check(key,result.text.includes(value),'missing text ' + value);
+    check(key,result.reach.length===0,'off-screen controls ' + result.reach.join(','));
+    check(key,result.horizontal <= 1,'horizontal overflow ' + result.horizontal);
+    check(key,result.controls,'primary action or receipt clipped');
+    check(key,result.statusVisible,'screenshot policy clipped');
+    check(key,result.noMotion,'animation continued during reduced motion');
+    check(key,result.scale === (opts.dpr ?? 1),'incorrect device scale');
+    if (opts.axe) {
+      const violations = await page.evaluate(async()=>{
+        const result=await window.axe.run({runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}});
+        return result.violations.map(v=>[v.id,v.nodes.slice(0,4).map(n=>n.target)]);
+      });
+      scans++;
+      check(key,!violations.length,JSON.stringify(violations));
+    }
+    const path = resolve(dir,key+'.png');
+    await page.screenshot({path});
+    const bytes = await readFile(path);
+    check(key,Math.abs(bytes.readUInt32BE(16)-width*result.scale)<1 && Math.abs(bytes.readUInt32BE(20)-height*result.scale)<1,'capture dimensions');
+    const {text, ...safe} = result;
+    captures.push({key,width,height,...safe});
+    check(key,!errors.length,errors.join(','));
+  } finally { await context.close(); }
+}
+
+async function pathChecks() {
+  const {page:p,context,errors} = await render('protected',{width:950,height:650});
+  try {
+    const state = () => p.evaluate(()=>window.scene.current());
+    const focus = () => p.evaluate(()=>document.activeElement.id);
+    const go = id => p.click('#'+id);
+    const key = code => p.keyboard.press(code);
+    await key('Shift+Tab');
+    // Wide windows have a second pane in the tab order. Pause must also be a
+    // single keyboard gesture from any page.
+    await key('Control+.');
+    assert.equal((await state()).stage,'paused');
+    await go('secondary');
+    await go('revoke-screen');
+    assert.equal((await state()).scope.screen,false);
+    assert.equal((await state()).scope.title,true);
+    assert.equal((await state()).stage,'paused');
+    await key('Escape');
+    assert.equal(await focus(),'secondary');
+    await key('Control+Enter');
+    assert.equal(await p.isChecked('#basic'),false);
+    assert.equal(await p.isChecked('#allow-screen'),false);
+    await p.click(find('basic'));
+    await go('try-scope');
+    await p.click('label[for="test-screen"]');
+    await p.click('[data-value="private"]');
+    assert.match(await p.innerText('#verdict'),/已排除/);
+    await go('finish-trial');
+    assert.equal(await focus(),'try-scope');
+    assert.equal(await p.isChecked('#allow-screen'),false);
+    assert.equal(await p.isChecked('#basic'),true);
+    await key('Control+Enter');
+    assert.equal((await state()).stage,'paused');
+    await key('Escape');
+    await go('last');
+    await p.evaluate(()=>{
+      const n=document.getElementById('content'); n.scrollTop=244;
+      const item = document.querySelector('#full-rows li:nth-child(4)');
+      window.marker = item;
+      window.y = item.getBoundingClientRect().top;
+      const st=window.scene.current();
+      window.scene.replace({receipts:[{...st.receipts[0],id:999},...st.receipts.slice(0,-1)]});
+    });
+    assert.ok(await p.evaluate(()=>window.marker.isConnected && Math.abs(window.marker.getBoundingClientRect().top-window.y)<=1),'journal anchor was lost');
+    await key('Escape');
+    await go('preferences');
+    await go('theme-dark');
+    assert.equal((await state()).prefs.theme,'dark');
+    await go('updates');
+    await go('check');
+    await go('cancel-update');
+    assert.equal((await state()).update.phase,'idle');
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+}
+
+async function verifyFailureAndFocus() {
+  const {page,context,errors} = await render('first',{width:360,height:440});
+  try {
+    await page.click('#secondary');
+    assert.equal(await page.locator('#output-example').getAttribute('class'),'included');
+    await page.evaluate(()=>{
+      const real=window.neko.request;
+      window.neko.request=cmd=>cmd.kind!=='preview'?real(cmd):new Promise((_,fail)=>{window.failPreview=fail;});
+    });
+    await page.click('label[for="test-screen"]');
+    assert.equal(await page.innerText('#verdict'),'正在试算…');
+    assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    await page.evaluate(()=>window.failPreview(new Error('synthetic')));
+    await page.waitForFunction(()=>document.getElementById('verdict').textContent.includes('未能试算'));
+    assert.equal(await page.locator('#message').isVisible(),false);
+    assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+  const run = await render('offline',{width:360,height:440});
+  try {
+    const p=run.page;
+    await p.focus('#retry');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(()=>document.activeElement.id==='title');
+    await p.waitForSelector('#scene[data-stage="confirmed"]');
+    await p.click('#secondary');
+    assert.equal(await p.getByRole('button',{name:'撤回屏幕截图'}).count(),1);
+    assert.equal(await p.getByRole('button',{name:'撤回应用与窗口标题'}).count(),1);
+    await p.keyboard.press('Escape');
+    await p.click('#last');
+    await p.focus('#quick-pause');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(()=>document.activeElement.id==='title');
+    await p.keyboard.press('Tab');
+    assert.equal(await p.evaluate(()=>document.activeElement.id),'content');
+    await p.keyboard.press('PageDown');
+    await p.waitForFunction(()=>document.getElementById('content').scrollTop>50);
+    assert.deepEqual(run.errors,[]);
+  } finally { await run.context.close(); }
+  const long = await render('long',{width:360,height:440});
+  try {
+    const p=long.page;
+    await p.getByRole('button',{name:'查看完整服务地址'}).click();
+    assert.equal(await p.innerText('#destination'),await p.evaluate(()=>window.scene.current().endpoint));
+    assert.equal(await p.evaluate(()=>document.getElementById('content').scrollWidth <= document.body.clientWidth),true);
+    assert.deepEqual(long.errors,[]);
+  } finally { await long.context.close(); }
+}
+
+try {
+  await mkdir(dir,{recursive:true});
+  for (const theme of ['light','dark']) {
+    for (const [id,scene,route,...terms] of cases) {
+      await capture(id,scene,route,terms,{theme,axe:true});
+    }
+  }
+  for (const [width,height] of [compact,[344,401],[400,600],[860,620],[1040,750],[1280,840]]) {
+    for (const name of ['offline','long','old','images']) {
+      await capture(name,name,'home',['屏幕截图'],{theme:name==='images'?'dark':'light',size:[width,height],suffix:'-'+width});
+    }
+  }
+  for (const dpr of [1,1.25,1.5,2]) {
+    for (const [id,scene,route] of [['read','protected','home'],['scope','ready','primary-action'],['pair','first','primary-action'],['test','daily','secondary simulate']]) {
+      await capture(id,scene,route,[],{size:compact,dpr,suffix:'-'+String(dpr*100)});
+    }
+  }
+  for(const [id,scene,route] of [['daily','daily','home'],['consent','ready','primary-action'],['demo','first','secondary'],['preferences','daily','preferences']]) {
+    await capture(id,scene,route,[],{forced:true,suffix:'-contrast',size:[400,600]});
+  }
+  await pathChecks();
+  await verifyFailureAndFocus();
+  console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');
+} finally {
+  await writeFile(resolve(dir,'observations.json'),JSON.stringify({captures,scans,failures},null,2)+'\n');
+  await browser.close();
+}
+assert.deepEqual(failures,[]);

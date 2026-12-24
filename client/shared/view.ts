@@ -16,4 +16,5 @@ export interface WindowControls {
   resume(): Promise<Place | undefined>;
   remember(view: Place): void;
   interactive(): void;
+  visibility(listener: (open: boolean) => void): () => void;
 }

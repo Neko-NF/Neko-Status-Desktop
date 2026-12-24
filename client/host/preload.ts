@@ -14,6 +14,11 @@ const controls: WindowControls = {
   resume: () => ipcRenderer.invoke('neko:resume'),
   remember: view => ipcRenderer.send('neko:place', view),
   interactive: () => ipcRenderer.send('neko:visible'),
+  visibility(listener) {
+    const event = (_event: unknown, open: boolean) => listener(open);
+    ipcRenderer.on('neko:visibility', event);
+    return () => { ipcRenderer.removeListener('neko:visibility', event); };
+  },
 };
 contextBridge.exposeInMainWorld('neko', bridge);
 contextBridge.exposeInMainWorld('nekoView', controls);

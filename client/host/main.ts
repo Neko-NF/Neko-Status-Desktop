@@ -104,7 +104,7 @@ function show() {
   const window = new BrowserWindow({
     title: 'Neko Next', icon, show: false, ...bounds,
     minWidth: Math.min(360, bounds.width), minHeight: Math.min(440, bounds.height),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#142224' : '#faf9f5', autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191d26' : '#fbfbfd', autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), partition,
       sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -127,6 +127,17 @@ function show() {
   const rememberBounds = () => {
     if (!window.isMinimized() && !window.isMaximized() && !window.isFullScreen()) lastBounds = window.getNormalBounds();
   };
+  // Page Visibility alone may continue to say visible for an unmapped
+  // window. Never keep a credential draft just because the compositor did.
+  function availability(open: boolean) {
+    if (closing || main !== window || window.isDestroyed()) return;
+    if (!open) engine.cancelPair();
+    window.webContents.send('neko:visibility', open);
+  }
+  window.on('hide', () => availability(false));
+  window.on('minimize', () => availability(false));
+  window.on('show', () => availability(true));
+  window.on('restore', () => availability(true));
   window.on('move', rememberBounds);
   window.on('resize', rememberBounds);
   window.on('close', event => {

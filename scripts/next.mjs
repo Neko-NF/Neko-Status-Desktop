@@ -41,8 +41,8 @@ async function buildApp() {
   await buildWeb();
   await build({ ...host, entryPoints: ['client/host/main.ts', 'client/host/preload.ts'],
     outdir: out, outExtension: { '.js': '.cjs' } });
-  await copyFile('assets/app_icon.png', join(out, 'icon.png'));
-  await copyFile('assets/app_icon.ico', join(out, 'icon.ico'));
+  await copyFile('client/assets/neko.png', join(out, 'icon.png'));
+  await copyFile('client/assets/neko.ico', join(out, 'icon.ico'));
   const meta = { name: 'neko-next', productName: 'Neko Next', main: 'main.cjs', version,
     description: 'Neko • 设备状态与分享', author: 'NF Team', license: 'ISC' };
   await writeFile(join(out, 'package.json'), JSON.stringify(meta, null, 2));
@@ -87,7 +87,7 @@ switch (command) {
         extraResources: [{ from: bindings, to: 'koffi', filter: ['index.cjs', 'src/static.cjs', 'win32_x64/koffi.node','LICENSE.txt'] }],
         directories: { output: resolve(root, 'dist/electron-next') },
         files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.*', 'main.cjs', 'preload.cjs'],
-        win: { executableName: 'NekoNextElectron', icon: resolve(root, 'assets/app_icon.ico'),
+        win: { executableName: 'NekoNextElectron', icon: resolve(root, 'client/assets/neko.ico'),
           signAndEditExecutable: process.platform === 'win32', artifactName: 'NekoNext-Electron-${version}-win-x64.${ext}' } },
     });
     break;

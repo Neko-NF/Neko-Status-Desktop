@@ -1,6 +1,15 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/web/app.ts", "diagnostics": "none", "reason": "本机导航、事件处理和短时输入，点击才请求平台能力，不产生诊断材料。" },
+    { "source": "client/web/bridge.ts", "diagnostics": "none", "reason": "在桌面宿主间适配固定命令和脱敏事件，不直接访问网络。" },
+    { "source": "client/web/consent.ts", "diagnostics": "none", "reason": "在窗口内核对授权和模拟结果，图案和文字示例仅用于本地试算。" },
+    { "source": "client/web/panels.ts", "diagnostics": "none", "reason": "本地偏好、移除配对、旧设置和更新说明面板，不接收技术日志。" },
+    { "source": "client/web/dom.ts", "diagnostics": "none", "reason": "本地界面的安全文本与控件，只接收主机脱敏视图。" },
+    { "source": "client/web/icons.ts", "diagnostics": "none", "reason": "内置静态描边图标，不读取或发送数据。" },
+    { "source": "client/web/window.ts", "diagnostics": "none", "reason": "内置窗景，百叶位置仅表现授权状态。" },
+    { "source": "client/web/status.ts", "diagnostics": "none", "reason": "仅在界面内格式化脱敏回执、数据新鲜度和有限趋势。" },
+    { "source": "client/web/home.ts", "diagnostics": "none", "reason": "设备、授权与回执仅在本机窗口呈现，不接入诊断。" },
     { "source": "client/host/main.ts", "diagnostics": "none", "reason": "候选托盘只拉起本机界面并执行显式配对、状态和更新命令，实验管道不含设备或数值，不接入诊断。" },
     { "source": "client/host/preload.ts", "diagnostics": "none", "reason": "受限窗口桥转发类型化命令和脱敏本机状态，没有诊断通道。" },
     { "source": "client/shared/view.ts", "diagnostics": "none", "reason": "内存中只恢复页面枚举与滚动位置，拒收草稿和输入。" },
