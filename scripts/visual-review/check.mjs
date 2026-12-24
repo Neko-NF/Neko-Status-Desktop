@@ -98,6 +98,7 @@ try {
     ['pass3/long-name', 'long-name-light-360'],
     ['before-fix/check-running-agent', 'check-running-agent-light-344'],
     ['before-fix/expand-address', 'expand-address-light-344'],
+    ['before-fix/data-stale-light', 'data-stale-light'],
     ['before-fix/migration-light', 'migration-light'],
     ['before-fix/migration-other-dark-344', 'migration-other-dark-344'],
     ['before-fix/pause-by-key', 'pause-by-key-light-344'],
@@ -111,6 +112,7 @@ try {
   }
   for (const id of ['read-current', 'consent-default', 'consent-selected', 'trial-example',
     'authorization-rejected', 'time-ended', 'stopped', 'prior-ack', 'slow-consent']) await review(id, 'light');
+  await review('data-stale', 'light');
   await review('migration', 'light');
   await review('migration-preview', 'light');
   await review('migration-other', 'dark');

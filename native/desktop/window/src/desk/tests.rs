@@ -1670,3 +1670,29 @@ fn reopening_a_dismissed_import_separates_back_from_cancel_and_fits_the_rule_sum
         assert_eq!(v.desk.place.page, Handoff);
     }
 }
+
+#[test]
+fn local_values_power_and_accessible_history_expire_together() {
+    let mut v = Viewport::new();
+    v.ctx.enable_accesskit();
+    v.idle();
+    let tree = format!("{:?}", v.tree);
+    assert_eq!(tree.matches("60 个读数").count(), 2);
+    let initial = v.state.now;
+    v.state.now -= 1;
+    let later = initial + 200;
+    assert!(readings(&v.state.samples, sample_time(&v.state, later)).stale);
+    assert_eq!(power(&v.state, later), "电源未知");
+    for (at, name) in [(initial - 1, "future"), (initial + 86400000, "stale")] {
+        v.state.now = at;
+        v.capture(name);
+        let labels = format!("{:?}", v.tree);
+        assert_eq!(labels.matches("读数过期，等待重新采样").count(), 2);
+        assert!(!labels.contains("近 5 分钟"));
+        assert!(labels.contains("电源未知"));
+    }
+    v.size = [344, 401];
+    v.capture("stale-small");
+    v.state.samples.clear();
+    v.capture("no-metrics");
+}

@@ -39,6 +39,33 @@ export async function latencyChecks(render) {
       assert.deepEqual(errors,[]);
     } finally { await context.close(); }
   }
+  await scenario('daily', async p => {
+    // A frozen host repeats the old snapshot after a rewind of the wall clock.
+    // Both the visible path and its screen reader summary must retire.
+    assert.match(await p.getAttribute('#plot-cpu','aria-label'),/60 个读数/);
+    await p.evaluate(() => {
+      Date.now = () => 0;
+      const elapsed = performance.now() + 16_000;
+      Object.defineProperty(performance,'now',{value:() => elapsed});
+      window.scene.replace({});
+    });
+    await p.waitForFunction(() => document.getElementById('cpu-unit').textContent === '已过期');
+    for (const id of ['cpu','used']) {
+      const chart = p.locator('#plot-'+id);
+      assert.match(await chart.getAttribute('aria-label'),/读数过期/);
+      assert.equal(await chart.locator('circle').getAttribute('opacity'),'0');
+      for (const shape of ['line','area']) assert.equal(await chart.locator('.'+shape).getAttribute('d'),'');
+    }
+    assert.ok((await p.innerText('#power')).includes('电源未知'));
+    await p.evaluate(() => {
+      const {samples,now} = window.scene.current();
+      const fresh = {...samples.at(-1), at:now + 86_400_000, cpu:null};
+      window.scene.replace({now:fresh.at,samples:[...samples.slice(1),fresh]});
+    });
+    await p.waitForFunction(() => document.getElementById('local-at').textContent.includes('首次采样'));
+    assert.match(await p.getAttribute('#plot-used','aria-label'),/1 个读数/);
+    assert.match(await p.getAttribute('#plot-cpu','aria-label'),/没有读数/);
+  });
   await scenario('legacy', async p => {
     await p.click('#resolve');
     await p.locator('#review-import').scrollIntoViewIfNeeded();

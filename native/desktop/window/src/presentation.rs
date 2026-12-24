@@ -239,8 +239,22 @@ pub fn heading(s: &Snapshot, now: u64) -> Head {
     }
 }
 
+// A sample already in the future when the snapshot arrived stays invalid
+// even if a later local redraw would make the timestamp plausible.
+pub fn sample_time(s: &Snapshot, now: u64) -> u64 {
+    if s.samples.last().is_some_and(|p| p.at > s.now) {
+        s.now
+    } else {
+        now
+    }
+}
+
 pub fn power(s: &Snapshot, now: u64) -> String {
-    if let Some(last) = s.samples.last().filter(|p| !expired(now, p.at, 15000)) {
+    if let Some(last) = s
+        .samples
+        .last()
+        .filter(|p| !expired(sample_time(s, now), p.at, 15_000))
+    {
         let label = match last.ac {
             Some(true) => "已接电",
             Some(false) => "电池供电",
@@ -260,33 +274,206 @@ pub fn power(s: &Snapshot, now: u64) -> String {
     "电源未知".into()
 }
 
-pub fn trend(samples: &[Sample], cpu: bool) -> Vec<Vec<(f32, f32)>> {
-    let mut paths: Vec<Vec<_>> = Vec::new();
-    let Some(last) = samples.last() else {
-        return paths;
-    };
-    let mut prev = None;
-    for p in samples {
-        let value = if cpu {
-            p.cpu
-        } else {
-            p.used.zip(p.total).map(|(n, d)| 100. * n as f64 / d as f64)
-        };
-        let Some((n, age)) = value
-            .filter(|n| (0.0..=100.0).contains(n))
-            .zip(last.at.checked_sub(p.at).filter(|a| *a < 300000))
-        else {
-            prev = None;
-            continue;
-        };
-        if prev.is_none_or(|at| p.at <= at || p.at - at >= SAMPLE_MS * 3 / 2) {
-            paths.push(Vec::new());
+const TREND_MS: u64 = 5 * 60_000;
+
+pub struct Readings<'a> {
+    pub points: &'a [Sample],
+    pub state: &'static str,
+    pub stale: bool,
+    now: u64,
+}
+
+// Reject every earlier clock segment, even once its timestamps look current
+// again. A stalled chart expires at the same deadline as the latest numbers.
+pub fn readings(samples: &[Sample], now: u64) -> Readings<'_> {
+    let stale = samples.last().is_some_and(|p| expired(now, p.at, 15_000));
+    let mut start = samples.len();
+    while !stale && start > 0 {
+        let at = samples[start - 1].at;
+        if samples.get(start).is_some_and(|next| at >= next.at) || now - at >= TREND_MS {
+            break;
         }
-        paths
-            .last_mut()
-            .unwrap()
-            .push((1. - age as f32 / 300000., n as f32 / 100.));
-        prev = Some(p.at);
+        start -= 1;
     }
-    paths
+    let points = &samples[start..];
+    let state = match points.len() {
+        0 if stale => "读数过期",
+        0 => "等待读数",
+        1 => "首次采样",
+        n if n < HISTORY => "记录中",
+        _ => "近 5 分钟",
+    };
+    Readings {
+        points,
+        state,
+        stale,
+        now,
+    }
+}
+
+pub struct Trend {
+    pub paths: Vec<Vec<(f32, f32)>>,
+    pub endpoint: Option<(f32, f32)>,
+    pub summary: String,
+}
+
+impl Readings<'_> {
+    pub fn trend(&self, cpu: bool) -> Trend {
+        let mut paths: Vec<Vec<_>> = Vec::new();
+        let mut prev = None;
+        let (mut count, mut low, mut high) = (0, 100_f64, 0_f64);
+        for p in self.points {
+            let value = if cpu {
+                p.cpu
+            } else {
+                p.used.zip(p.total).map(|(n, d)| 100. * n as f64 / d as f64)
+            };
+            let Some(n) = value.filter(|n| (0.0..=100.0).contains(n)) else {
+                prev = None;
+                continue;
+            };
+            if prev.is_none_or(|at| p.at - at >= SAMPLE_MS * 3 / 2) {
+                paths.push(Vec::new());
+            }
+            let x = 1. - (self.now - p.at) as f32 / TREND_MS as f32;
+            paths.last_mut().unwrap().push((x, n as f32 / 100.));
+            prev = Some(p.at);
+            count += 1;
+            low = low.min(n);
+            high = high.max(n);
+        }
+        let endpoint = prev.and_then(|_| paths.last()?.last().copied());
+        let summary = if self.stale {
+            "读数过期，等待重新采样".into()
+        } else if count == 0 {
+            "没有读数".into()
+        } else {
+            let missing = if endpoint.is_some() {
+                ""
+            } else {
+                "本次暂无读数，"
+            };
+            format!(
+                "{missing}近 5 分钟内 {count} 个读数，最低 {}%，最高 {}%",
+                low.round(),
+                high.round()
+            )
+        };
+        Trend {
+            paths,
+            endpoint,
+            summary,
+        }
+    }
+}
+
+#[cfg(test)]
+mod trend_tests {
+    use super::*;
+
+    fn sample(at: u64, value: u64) -> Sample {
+        Sample {
+            at,
+            cpu: Some(value as f64),
+            used: Some(value),
+            total: Some(100),
+            ac: None,
+            battery: None,
+        }
+    }
+
+    #[test]
+    fn stale_or_future_samples_retire_both_trends_until_a_new_reading() {
+        let t = 900_000;
+        let mut points: Vec<_> = (1..=60)
+            .map(|i| sample(t - (60 - i) * SAMPLE_MS, i))
+            .collect();
+        let full = readings(&points, t);
+        assert_eq!(full.state, "近 5 分钟");
+        assert!(full.trend(true).summary.contains("60 个读数"));
+        let late = readings(&points, t + 15_000);
+        assert_eq!(late.points.len(), 57);
+        assert_eq!(late.trend(true).endpoint, Some((0.95, 0.6)));
+        for now in [t - 1, t + 15_001, t + 86_400_000] {
+            let expired = readings(&points, now);
+            assert_eq!(expired.state, "读数过期");
+            for cpu in [true, false] {
+                let plot = expired.trend(cpu);
+                assert!(plot.paths.is_empty() && plot.endpoint.is_none());
+                assert!(plot.summary.contains("过期") && !plot.summary.contains("近 5 分钟"));
+            }
+        }
+        points.remove(0);
+        let wake = t + 86_400_000;
+        points.push(Sample {
+            cpu: None,
+            ..sample(wake, 37)
+        });
+        let fresh = readings(&points, wake);
+        assert_eq!(fresh.state, "首次采样");
+        assert_eq!(fresh.trend(true).summary, "没有读数");
+        assert!(fresh.trend(false).summary.contains("1 个读数"));
+    }
+
+    #[test]
+    fn a_rewind_discards_old_peaks_and_duplicate_endpoints() {
+        let mut points = vec![
+            sample(0, 90),
+            sample(5000, 95),
+            sample(10000, 99),
+            Sample {
+                cpu: None,
+                ..sample(5000, 31)
+            },
+        ];
+        let back = readings(&points, 5000);
+        assert_eq!(back.points.len(), 1);
+        assert_eq!(back.trend(true).endpoint, None);
+        assert_eq!(back.trend(false).endpoint, Some((1., 0.31)));
+        points.push(sample(10000, 35));
+        let resumed = readings(&points, 10000);
+        assert_eq!(resumed.state, "记录中");
+        assert_eq!(
+            resumed.trend(true).summary,
+            "近 5 分钟内 1 个读数，最低 35%，最高 35%"
+        );
+        assert_eq!(
+            resumed.trend(false).summary,
+            "近 5 分钟内 2 个读数，最低 31%，最高 35%"
+        );
+        points.push(Sample {
+            cpu: None,
+            ..sample(10000, 48)
+        });
+        let duplicate = readings(&points, 10000).trend(true);
+        assert!(duplicate.paths.is_empty() && duplicate.endpoint.is_none());
+    }
+
+    #[test]
+    fn positive_gaps_and_missing_values_break_the_line() {
+        let points = [
+            sample(0, 25),
+            sample(5000, 0),
+            sample(12500, 34),
+            Sample {
+                cpu: None,
+                ..sample(17500, 33)
+            },
+            sample(22500, 42),
+            Sample {
+                cpu: None,
+                ..sample(27500, 55)
+            },
+        ];
+        let chart = readings(&points, 27500).trend(true);
+        assert_eq!(
+            chart.paths.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 1, 1]
+        );
+        assert_eq!(chart.endpoint, None);
+        assert_eq!(
+            chart.summary,
+            "本次暂无读数，近 5 分钟内 4 个读数，最低 0%，最高 42%"
+        );
+    }
 }

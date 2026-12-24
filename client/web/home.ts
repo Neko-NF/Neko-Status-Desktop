@@ -1,7 +1,7 @@
 import type { Receipt, Snapshot } from '../shared/model';
 import { button, el, escape, setButton, show, text, tool } from './dom';
 import { icon, type Icon } from './icons';
-import { age, delivery, heading, imageResult, stamp, time, titleResult, trend, type Series } from './status';
+import { delivery, heading, imageResult, readings, stamp, titleResult, trend, type Readings, type Series } from './status';
 import { windowScene } from './window';
 
 function reading(key: Series, caption: string) {
@@ -134,9 +134,9 @@ export function paintJournal(prefix: string, s: Snapshot) {
   }
 }
 
-function plot(s: Snapshot, key: Series) {
+function plot(window: Readings, key: Series) {
   const svg = el('plot-' + key);
-  const data = trend(s.samples, key);
+  const data = trend(window, key);
   svg.setAttribute('aria-label', (key === 'cpu' ? 'CPU 使用率' : '内存使用率') + '，' + data.summary);
   svg.querySelector('.line')!.setAttribute('d', data.path);
   svg.querySelector('.area')!.setAttribute('d', data.area);
@@ -149,24 +149,23 @@ function plot(s: Snapshot, key: Series) {
 }
 
 function metrics(s: Snapshot, now: number) {
-  const point = s.samples.at(-1);
-  const late = point && age(now, point.at, 15000);
-  const key = String(point?.at) + String(late);
-  if (el('local-at').dataset.sample === key) return;
-  el('local-at').dataset.sample = key;
-  el('local-at').classList.toggle('warning', !!late);
-  text('local-at', point ? (late ? '读数过期 · ' : s.samples.length < 2 ? '首次采样 · ' : s.samples.length < 60 ? '记录中 · ' : '近 5 分钟 · ') + time(point.at) : '等待读数');
-  const cpu = late ? null : point?.cpu;
-  const used = late ? null : point?.used;
+  const data = readings(s.samples,now,s.now);
+  const { points, stale, state } = data;
+  const last = s.samples.at(-1);
+  const point = points.at(-1);
+  el('local-at').classList.toggle('warning', stale);
+  text('local-at', last ? state + ' · ' + stamp(last.at,now) : state);
+  const cpu = point?.cpu;
+  const used = point?.used;
   text('cpu-num', cpu == null ? '—' : cpu.toFixed(1));
-  text('cpu-unit', cpu == null ? (late ? '已过期' : s.samples.length <= 1 ? '采样中' : '暂无读数') : '%');
+  text('cpu-unit', cpu == null ? (stale ? '已过期' : points.length <= 1 ? '采样中' : '暂无读数') : '%');
   text('used-num', used == null ? '—' : (used / 2**30).toFixed(1));
-  text('used-unit', used == null ? (late ? '已过期' : '暂无读数') : `/ ${((point?.total ?? used) / 2**30).toFixed(1)} GiB`);
+  text('used-unit', used == null ? (stale ? '已过期' : '暂无读数') : `/ ${((point?.total ?? used) / 2**30).toFixed(1)} GiB`);
   const battery = point?.battery;
-  const power = late || !point || (point.ac == null && battery == null) ? '电源未知'
+  const power = !point || (point.ac == null && battery == null) ? '电源未知'
     : [point.ac == null ? '' : point.ac ? '已接电' : '电池供电', battery == null ? '' : battery + '%'].filter(Boolean).join(' · ');
   if (el('power').textContent !== power) el('power').innerHTML = icon(point?.ac ? 'power' : 'battery',14) + escape(power);
-  plot(s,'cpu'); plot(s,'used');
+  plot(data,'cpu'); plot(data,'used');
 }
 
 export function paintHome(s: Snapshot, now: number) {

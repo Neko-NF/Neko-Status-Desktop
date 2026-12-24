@@ -1,4 +1,4 @@
-import { active, SAMPLE_MS, type Issue, type Receipt, type Sample, type Selection, type Snapshot } from '../shared/model';
+import { active, HISTORY, SAMPLE_MS, type Issue, type Receipt, type Sample, type Selection, type Snapshot } from '../shared/model';
 
 export function time(ms: number, seconds = true) {
   const t = new Date(ms);
@@ -129,13 +129,31 @@ export function percent(point: Sample, key: Series) {
   return point.used == null || !point.total ? null : 100 * point.used / point.total;
 }
 
+const TREND_MS = 5 * 60_000;
+
+// Stop at a clock rewind, even after the older timestamps become plausible again.
+// Retire a stalled chart at the same deadline as the latest numbers.
+export function readings(samples: Sample[], now: number, snapshotAt = now) {
+  const last = samples.at(-1);
+  const stale = !!last && (last.at > snapshotAt || age(now,last.at,15_000));
+  let start = samples.length;
+  while (!stale && start) {
+    const at = samples[start-1]!.at;
+    if (at >= (samples[start]?.at ?? Infinity) || now - at >= TREND_MS) break;
+    start--;
+  }
+  const points = samples.slice(start);
+  const state = !last ? '等待读数' : stale ? '读数过期' : points.length < 2 ? '首次采样'
+    : points.length < HISTORY ? '记录中' : '近 5 分钟';
+  return { points, now, stale, state };
+}
+export type Readings = ReturnType<typeof readings>;
+
 // Fixed 0–100% / 5 minute axes. Use the timestamps as the x coordinates,
 // break lines at unavailable or missed observations, never insert zeroes.
-export function trend(samples: Sample[], key: Series) {
-  const latest = samples.at(-1)?.at;
+export function trend({ points, now, stale }: Readings, key: Series) {
   const paths: string[] = [], fill: string[] = [], values: number[] = [];
   let last: number | null = null, endpoint: [number, number] | undefined;
-  if (latest == null) return { path: '', area: '', endpoint, summary: '没有读数' };
   let path = '', start = 0, end = 0;
   const finish = () => {
     if (path) {
@@ -145,26 +163,27 @@ export function trend(samples: Sample[], key: Series) {
     path = '';
     last = null;
   };
-  for (const sample of samples) {
+  for (const sample of points) {
     const n = percent(sample, key);
-    if (n == null || n < 0 || n > 100 || !Number.isFinite(n) || latest < sample.at || latest - sample.at >= 300000) {
+    if (n == null || n < 0 || n > 100 || !Number.isFinite(n)) {
       finish();
       continue;
     }
-    if (last != null && (sample.at <= last || sample.at - last >= SAMPLE_MS * 1.5)) finish();
-    const x = Math.round((200 - (latest - sample.at) / 1500) * 10) / 10;
+    if (last != null && sample.at - last >= SAMPLE_MS * 1.5) finish();
+    const x = Math.round(2000 * (1 - (now - sample.at) / TREND_MS)) / 10;
     const y = Math.round((33 - n * 0.3) * 10) / 10;
     if (!path) start = x;
     path += `${path ? 'L' : 'M'}${x} ${y}`;
     last = sample.at;
     end = x;
     values.push(n);
-    if (sample.at === latest) endpoint = [x, y];
+    if (sample === points.at(-1)) endpoint = [x, y];
   }
   finish();
   return {
     path: paths.join(''), area: fill.join(''), endpoint,
-    summary: !values.length ? '没有读数' :
+    summary: stale ? '读数过期，等待重新采样' : !values.length ? '没有读数' :
+      (endpoint ? '' : '本次暂无读数，') +
       `近 5 分钟内 ${values.length} 个读数，最低 ${Math.round(Math.min(...values))}%，最高 ${Math.round(Math.max(...values))}%`,
   };
 }

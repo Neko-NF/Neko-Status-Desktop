@@ -429,3 +429,8 @@
 
 - [Linux](rewrite/performance-linux.md)共 3,495 行，原版和新版各 16 组。[Windows](rewrite/performance-windows.md)第三轮探针 10 次会话。分别独立打包、逐字节比对，再从提交目录核验 15 个 Python 测试和 4 组 Node 测试，拒绝夹带字段和不完整数据。探针不判定性能。SHA-256 顺次为 `60cf4a441f20707f5b1ac25bd92385f5d999cd3bf0c6b2b99ff733cfdfda35d6`、`c5d23ac094822603f56477e0da030c032f162bbc42a50f7e6fee03a60ebcd599` 和 `a56617236b277b17b27bc738c9245888f1daa9901405afffc77b7c0affba79d7`。
 - `fb03054` TypeScript 对隔离服务端的 HTTP 和数据库结果与 Rust 一致。下一步检查重采样时钟与前台试算。回退点 `3b92470`。部署端未结问题检查未完成。
+
+## 让读数和曲线同时过期
+
+- [两次同状态截图与原生小窗](rewrite/visual-review.md)复现停更后旧端点仍在。Rust 和 Web 用当前时刻定位最近五分钟，超 15 秒、早于末条读数或回拨后不再沿用旧线。Web 使用两种时钟防止停更时回拨延迟清除，并防止仅靠重绘恢复快照时处于未来的读数。
+- 独立副本每端各 10,000 组时钟序列。`npm run verify:next` 185 项通过、1 项 Windows 专属在 Linux 跳过，Electron 冒烟、143 帧与 88 次扫描通过。补充快照边界后重跑严格类型、单测和 105 项诊断，34 帧逐像素及 14 组历史对照通过。Rust 双目标 Clippy、Linux 和 Wine 各 46 项通过，托管托盘单独核实。下一步核查配对凭据与目标绑定。回退点 `1307d03`。部署端未结问题检查未完成。

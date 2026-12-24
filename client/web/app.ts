@@ -40,7 +40,13 @@ const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const rail = matchMedia('(min-width: 860px)');
 const linkedTrial = () => stack.at(-1)?.page === 'scope';
 const editing = () => !active(s.stage) && !s.lockedCredential && !s.sessionMonitorUnavailable && !s.storageBlocked;
-const now = () => s.now + Math.max(0, Date.now() - lastRead);
+// In between snapshots the wall clock can jump or sleep, and performance.now
+// can pause on suspend. A rewind must not resurrect an expired reading.
+let readMonotonic = 0, elapsed = 0;
+function now() {
+  elapsed = Math.max(elapsed, Date.now() - lastRead, Math.floor(performance.now() - readMonotonic));
+  return s.now + elapsed;
+}
 
 function message(detail = '', temporary = false) {
   clearTimeout(notice);
@@ -299,7 +305,11 @@ function receive(state: Snapshot) {
   if (s && state.revision < s.revision) return;
   const before = s;
   s = state;
-  if (before?.now !== s.now) lastRead = Date.now();
+  if (before?.now !== s.now) {
+    lastRead = Date.now();
+    readMonotonic = performance.now();
+    elapsed = 0;
+  }
   if (!running || background || document.hidden) return;
   if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
     text('announce',heading(s,s.now).title);

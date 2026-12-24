@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { age, heading, imageResult, time, trend } from '../../client/web/status';
+import { age, heading, imageResult, readings, time, trend } from '../../client/web/status';
 import type { Sample, Snapshot } from '../../client/shared/model';
 
 function reading(at:number,cpu:number|null): Sample {
@@ -10,17 +10,60 @@ function reading(at:number,cpu:number|null): Sample {
 test('chart keeps a fixed axis and breaks at skipped, missing or stale samples', () => {
   const points = [reading(0,1),reading(100000,0),reading(105000,17),reading(115000,29),
     reading(120000,null),reading(125000,45),reading(130000,89),reading(300000,null)];
-  const plot = trend(points,'cpu');
+  const data = readings(points,300000);
+  const plot = trend(data,'cpu');
   assert.equal(plot.endpoint,undefined);
   assert.equal(plot.path.split('M').length-1,3);
   assert.equal(plot.area.split('Z').length-1,3);
   assert.equal(plot.path.split('L').length-1,2);
-  assert.equal(plot.summary,'近 5 分钟内 5 个读数，最低 0%，最高 89%');
-  assert.equal(trend(points,'used').path,plot.path);
-  assert.deepEqual(trend([reading(5,0)],'cpu').endpoint,[200,33]);
-  assert.equal(trend([reading(5,null)],'cpu').path,'');
-  assert.equal(trend([],'cpu').summary,'没有读数');
-  assert.equal(trend([{...reading(2,2),total:0}],'used').endpoint,undefined);
+  assert.equal(plot.summary,'本次暂无读数，近 5 分钟内 5 个读数，最低 0%，最高 89%');
+  assert.equal(trend(data,'used').path,plot.path);
+  assert.deepEqual(trend(readings([reading(5,0)],5),'cpu').endpoint,[200,33]);
+  assert.equal(trend(readings([reading(5,null)],5),'cpu').path,'');
+  assert.equal(trend(readings([],5),'cpu').summary,'没有读数');
+  assert.equal(trend(readings([{...reading(2,2),total:0}],2),'used').endpoint,undefined);
+});
+
+test('the chart uses the current clock and retires stale and future readings with their dots', () => {
+  const t = 900_000, points = Array.from({length:60}, (_,i) => reading(t - (59-i)*5000,i+1));
+  const full = readings(points,t);
+  assert.equal(full.state,'近 5 分钟');
+  assert.match(trend(full,'cpu').summary,/60 个读数/);
+  assert.ok(readings(points,t+1,t-1).stale); // A local redraw cannot rescue a future sample.
+  const late = readings(points,t+15_000);
+  assert.equal(late.points.length,57); // Left boundary is exclusive.
+  assert.deepEqual(trend(late,'cpu').endpoint,[190,15]);
+  for (const now of [t-1,t+15_001,t+86_400_000]) {
+    const expired = readings(points,now);
+    assert.equal(expired.state,'读数过期');
+    for (const key of ['cpu','used'] as const) {
+      const chart = trend(expired,key);
+      assert.equal(chart.path + chart.area,'');
+      assert.equal(chart.endpoint,undefined);
+      assert.match(chart.summary,/过期/);
+      assert.doesNotMatch(chart.summary,/近 5 分钟/);
+    }
+  }
+  const wake = t+86_400_000;
+  const fresh = readings([...points.slice(1),{...reading(wake,37),cpu:null}],wake);
+  assert.equal(fresh.state,'首次采样');
+  assert.equal(trend(fresh,'cpu').summary,'没有读数');
+  assert.match(trend(fresh,'used').summary,/1 个读数/);
+});
+
+test('a clock rewind starts a new segment even as the wall clock catches up', () => {
+  const points = [reading(0,90),reading(5000,95),reading(10000,99),{...reading(5000,31),cpu:null}];
+  const back = readings(points,5000);
+  assert.equal(back.points.length,1);
+  assert.equal(trend(back,'cpu').endpoint,undefined);
+  assert.deepEqual(trend(back,'used').endpoint,[200,23.7]);
+  const resumed = readings([...points,reading(10000,35)],10000);
+  assert.equal(resumed.state,'记录中');
+  assert.equal(trend(resumed,'cpu').summary,'近 5 分钟内 1 个读数，最低 35%，最高 35%');
+  assert.equal(trend(resumed,'used').summary,'近 5 分钟内 2 个读数，最低 31%，最高 35%');
+  const duplicate = readings([reading(0,82),reading(0,null)],0);
+  assert.equal(trend(duplicate,'cpu').path,'');
+  assert.equal(trend(duplicate,'cpu').endpoint,undefined);
 });
 
 test('a local pause never makes a privacy claim about a previous instance', () => {

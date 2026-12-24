@@ -176,3 +176,13 @@ node scripts/visual-review/check-permission-rows.mjs
 |![原表格遮住名单入口](evidence/window/before-fix/migration-other-dark-344.png)|![紧凑行距下整行入口可见](evidence/window/migration-other-dark-344.png)|![原生窗口的备份提醒和独立取消按钮](evidence/native/review-other-backup.png)|
 
 344 × 401 下，首版 Web 名单入口下沿为 392.8，超过正文下沿 336。缩短警示、调小表头与数值行间距后下沿为 306.1。原生窗口同步减小短窗表格的行高。此前跳过后重新打开，两个“返回”共用标识，真实光栅测试报告控件冲突。修订后取消按钮单独命名，新增回归对主设置、备份及历史备份检查完整命中区。
+
+## 采样已经停了，曲线还在走吗
+
+|停更一分钟，`1307d03`|同一输入，修复后|
+|---|---|
+|![旧值已过期但仍有实心端点](evidence/window/before-fix/data-stale-light.png)|![曲线与端点一同过期](evidence/window/data-stale-light.png)|
+
+本机采样与服务确认各有自己的时限。5 秒采样按实际时间定位，超过 15 秒、最后读数晚于快照或系统时钟回拨时，屏幕和可访问树不再提供旧的当前值。恢复后从最近一次时间顺序正常的区间绘制，只保留 5 分钟以内的读数。CPU 本次缺测就让线在该处断开。后台没有添加绘图定时器。
+
+Rust [常规窗](evidence/native/stale.png)与[最小窗](evidence/native/stale-small.png)另用跨天序列检查。小窗把日期与时刻分行，给数值留出空间。另验收了浏览器时钟回退且宿主重复旧状态的场景，以及原生辅助功能树不再朗读两条旧摘要。

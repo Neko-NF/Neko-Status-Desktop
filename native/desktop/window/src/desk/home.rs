@@ -155,11 +155,14 @@ impl View<'_> {
         } else {
             label.right_center() + vec2(12., 0.)
         };
-        let icon = if s.samples.last().is_some_and(|p| p.ac == Some(true)) {
-            "power"
-        } else {
-            "battery"
-        };
+        let icon =
+            if s.samples.last().is_some_and(|p| {
+                p.ac == Some(true) && !expired(sample_time(s, self.now), p.at, 15_000)
+            }) {
+                "power"
+            } else {
+                "battery"
+            };
         self.art
             .glyph(ui.painter(), source + vec2(7., 0.), 14., icon, p.soft);
         text(
@@ -519,25 +522,17 @@ impl View<'_> {
         let s = self.s;
         let p = self.p;
         let sample = s.samples.last();
-        let stale = sample.is_some_and(|pt| expired(self.now, pt.at, 15000));
-        let state = if stale {
-            "读数过期"
-        } else if s.samples.len() < 2 {
-            "首次采样"
-        } else if s.samples.len() < 60 {
-            "记录中"
-        } else {
-            "近 5 分钟"
-        };
+        let data = readings(&s.samples, sample_time(s, self.now));
+        let (stale, state) = (data.stale, data.state);
+        let latest = data.points.last();
         let time = sample.map_or_else(|| "等待读数".into(), |v| stamp(v.at, self.now));
         if area.height() < 40. {
             let at = area.left_center();
-            let fresh = sample.filter(|_| !stale);
-            let cpu = fresh
+            let cpu = latest
                 .and_then(|pt| pt.cpu)
                 .filter(|v| (0.0..=100.0).contains(v))
                 .map_or_else(|| "—".into(), |v| format!("{v:.1}%"));
-            let memory = fresh.and_then(|pt| pt.used).map_or_else(
+            let memory = latest.and_then(|pt| pt.used).map_or_else(
                 || "—".into(),
                 |v| format!("{:.1} GiB", v as f64 / 1073741824.),
             );
@@ -562,8 +557,10 @@ impl View<'_> {
         let mut metrics = area;
         let narrow = area.width() < 410.;
         let font = 12.;
-        let note = if compact {
-            format!("{state}\n{time}")
+        let note = if sample.is_none() {
+            time
+        } else if compact {
+            format!("{state}\n{}", time.replace(' ', "\n"))
         } else {
             format!("{state}  ·  {time}")
         };
@@ -608,7 +605,6 @@ impl View<'_> {
         let mut left = metrics;
         left.set_width(width);
         let right = Rect::from_min_max(pos2(left.right() + gutter, left.top()), metrics.max);
-        let latest = sample.filter(|_| !stale);
         for (cpu, box_) in [(true, left), (false, right)] {
             let label = if cpu { "CPU 使用率" } else { "已用内存" };
             let value = if cpu {
@@ -625,7 +621,7 @@ impl View<'_> {
             let unit = if value.is_none() {
                 if stale {
                     "已过期".into()
-                } else if cpu && s.samples.len() < 2 {
+                } else if cpu && data.points.len() < 2 {
                     "采样中".into()
                 } else {
                     "暂无读数".into()
@@ -705,13 +701,13 @@ impl View<'_> {
                     pos2(box_.right() - 3., bottom),
                 );
                 if plot.height() > 6. {
-                    self.plot(ui, plot, cpu);
+                    self.plot(ui, plot, cpu, &data);
                 }
             }
         }
     }
 
-    fn plot(&self, ui: &mut Ui, area: Rect, cpu: bool) {
+    fn plot(&self, ui: &mut Ui, area: Rect, cpu: bool, data: &Readings<'_>) {
         let color = if cpu { self.p.chart } else { self.p.chart_b };
         let painter = ui.painter_at(area.expand(4.));
         let bottom = area.bottom() - 3.;
@@ -724,31 +720,18 @@ impl View<'_> {
             );
             x += 5.;
         }
-        let paths = trend(&self.s.samples, cpu);
-        let mut count = 0;
-        let mut low = 100_f32;
-        let mut high = 0_f32;
-        for path in paths {
-            let points: Vec<Pos2> = path
-                .iter()
-                .map(|(x, v)| {
-                    count += 1;
-                    low = low.min(v * 100.);
-                    high = high.max(v * 100.);
-                    pos2(
-                        area.left() + x * area.width(),
-                        bottom - v * (area.height() - 5.),
-                    )
-                })
-                .collect();
-            if let Some(point) = points.last()
-                && point.x >= area.right() - 0.1
-            {
-                painter.circle_filled(*point, 2.8, color);
-            }
-            if points.len() < 2 {
+        let trend = data.trend(cpu);
+        let project = |(x, v): (f32, f32)| {
+            pos2(
+                area.left() + x * area.width(),
+                bottom - v * (area.height() - 5.),
+            )
+        };
+        for path in trend.paths {
+            if path.len() < 2 {
                 continue;
             }
+            let points: Vec<_> = path.into_iter().map(project).collect();
             if !self.contrast {
                 let mut fill = egui::Mesh::default();
                 for (i, pt) in points.iter().enumerate() {
@@ -764,17 +747,15 @@ impl View<'_> {
             }
             painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, color)));
         }
+        if let Some(point) = trend.endpoint {
+            painter.circle_filled(project(point), 2.8, color);
+        }
         let label = if cpu {
             "CPU 使用率"
         } else {
             "内存使用率"
         };
-        let summary = if count == 0 {
-            format!("{label}没有读数")
-        } else {
-            format!("{label}近 5 分钟 {count} 个读数，最低 {low:.0}%，最高 {high:.0}%")
-        };
-        caption(ui, area, &summary);
+        caption(ui, area, &format!("{label}，{}", trend.summary));
     }
 
     pub(super) fn journal(&mut self, ui: &mut Ui, area: Rect) -> f32 {
