@@ -59,7 +59,13 @@ namespace Neko.Hosted {
                 "EEXIST", "ENAMETOOLONG", "ENOTDIR", "EISDIR", "ERR_INVALID_ARG_TYPE",
                 "ERR_MODULE_NOT_FOUND", "ERR_REQUIRE_ESM", "ERR_DLOPEN_FAILED", "ERR_INVALID_URL",
                 "Unable to find Electron app", "App threw an error", "SyntaxError", "ReferenceError",
-                "TypeError", "Uncaught Exception", "main.cjs", "app.asar"
+                "TypeError", "Uncaught Exception", "main.cjs", "app.asar", "JavaScript",
+                "permission", "directory", "file", "command line", "launch", "Invalid", "profile",
+                "Failed", "loading", "Unable", "missing", "cannot", "could not", "Electron",
+                "NODE_OPTIONS", "UV_", "Chromium", "sandbox", "V8", "snapshot", "process",
+                "initializ", "unsupported", "runtime", "ICU", "resources", "proxy", "resolver",
+                "network", "switch", "option", "flag", "stdin", "stdout", "stderr",
+                "singleton", "access", "data", "Path", "path", "cache", "debugger", "DLL"
             };
             var result = "runtime-error";
             foreach (string marker in markers) {
@@ -80,12 +86,12 @@ namespace Neko.Hosted {
                 if (GetWindowThreadProcessId(child, out uint owner) == 0 || owner != id) return true;
                 var name = new StringBuilder(64);
                 GetClassName(child, name, name.Capacity);
-                if (name.ToString() != "Static") return true;
+                if (!name.ToString().Equals("Static", StringComparison.OrdinalIgnoreCase)) return true;
                 var buffer = new StringBuilder(4096);
                 // WM_GETTEXT on this test process's error label, abort if hung.
                 if (SendMessageTimeout(child, 0x000D, new IntPtr(buffer.Capacity), buffer, 2, 200,
                     out IntPtr copied) != IntPtr.Zero && copied.ToInt64() > 0) {
-                    var category = StartupCategory(buffer.ToString());
+                    var category = StartupCategory(buffer.ToString()) + "-label";
                     if (category.Length > result.Length) result = category;
                 }
                 return true;
