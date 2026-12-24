@@ -165,3 +165,4 @@
 - 独立复制已提交的工作区清单再加入本次改动，Linux 104 项、Windows GNU 在 Wine 下 110 项、Linux 和 MSVC 严格 Clippy 通过。86 个源完成诊断声明，无新增收集。尚未验证 Windows 跨登录会话，部署端未结问题检查未完成。
 
 - [首轮 Windows 短测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51649469851)通过两份二进制的身份门禁，PDH 首次读取失败，没有可用数据。增加构建前自测，连续检查当前 PowerShell 的三次快照，错误仅允许固定阶段编号和计数器状态码。两组 PowerShell 合成测试各 32 与 31 项通过。
+- [第二轮预检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51650886759)在首次读取时发现空名或重名。按[微软说明](https://learn.microsoft.com/windows/win32/perfctrs/handling-duplicate-instance-names)为支持的系统选用带 PID 的 Process V2，继续拒收重复或缺失行。老系统保留 Process，不更改系统计数器设置。新增外部浏览器、WebView2 和控制台带后缀回归。PowerShell 31 + 35、Node 7 项通过。部署端未结问题检查未完成。

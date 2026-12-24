@@ -74,6 +74,16 @@ $writer.Dispose()
 $failed=$false
 try { $null=Get-HostedPoint @($rows[0],$rows[0]) @() $target $state 10 4 } catch { $failed=$true }
 Assert-Hosted $failed 'Duplicate ID blocks snapshot'
+$v2 = @(
+    New-HostedRow 101 1 1 'app:101'
+    New-HostedRow 102 101 2 'msedge:102'
+    New-HostedRow 103 101 3 'msedgewebview2:103'
+    New-HostedRow 104 101 4 'conhost_104'
+)
+$classified = @(Get-NekoProcessSample $v2 @((New-HostedMeta 101 $target.Name $target.Application)) $target @{ Previous=@{}; Serial=0 } 4)
+Assert-Hosted (@($classified | Where-Object { $_.role -eq 'external' -and $_.shared }).Count -eq 1) 'PID-suffixed external browser stays separate'
+Assert-Hosted (@($classified | Where-Object { $_.role -eq 'webview-host' -and !$_.shared }).Count -eq 1) 'PID-suffixed WebView2 child'
+Assert-Hosted (@($classified | Where-Object { $_.role -eq 'shell' -and !$_.shared }).Count -eq 1) 'PID-suffixed shell'
 $folder=[IO.Directory]::CreateTempSubdirectory('neko-hosted-test-')
 try {
     $launch=New-HostedStartInfo $target.Application 'Tauri' $folder.FullName

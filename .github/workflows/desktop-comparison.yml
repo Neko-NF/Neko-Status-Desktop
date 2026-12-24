@@ -44,7 +44,8 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup override set stable
           rustc --version --verbose
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
+        id: rust-cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -53,6 +54,14 @@ jobs:
           key: compare-web-v1-${{ hashFiles('native/desktop/tauri/Cargo.lock') }}
       - name: Build the release-mode WebView2 client
         run: cargo build --locked --release --manifest-path native/desktop/tauri/Cargo.toml
+      - uses: actions/cache/save@v5
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Compare isolated defaults on this host
         run: |
           ./scripts/performance/hosted/Compare.ps1 -Tauri native/desktop/tauri/target/release/NekoNextTauri.exe -Electron dist/electron-next/win-unpacked/NekoNextElectron.exe -Results dist/hosted

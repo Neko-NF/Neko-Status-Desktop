@@ -41,6 +41,10 @@ namespace Neko.Bench {
         const uint MoreData = 0x800007D2;
         IntPtr query;
         readonly IntPtr[] counters = new IntPtr[Fields.Length];
+        // Process V2 distinguishes simultaneous instances by PID. Do not change
+        // the machine's PerfProc registry settings to obtain unique names.
+        public string CounterSet { get; } =
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? "Process V2" : "Process";
 
         static void Check(uint status, string step) {
             if (status != 0) throw new InvalidOperationException($"PDH {step} 0x{status:X8}");
@@ -52,7 +56,7 @@ namespace Neko.Bench {
             Check(PdhOpenQueryW(IntPtr.Zero, UIntPtr.Zero, out query), "open");
             try {
                 for (int i = 0; i < Fields.Length; i++)
-                    Check(PdhAddEnglishCounterW(query, @"\Process(*)\" + Fields[i], UIntPtr.Zero, out counters[i]), $"register column {i}");
+                    Check(PdhAddEnglishCounterW(query, @"\" + CounterSet + @"(*)\" + Fields[i], UIntPtr.Zero, out counters[i]), $"register column {i}");
             } catch {
                 Dispose();
                 throw;
@@ -83,8 +87,10 @@ namespace Neko.Bench {
                     var item = Marshal.PtrToStructure<Item>(IntPtr.Add(pointer, i * stride));
                     string name = Marshal.PtrToStringUni(item.Name);
                     if (name == "_Total") continue;
-                    if (name == null || !values.TryAdd(name, item.Raw))
-                        throw new InvalidOperationException("Invalid or ambiguous PDH instance");
+                    if (string.IsNullOrEmpty(name))
+                        throw new InvalidOperationException("Empty PDH instance");
+                    if (!values.TryAdd(name, item.Raw))
+                        throw new InvalidOperationException("Duplicate PDH instance");
                 }
             } finally {
                 Marshal.FreeHGlobal(pointer);

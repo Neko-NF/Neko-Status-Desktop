@@ -9,6 +9,7 @@ $counters=$null
 $step='create'
 try {
     $counters=[Neko.Bench.ProcessCounters]::new()
+    Write-Host "Windows counter set $($counters.CounterSet)"
     $clock=0L
     foreach ($i in 1..3) {
         $step="read-$i"
@@ -29,7 +30,7 @@ try {
     $errorType=$_.Exception.GetBaseException()
     # ProcessCounters uses only fixed strings, field numbers and PDH statuses.
     $detail = switch -Regex ($errorType.Message) {
-        '^PDH [a-zA-Z0-9_ ]+ 0x[0-9A-F]{8}$|^Invalid PDH count$|^Invalid or ambiguous PDH instance$|^Self missing or duplicated$|^Incomplete self counters$|^64-bit Windows required$' { $errorType.Message; break }
+        '^PDH [a-zA-Z0-9_ ]+ 0x[0-9A-F]{8}$|^Invalid PDH count$|^(?:Empty|Duplicate) PDH instance$|^Self missing or duplicated$|^Incomplete self counters$|^64-bit Windows required$' { $errorType.Message; break }
         default { $errorType.GetType().Name }
     }
     throw "Counter preflight $step failed ($detail)"

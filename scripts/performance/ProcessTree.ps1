@@ -78,7 +78,10 @@ function Get-NekoProcessSample($Counters, $Metadata, $Target, $State, [int] $Log
             if ($origins[$id] -and !$origins[$id].Shared) { continue }
             $child = $processes[$id]
             if ($child.Start -lt $processes[$parent].Start) { continue }
-            $name = $child.Instance -replace '#\d+$', '' -replace '\.exe$', ''
+            # Process V2 includes the PID. Match a PID suffix only for this
+            # exact instance. Prefer verified same-session metadata if present.
+            $name = if ($commands[$id]) { $commands[$id].Name } else { $child.Instance }
+            $name = $name -replace "[:_]$id`$", '' -replace '#\d+$', '' -replace '\.exe$', ''
             $role = switch ($name) {
                 'msedgewebview2' {
                     $argsText = if ($commands[$id]) { $commands[$id].CommandLine } else { '' }
