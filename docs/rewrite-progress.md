@@ -103,3 +103,9 @@
 - [服务和时钟](rewrite/rust-service.md)现在从首次采样到显式退出都由单个后台线程协调。九个可控时钟场景覆盖休眠与时钟跳变、跨账号限流和过期。独立套接字测试先后拦住配对、预检、上报，验证用户暂停或锁屏后旧响应不会成为新回执。队列打满时保留停发容量，按下按钮的顺序不被重排。
 - [更新和回退](rewrite/rust-update.md)已迁到 Rust，包括固定产品与仓库来源、通道、摘要、WinVerifyTrust、文件写删锁、安装与历史凭证。隔离测试发现只用目录属性权限无法阻止目录改名，修正后再次验证。读取无入口点合成文件的版本信息通过。未签名试验包不能安装未验证更新，尚未用正式证书实测升级。
 - `cargo fmt --all -- --check`、Linux 与 MSVC 的严格 Clippy、Linux 含实验标记的 Clippy、Linux release 内核构建通过。Linux 88 项和隔离 Wine 96 项均通过。当前诊断登记 74 项，未变更数据类别和同意版本。Windows CI 及宿主联调继续进行。
+
+## 五组离线操作演示
+
+- [试用窗台与录制说明](rewrite/walkthrough.md)复用实际编译的界面，外层支持键盘换场与模拟托盘。用合成数据重现首次连接、日常分享、试算撤回、断线重连及托盘暂停。地址与凭据不可提交真实输入。
+- 断网 Chromium 七个尺寸与 16 次 axe 通过。受本机文件策略限制，另用隔离 Electron 打开磁盘文件验证重连且没有外部请求。短片复核排序后 1297 帧共 43.23 秒，单路 H.264、无声。演示不能代替实际托盘、服务端与能耗验证。
+- [Rust 服务与更新](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51641901909)及[原生 Windows 便携包和 Linux 界面检查](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51641901978)已通过。部署端未结问题检查仍未完成。

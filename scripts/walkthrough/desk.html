@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="[[ policy ]]">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Neko 窗台 · 离线交互演示</title>
+  <style>[[ sheet ]]</style>
+</head>
+<body>
+  <main class="studio">
+    <div class="guide">
+      <header>
+        <img alt="" width="40" height="40" src="data:image/svg+xml;base64,[[ icon ]]">
+        <span class="wordmark">Neko</span>
+        <span class="label">离线演示</span>
+        <div class="tools">
+          <button type="button" id="reset" aria-label="重置该场景" title="重置该场景">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.4 8.4 0 1 1 1 7M4 4v6h6"/></svg>
+          </button>
+          <button type="button" id="theme" aria-label="切换深色" title="切换深色">
+            <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.2A9.1 9.1 0 0 1 10.8 3.1a9 9 0 1 0 10.1 10.1Z"/></svg>
+            <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 2v2M12 20v2M20 12h2M2 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>
+          </button>
+        </div>
+      </header>
+      <section class="note" aria-live="polite" aria-atomic="true">
+        <h1 id="headline">窗台</h1>
+        <p id="hint">准备离线演示…</p>
+      </section>
+      <div class="chapters" id="chapters" aria-label="演示场景" role="tablist" aria-orientation="vertical"></div>
+      <label class="choice" for="pick">场景<select id="pick"></select></label>
+      <footer>
+        <p id="safety">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+          模拟数据，不联网、不采集、不保存
+        </p>
+        <p class="keys">按 <kbd>F2</kbd> 切换场景选择与窗台</p>
+      </footer>
+    </div>
+    <section id="stage" role="tabpanel" aria-label="窗台交互演示">
+      <p id="loading">正在打开模拟设备…</p>
+      <div id="shelf" hidden>
+        <div class="rest">
+          <svg id="rest-mark" viewBox="0 0 144 104" aria-hidden="true">
+            <path d="M20 85V28Q20 15 33 15H111Q124 15 124 28V85Z" fill="var(--tint)"/>
+            <circle cx="95" cy="44" r="18" fill="var(--sun)"/>
+            <path d="M20 66Q49 55 76 65Q96 71 124 56V85H20" fill="var(--far)"/>
+            <path d="M20 76Q49 68 79 78Q106 65 124 71V85H20" fill="var(--near)"/>
+            <path d="M38 85Q41 80 41 73V51Q41 49 44 50L56 56Q65 54 71 56L82 50Q84 49 84 52V73Q84 81 88 85" fill="var(--cat)"/>
+            <path d="M50 70q3 4 7 0M68 70q3 4 7 0" stroke="#fff3d9" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+            <path d="M10 86H134" stroke="var(--cat)" stroke-width="3.5" stroke-linecap="round"/>
+          </svg>
+          <div class="tray-label" id="shelf-label">模拟托盘</div>
+          <h2 id="shelf-title" tabindex="-1">已收回托盘</h2>
+          <p id="shelf-detail" role="status"></p>
+          <div class="shelf-actions">
+            <button id="stop" hidden>暂停分享</button>
+            <button id="open">重新打开</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <span id="version" hidden>[[ version ]]</span>
+  </main>
+  <noscript>请在允许本地 JavaScript 的浏览器中打开这份演示。</noscript>
+  <template id="content">[[ content ]]</template>
+  <script>[[ desk ]]</script>
+</body>
+</html>
