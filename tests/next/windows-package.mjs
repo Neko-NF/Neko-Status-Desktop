@@ -70,11 +70,15 @@ try {
     assert.equal(process.platform,'win32','use a Windows host for ZIP smoke');
     const args = ['tests/next/smoke.mjs','--packaged'];
     if (process.argv.includes('--residency')) args.push('--residency');
-    const child = spawn(process.execPath,args,{stdio:'inherit',env:{...process.env, NEKO_SMOKE_ZIP:scratch}});
-    await new Promise((resolve, reject) => {
-      child.once('error',reject);
-      child.once('exit',(code,signal) => code===0 ? resolve() : reject(Error('ZIP smoke failed: ' + (signal ?? code))));
-    });
+    const jobs = [args];
+    if (process.argv.includes('--scale')) jobs.push(['tests/next/electron-scale.mjs']);
+    for (const job of jobs) {
+      const child = spawn(process.execPath,job,{stdio:'inherit',env:{...process.env, NEKO_SMOKE_ZIP:scratch}});
+      await new Promise((resolve, reject) => {
+        child.once('error',reject);
+        child.once('exit',(code,signal) => code===0 ? resolve() : reject(Error(job[0] + ' failed: ' + (signal ?? code))));
+      });
+    }
   }
 } finally {
   await rm(scratch,{force:true,recursive:true,maxRetries:10,retryDelay:300});

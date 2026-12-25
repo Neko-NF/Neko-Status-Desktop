@@ -67,10 +67,10 @@ jobs:
       - name: Build both Electron v2 packages without publishing
         id: build
         run: npm run build
-      - name: Check ZIP contents, launch real client and observe one minute without a window
+      - name: Check ZIP, one minute without a window and 100–200 percent Electron scaling
         env:
           NEKO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: npm run test:windows -- --residency
+        run: npm run test:windows -- --residency --scale
       - name: Verify per-user setup, upgrade and removal in this temporary account
         id: install
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -94,5 +94,12 @@ jobs:
         with:
           name: neko-electron-residency
           path: dist/next-evidence/residency.json
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neko-electron-scale
+          path: ${{ runner.temp }}/neko-electron-scale.json
           if-no-files-found: warn
           retention-days: 14

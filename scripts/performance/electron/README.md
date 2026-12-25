@@ -25,7 +25,7 @@
 
 [第二轮](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51786287537)仍在 `windows-latest` 上执行。[原始归档](../../../docs/rewrite/evidence/performance/series/windows-probe-e8e6114.zip)含 4 个合格预检会话和 9 组独立探测。首个隔离子进程进入脚本前约 0.19 秒，查找 Get-CimInstance 命令用时 23.021 秒。复用同一目录为 18.000 秒，用一次性账户的正常目录为 18.072 秒。改为显式导入 CimCmdlets 用时 19.366 秒。单查网卡命令也需 21.573 秒。多数时间消耗在进程 CPU 上，没有执行硬件查询。不能把超时简单归因于临时目录、模块搜索路径或等待设备响应。
 
-第三轮仅用 `Environment` 在 `windows-2022` 检查同一脚本，不安装客户端、不改系统设置。不要跨主机相减工作集，比较应用时应让各版本在同一台机器完成整个场景。
+[第三轮](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51787950882)仅用 `Environment` 在 `windows-2022` 上检查同一脚本，不安装客户端、不改系统设置。[9 组记录](../../../docs/rewrite/evidence/performance/series/windows-environment-925b67e.zip)中初次查询用时 18.123 秒，重复查询 11.272 秒，显式导入 11.285 秒，均超过旧版的 8 秒上限。第四轮在 `windows-latest` 保留旧版原有超时与调度。一旦实际任务节奏不同，旧版数据只用于分析偏差。不要跨主机相减工作集。
 
 在全新的 GitHub 托管 Windows x64 工作机上，单独入口为 `pwsh -NoProfile -NonInteractive -File scripts/performance/electron/Environment.ps1`。只用 Node 22 和系统组件。它在被测应用全部结束后执行。首轮 [51783490310](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51783490310) 五次对照都在 `Get-Command Get-CimInstance` 返回前超时，指定系统模块目录或关闭标准输入均未解决。第二轮仅对独立探测延长超时，首次 45 秒，其余每次 25 秒。旧版仍为 8 秒。
 
