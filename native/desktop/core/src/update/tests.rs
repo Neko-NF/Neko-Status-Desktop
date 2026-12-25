@@ -119,7 +119,10 @@ fn manual_catalog_only_offers_complete_matching_archives() {
     assert_eq!(latest(&json!([duplicate])), Err(Issue::Integrity));
     for (key, value) in [
         ("browser_download_url", json!(product.url("2.0.1"))),
-        ("browser_download_url", json!("https://example.org/wrong.zip")),
+        (
+            "browser_download_url",
+            json!("https://example.org/wrong.zip"),
+        ),
         ("size", json!(0)),
         ("digest", json!("sha256:bad")),
         ("state", json!("open")),
@@ -325,8 +328,10 @@ async fn manual_checks_only_fetch_the_catalog_and_discard_even_a_verified_plan()
     let checks = lab.verified.get();
     lab.requests.borrow_mut().clear();
     lab.installed.set(false);
-    lab.catalog
-        .replace(json!([portable(Product::Native, "v2.0.0"), native("v3.0.0")]));
+    lab.catalog.replace(json!([
+        portable(Product::Native, "v2.0.0"),
+        native("v3.0.0")
+    ]));
     for (version, next) in [(FIRST, Some("2.0.0")), ("2.0.0", None)] {
         let state = updater
             .run_with(&lab, version, Action::Check, STABLE)

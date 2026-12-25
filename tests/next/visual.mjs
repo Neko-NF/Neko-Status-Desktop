@@ -199,6 +199,11 @@ async function verifyPortableUpdate() {
         assert.ok(await p.isEnabled('#execute'));
         await change('manual','2.0.1');
         assert.ok(await p.isDisabled('#execute'));
+      } else {
+        assert.match(await p.innerText('#update-status'),/便携版仅支持手动更新/);
+        await change('downloading','2.0.1');
+        assert.ok(await p.isVisible('#check'));
+        assert.ok(await p.isHidden('#cancel-update'));
       }
       const ops=await p.evaluate(()=>window.scene.commands);
       assert.ok(!ops.some(c=>['install','rollback','download'].includes(c)));

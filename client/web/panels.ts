@@ -153,7 +153,7 @@ export function installerAction(s: Snapshot, action: 'download' | 'install' | 'r
 }
 export function paintUpdate(s: Snapshot) {
   const u = s.update;
-  const working = u.phase === 'checking' || u.phase === 'downloading';
+  const working = u.phase === 'checking' || (u.phase === 'downloading' && s.runtime !== 'electron');
   const status = {
     idle:'尚未检查更新', checking:'正在检查…', current:'此通道未找到可用的新版本',
     manual:u.version ? '可手动更新至便携版 ' + u.version : '未找到较新的匹配便携包',
@@ -161,7 +161,9 @@ export function paintUpdate(s: Snapshot) {
     failed: issueText[u.issue ?? 'internal'],
   };
   text('channel-note', s.prefs.channel === 'stable' ? '仅正式发布的版本。' : '包含预发布构建，功能和配置可能变化。');
-  text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。' : status[u.phase]);
+  const stale = s.runtime === 'electron' && (u.phase === 'available' || u.phase === 'verified' || u.phase === 'downloading');
+  text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。'
+    : stale ? '便携版仅支持手动更新，请重新检查。' : status[u.phase]);
   el<HTMLSelectElement>('channel').value = s.prefs.channel;
   disabled('channel',working);
   show('check',s.windows && !s.isolated && !working);

@@ -690,13 +690,14 @@ impl View<'_> {
                 regular(13.),
                 p.soft,
             ) + 12.;
-            return y + paragraph(
-                ui,
-                lane(area, y, 82.),
-                "使用便携版时，请从项目发布页核对来源和摘要，退出后完整解压到新目录。不要覆盖原目录。",
-                regular(13.),
-                p.soft,
-            );
+            return y
+                + paragraph(
+                    ui,
+                    lane(area, y, 82.),
+                    "使用便携版时，请从项目发布页核对来源和摘要，退出后完整解压到新目录。不要覆盖原目录。",
+                    regular(13.),
+                    p.soft,
+                );
         }
         y += paragraph(
             ui,
