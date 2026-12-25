@@ -12,7 +12,7 @@ export async function demoCode() {
     define:{NEKO_VERSION:JSON.stringify(version)}, format:'iife', minify:true });
   return result.outputFiles[0].text;
 }
-export async function launch({fullRaster=false} = {}) {
+export async function launch({fullRaster=false,fixedSampleTime=false} = {}) {
   const engine = process.env.CHROMIUM || (process.platform === 'linux' ? '/usr/bin/chromium' : '');
   // Pixel-exact comparisons need one consistent raster path for rounded edges.
   // Production, interaction and accessibility runs keep the browser defaults.
@@ -41,6 +41,14 @@ export async function launch({fullRaster=false} = {}) {
       return css && url.pathname === '/app.css' ?
         route.fulfill({contentType:'text/css',body:await readFile(file,'utf8') + '\n' + css}) :
         route.fulfill({path:file});
+    });
+    // For still-frame comparisons only, sample exactly at the synthetic
+    // snapshot rather than late by a machine-dependent fraction of a second.
+    // Leave animation frames, input timestamps and browser timers running.
+    if (fixedSampleTime) await page.addInitScript(() => {
+      const instant = Date.UTC(2026,7,22,6,35,20);
+      Date.now = () => instant;
+      performance.now = () => 0;
     });
     if (options.axe) await page.addInitScript({ path:resolve('node_modules/axe-core/axe.min.js') });
     await page.addInitScript({content:fixture});

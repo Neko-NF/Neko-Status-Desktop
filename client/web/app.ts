@@ -201,7 +201,9 @@ function markup(): string {
     case 'pair': return panel('连接服务', pairing(s,login),
       '<div class="pair-target"><span id="pair-label">发送至</span><bdi id="pair-target" dir="ltr"></bdi></div>' +
       button('cancel-pair','取消','secondary') + button('connect','验证并配对','primary'));
-    case 'scope': return panel('核对分享范围',scopePage(s,grant),cancel + button('start','确认并开始','primary','play'));
+    case 'scope': return panel('核对分享范围',scopePage(s,grant),
+      '<div id="grant-summary" role="status" aria-atomic="true"></div>' +
+      cancel + button('start','确认并开始','primary','play'));
     case 'access': return panel('查看与撤回',accessPage(s),button('withdraw','撤回全部并停发','secondary danger','shield'));
     case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial(),s,!!stopNotice()),
       button('finish-trial', linkedTrial() ? '返回核对范围' : '完成','primary'));
@@ -238,6 +240,7 @@ function mount(last?: Back, origin?: string) {
   message();
   sheet.dataset.page = page;
   sheet.innerHTML = markup();
+  if (page === 'scope') el('start').setAttribute('aria-describedby','grant-summary');
   if (page === 'pair') {
     if (origin !== undefined) el<HTMLInputElement>('endpoint').value = origin;
     el('connect').setAttribute('aria-describedby','pair-target');
@@ -840,14 +843,13 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
   message();
   switch (target.id) {
     case 'confirm-source': paint(); break;
-    case 'basic':
+    case 'basic': case 'allow-title': case 'allow-screen': case 'until':
       grant.basic = checked('basic');
-      if (!grant.basic) grant.scope.title = grant.scope.screen = false;
-      paintScope(s,grant);
+      grant.scope.title = grant.basic && checked('allow-title');
+      grant.scope.screen = grant.basic && checked('allow-screen');
+      grant.minutes = Number(value('until')) as Limit;
+      paintScope(s,grant,starting !== undefined);
       break;
-    case 'allow-title': grant.scope.title = checked('allow-title'); break;
-    case 'allow-screen': grant.scope.screen = checked('allow-screen'); break;
-    case 'until': grant.minutes = Number(value('until')) as Limit; break;
     case 'test-title': case 'test-screen':
       simulation.scope.title = checked('test-title');
       simulation.scope.screen = checked('test-screen');

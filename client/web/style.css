@@ -312,7 +312,9 @@ option { background: var(--field); }
 [data-page="pair"] #panel .inner { padding-block: 15px 18px; }
 #pair-form .option { padding-block: 9px; }
 #pair-form + .trust { padding-top: 11px; margin: 11px 0 0; }
-[data-page="pair"] .actions { flex-wrap: wrap; row-gap: 9px; }
+[data-page="pair"] .actions, [data-page="scope"] .actions { flex-wrap: wrap; row-gap: 9px; }
+#grant-summary { flex: 0 0 100%; min-width: 0; line-height: 1.5; color: var(--soft); font-size: 13px; text-align: center; text-wrap: balance; }
+[data-page="scope"] .actions:has(#start:enabled) #grant-summary { color: var(--ink); font-weight: 530; }
 .pair-target { display: flex; flex: 0 0 100%; min-width: 0; gap: 8px; align-items: baseline; line-height: 1.4; }
 #pair-label { font-size: 12px; color: var(--soft); flex: none; }
 #pair-target { min-width: 0; user-select: text; font: 13px/1.4 Consolas, "Liberation Mono", monospace; overflow-wrap: anywhere; }
@@ -369,6 +371,15 @@ option { background: var(--field); }
 .choices, .version, .history-intro { border-bottom: 1px solid var(--edge); }
 .choices { border-top: 1px solid var(--edge); margin-top: 14px; }
 .choices .option { padding-block: 14px; }
+/* The control can be inactive. Its privacy disclosure is still needed
+   before a person decides whether to enable it. */
+[data-page="scope"] .option:has(input:disabled) { opacity: 1; color: var(--soft); }
+[data-page="scope"] input:disabled:not(:checked) + .indicator {
+  background: var(--wash);
+  border-color: var(--edge);
+  border-style: dashed;
+}
+[data-page="scope"] .fine.warning { color: var(--alert); }
 .choices + .row-link { border-top: 0; }
 .section-name { font-size: 15px; letter-spacing: .01em; margin: 23px 0 9px; }
 section:first-child > .section-name:first-child { margin-top: 0; }

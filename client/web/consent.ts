@@ -88,7 +88,6 @@ export function paintPair(s: Snapshot, login: boolean, waiting = false, acceptin
 export function scopePage(s: Snapshot, d: Draft) {
   return `${endpointLabel(s)}
     <p class="lead">每 ${period(s.prefs.interval)} 发送一次。CPU 和内存读数始终留在本机。</p>
-    ${s.windows && !s.isolated ? '<p class="fine">先勾选设备状态，再按需选择标题和截图。</p>' : ''}
     ${s.prefs.interval === 300 ? '<p class="fine warning">间隔 5 分钟时，网页可能短暂显示离线。</p>' : ''}
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}
@@ -97,6 +96,8 @@ export function scopePage(s: Snapshot, d: Draft) {
     </div>
     ${s.isolated ? '<p class="fine">隔离试用不读取应用标题和屏幕，可使用合成桌面试算。</p>'
       : !s.windows ? '<p class="fine">仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。</p>' : ''}
+    ${s.legacy !== 'none' && s.legacy !== 'imported'
+      ? '<p class="fine warning">尚未导入旧版排除名单。分享标题或截图前，请核对本机名单。</p>' : ''}
     <button type="button" id="try-scope" data-action="try-scope" class="row-link">
       ${icon('shield')}<span class="grow"><b>排除应用与试算</b><small id="excluded-count">${JSON.stringify(d.scope.excluded) === JSON.stringify(s.scope.excluded)
         ? exclusionLine(d.scope) : d.scope.excluded.length ? `待保存 · 排除 ${d.scope.excluded.length} 个应用` : '待保存 · 清空排除名单'}</small></span>${icon('right',16)}</button>
@@ -104,7 +105,20 @@ export function scopePage(s: Snapshot, d: Draft) {
     <p class="fine">${s.trayUnavailable ? '最小化后继续分享，点 × 退出。' : '收回托盘后继续分享。'}重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。</p>`;
 }
 
+function grantSummary(s: Snapshot, d: Draft) {
+  if (!d.basic) return s.windows && !s.isolated
+    ? '先勾选设备状态，再按需选择标题和截图。' : '请先勾选设备状态。';
+  const { title, screen, excluded } = d.scope;
+  const fields = title || screen ? ['状态',...(title ? ['标题'] : []),...(screen ? ['截图'] : [])].join('、') : '仅设备状态';
+  const changed = JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded);
+  const names = changed && !excluded.length ? '清空排除名单'
+    : title || screen ? (excluded.length ? `排除 ${excluded.length} 个应用` : '未排除应用')
+    : changed ? `保存 ${excluded.length} 条排除规则` : '';
+  return [fields,names,d.minutes ? `${d.minutes} 分钟后停` : '至暂停或退出'].filter(Boolean).join(' · ');
+}
+
 export function paintScope(s: Snapshot, d: Draft, starting = false) {
+  text('grant-summary',grantSummary(s,d));
   disabled('start', starting || !d.basic || d.context !== s.context || !s.paired || active(s.stage));
   for (const key of ['basic','until','try-scope']) disabled(key,starting);
   setButton('start',starting ? '正在开启…' : '确认并开始',d.basic ? 'play' : 'lock');
