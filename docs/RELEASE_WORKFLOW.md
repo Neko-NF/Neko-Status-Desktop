@@ -1,5 +1,7 @@
 # Neko Status Desktop 发布工作流
 
+> 本文仅适用于 v1。Electron v2 试用构建见[分支说明](../README.md)，此分支没有发布 v2 的自动任务。
+
 > 适用范围：当前 Electron 桌面端仓库
 > 最后更新：2026-05-19
 
@@ -23,10 +25,10 @@
 当前发布相关命令：
 
 ```bash
-npm run verify
+npm run verify:legacy
 npm run test:agent
-npm run build
-npm run build:zip
+npm run build:legacy
+npm run build:legacy:zip
 npm run repo:sync:dry-run
 npm run repo:sync
 npm run release:gitea:dry-run
@@ -67,8 +69,8 @@ npm run release:gitea:local
 发布前至少完成以下检查：
 
 1. 工作区确认没有误提交的临时文件。
-2. `npm run verify` 通过。
-3. `npm run build` 或 `npm run build:zip` 在本地通过；这会先构建 `NekoPresenceAgent.exe`。
+2. `npm run verify:legacy` 通过。
+3. `npm run build:legacy` 或 `npm run build:legacy:zip` 在本地通过；这会先构建 `NekoPresenceAgent.exe`。
 4. 与本次修改相关的手工 smoke test 已完成。
 5. `release_notes.txt` 已按本次版本更新。
 
@@ -131,9 +133,9 @@ npm run release:gitea:local
 3. 运行：
 
 ```bash
-npm run verify
+npm run verify:legacy
 npm run test:agent
-npm run build
+npm run build:legacy
 ```
 
 4. 提交发布变更：

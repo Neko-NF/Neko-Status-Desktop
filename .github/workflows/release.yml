@@ -66,8 +66,8 @@ jobs:
       - name: Verify
         run: npm run verify
 
-      - name: Build Electron package
-        run: npm run build
+      - name: Build the tagged v1 package only
+        run: npm run build:legacy
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

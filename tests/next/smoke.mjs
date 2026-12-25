@@ -11,8 +11,10 @@ const home = await mkdtemp(join(tmpdir(),'neko-next-test-'));
 const env = {...process.env,NEKO_NEXT_HOME:home};
 delete env.ELECTRON_RUN_AS_NODE;
 const packaged = process.argv.includes('--packaged');
+const residency = process.argv.includes('--residency');
+if (residency) assert.ok(packaged && !process.argv.includes('--quick') && process.env.NEKO_SMOKE_ZIP);
 const executablePath = process.platform === 'win32'
-  ? resolve('dist/electron-next/win-unpacked/NekoNextElectron.exe')
+  ? resolve(process.env.NEKO_SMOKE_ZIP ?? 'dist/electron-next/win-unpacked','NekoNextElectron.exe')
   : resolve('dist/electron-linux/linux-unpacked/neko-next');
 let current;
 const errors = [], requests = [], presence = [], answers = ['success','drop','success'];
@@ -77,6 +79,10 @@ async function hideAndRestore(app,w,release = false,whileHidden) {
   if (release) {
     await w.waitForEvent('close',{timeout:28000});
     assert.equal(await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().length),0);
+    if (residency) {
+      const {measureResidency} = await import('./residency.mjs');
+      await measureResidency(app, service);
+    }
   }
   const onOpen = release ? app.waitForEvent('window') : null;
   await app.evaluate(({app}) => {app.emit('second-instance');});
@@ -373,6 +379,7 @@ try {
   assert.equal(service.counts.confirmed,3);
   const memory = await command(w,{kind:'read'});
   assert.equal(memory.state.saved,false);
+  assert.equal(memory.state.prefs.interval,5);
   const file = await profile();
   for (const value of [service.key,'ephemeral-input','synthetic','test-refresh','test-access','legacy.example']) {
     assert.equal(file.includes(value) || JSON.stringify(memory).includes(value),false);
@@ -386,9 +393,17 @@ try {
   await panel(w,'preferences');
   if (release) {
     assert.ok(service.counts.confirmed >= 6,'background reporting survives a released renderer');
-    const reopened = (await command(w,{kind:'read'})).state;
+    // A scheduled 5 s report may coincide with reopening. Take the first
+    // confirmed snapshot, including its receipt, rather than a racing read.
+    const confirmed = await w.waitForFunction(async () => {
+      const {state} = await window.neko.request({kind:'read'});
+      return state.stage === 'confirmed' && state.receipts[0]?.outcome === 'confirmed' && state;
+    }, null, {polling:100, timeout:6000});
+    const reopened = await confirmed.jsonValue();
+    await confirmed.dispose();
     assert.ok(reopened.samples.length >= memory.state.samples.length + 3);
     assert.equal(reopened.stage,'confirmed');
+    assert.ok(reopened.lastAck > memory.state.lastAck);
   }
   await quit(app,w);
   assert.equal(service.counts.exits,1);
@@ -525,6 +540,9 @@ try {
 } finally {
   if (current) {
     const proc = current.process();
+    // Playwright may return the launching shell on Windows. Ask the
+    // application to close first so a failing test cannot strand the client.
+    await Promise.race([current.close().catch(() => {}),wait(3000)]);
     if (proc.exitCode === null && proc.signalCode == null) {
       const exit = once(proc,'exit');
       proc.kill();

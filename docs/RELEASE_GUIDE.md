@@ -1,5 +1,7 @@
 # Neko Status — 打包、发布与 GitHub 上传完整操作手册
 
+> 本文仅适用于 v1。Electron v2 试用构建见[分支说明](../README.md)，此分支没有发布 v2 的自动任务。
+
 > **适用版本**：Neko Status Electron Desktop v1.0.0+  
 > **适用平台**：Windows x64  
 > **最后更新**：2026-03-09
@@ -113,7 +115,7 @@ GitHub Actions 默认 `GITHUB_TOKEN` 有创建 Release 的权限（`contents: wr
 
 ```powershell
 cd "d:\VScode project\Neko_Status"
-npm run build
+npm run build:legacy
 ```
 
 执行后，在 `dist/` 目录会生成：
@@ -128,13 +130,13 @@ dist/
 ### 仅构建安装包
 
 ```powershell
-npm run build:nsis
+npm run build:legacy:nsis
 ```
 
 ### 仅构建 ZIP
 
 ```powershell
-npm run build:zip
+npm run build:legacy:zip
 ```
 
 ### 本地测试打包结果
@@ -186,7 +188,7 @@ npm version minor
 ### Step 2：本地构建验证
 
 ```powershell
-npm run build
+npm run build:legacy
 # 确认 dist/ 中的安装包版本号正确
 ```
 
@@ -231,7 +233,7 @@ Checkout 代码（Windows Runner）
     ↓
 npm ci（安装依赖）
     ↓
-npm run build（electron-builder）
+npm run build:legacy（electron-builder）
     ↓
 计算 SHA256（生成 SHA256SUMS.txt）
     ↓
@@ -338,7 +340,7 @@ NSIS 安装程序接管（UAC 提权 → 覆盖安装）
 
 ## 9. FAQ 故障排查
 
-### Q: `npm run build` 报错 "Cannot find icon"
+### Q: `npm run build:legacy` 报错 "Cannot find icon"
 
 检查 `assets/app_icon.ico` 是否存在。electron-builder 需要图标文件。
 

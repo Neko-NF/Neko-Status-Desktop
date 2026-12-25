@@ -6,6 +6,12 @@ on:
       - 'client/**'
       - 'tests/next/**'
       - 'scripts/next.mjs'
+      - 'scripts/electron-*.mjs'
+      - 'build/electron-v2.nsh'
+      - 'scripts/performance/hosted/**'
+      - 'scripts/performance/series/metrics.mjs'
+      - 'scripts/performance/ProcessCounters.ps1'
+      - 'scripts/performance/ProcessTree.ps1'
       - 'scripts/windows-ffi.mjs'
       - 'package*.json'
       - '.github/workflows/window.yml'
@@ -48,7 +54,7 @@ jobs:
 
   windows-portable:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,13 +64,31 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Build the comparison client without publishing
-        run: npm run build:next:zip
-      - name: Exercise the packaged process and local synthetic service
-        run: node tests/next/smoke.mjs --packaged
+      - name: Build both Electron v2 packages without publishing
+        run: npm run build
+      - name: Check ZIP contents, launch real client and observe one minute without a window
+        env:
+          NEKO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run test:windows -- --residency
+      - name: Verify per-user setup, upgrade and removal in this temporary account
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File tests/next/installation.ps1
+      - name: Check login settings and second-instance activation at 150 percent
+        run: node tests/next/windows-startup.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: neko-electron-comparison
-          path: dist/electron-next/*.zip
+          name: neko-electron-windows-x64
+          path: |
+            dist/electron-next/NekoNext-Electron-*-win-x64.exe
+            dist/electron-next/NekoNext-Electron-*-win-x64.zip
+            dist/electron-next/SHA256SUMS.txt
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neko-electron-residency
+          path: dist/next-evidence/residency.json
+          if-no-files-found: warn
+          retention-days: 14

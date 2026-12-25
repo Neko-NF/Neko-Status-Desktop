@@ -7,12 +7,12 @@ network, account, service, or OS state is read.
 Commands:
 
 ```powershell
-npm run test:visual
-npm run test:visual:update
-npm run test:visual -- --ci-smoke
+npm run test:visual:legacy
+npm run test:visual:legacy:update
+npm run test:visual:legacy -- --ci-smoke
 ```
 
-`test:visual:update` rewrites PNGs for the running platform. Review individual
+`test:visual:legacy:update` rewrites PNGs for the running platform. Review individual
 differences before accepting any changes. The [Linux review](../../docs/rewrite/visual-linux.md)
 records the original renderer and the hash for each reviewed PNG. Normal runs compare
 pixels with a per-channel tolerance and fail when more than 1% of pixels differ.

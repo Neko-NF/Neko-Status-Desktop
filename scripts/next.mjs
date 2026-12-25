@@ -1,6 +1,8 @@
-// Bundle only the candidate. No beta renderer, activity agent or test scenarios enter this directory.
+// Build the Electron desktop separately from the v1 renderer, agent and test scenarios.
 import { build } from 'esbuild';
 import { windowsBindings } from './windows-ffi.mjs';
+import { electronSetup } from './electron-setup.mjs';
+import { writeSums } from './electron-artifacts.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile, copyFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -28,7 +30,9 @@ const host = { ...common, minifySyntax: true, define: { ...common.define,
 
 async function run(binary, args, env = {}) {
   return new Promise((ok, fail) => {
-    const child = spawn(binary, args, { stdio: 'inherit', env: { ...process.env, ...env } });
+    const childEnv = { ...process.env, ...env };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+    const child = spawn(binary, args, { stdio: 'inherit', env: childEnv });
     child.once('error', fail);
     child.once('exit', (code, signal) => code === 0 ? ok() : fail(new Error(`process ended with ${signal || code}`)));
   });
@@ -82,19 +86,25 @@ switch (command) {
   }
   case 'compare-win':
   case 'compare-release':
+  case 'pack-all':
+  case 'pack-setup':
   case 'pack': {
     await buildApp();
     const { build: pack, Platform, Arch } = require('electron-builder');
     const bindings = await windowsBindings();
-    await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget([comparison ? 'dir' : 'zip'], Arch.x64), publish: 'never',
+    const formats = comparison ? ['dir'] : command === 'pack-all' ? ['zip','nsis'] : command === 'pack-setup' ? ['nsis'] : ['zip'];
+    const output = resolve(root, 'dist', comparison ? (keep ? 'compare-keep' : 'compare-release') : 'electron-next');
+    await pack({ projectDir: out, targets: Platform.WINDOWS.createTarget(formats, Arch.x64), publish: 'never',
       config: { appId: 'com.koirin.neko.next.electron', productName: 'Neko Next',
+        ...(formats.includes('nsis') ? electronSetup(root) : {}),
         electronVersion: require('electron/package.json').version,
         extraResources: [{ from: bindings, to: 'koffi', filter: ['index.cjs', 'src/static.cjs', 'win32_x64/koffi.node','LICENSE.txt'] }],
-        directories: { output: resolve(root, 'dist', comparison ? (keep ? 'compare-keep' : 'compare-release') : 'electron-next') },
+        directories: { output },
         files: ['package.json', 'web/index.html', 'web/app.js', 'web/app.css', 'icon.*', 'main.cjs', 'preload.cjs'],
         win: { executableName: 'NekoNextElectron', icon: resolve(root, 'client/assets/neko.ico'),
           signAndEditExecutable: process.platform === 'win32', artifactName: 'NekoNext-Electron-${version}-win-x64.${ext}' } },
     });
+    if (!comparison) await writeSums(output, version, formats);
     break;
   }
   default: throw new Error('Unsupported candidate build command');

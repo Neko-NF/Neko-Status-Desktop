@@ -1,5 +1,7 @@
 # 发布流程
 
+> 本页保留 v1 的工作流。Electron v2 的构建和验证入口见[分支说明](../README.md)。
+
 本文定义 Neko Status Desktop 的 PR 质量门禁、版本发布和回滚规则。完整排障细节可参考 `docs/RELEASE_WORKFLOW.md`，本文件作为团队日常发布入口。
 
 ## 分支与 PR
@@ -35,15 +37,15 @@ PR 阶段由 GitHub Actions 执行：
 本地提交前建议执行：
 
 ```bash
-npm run verify
+npm run verify:legacy
 npm run test:agent
-npm run test:smoke
+npm run test:smoke:legacy
 ```
 
 涉及打包、更新、安装器、release workflow 时，还需要：
 
 ```bash
-npm run build:zip
+npm run build:legacy:zip
 ```
 
 涉及用户关注活动 Agent 时，还需要：
@@ -75,9 +77,9 @@ v1.3.0-nightly.20260519
 发布前必须确认：
 
 ```bash
-npm run verify
-npm run test:smoke
-npm run build:zip
+npm run verify:legacy
+npm run test:smoke:legacy
+npm run build:legacy:zip
 ```
 
 检查项：

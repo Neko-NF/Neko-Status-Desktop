@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 开发分支默认启动和构建 Electron v2。提供 Win x64 ZIP、当前用户安装器与 SHA-256，保留 v1 专用命令。
+
 - 托盘用闭眼和睁眼两种轮廓区分已停和仍在分享的状态，覆盖八档像素尺寸。
 
 - 配对前持续显示校验后的服务地址，在首页显示标题回执，明确前台排除规则的适用范围。

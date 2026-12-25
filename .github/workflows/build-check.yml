@@ -20,21 +20,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify
+      - name: Verify v1 and Electron v2 contracts, types and Windows adapters
         run: npm run verify
-
-      - name: Check isolated desktop contracts and Windows adapters
-        run: npm run check:next && npm run test:next
 
       - name: Check loopback and process accounting fixtures
         run: node --test scripts/integration/observe.test.mjs scripts/performance/report.test.mjs
 
-      - name: Electron smoke
-        run: npm run test:smoke
+      - name: Legacy Electron smoke
+        run: npm run test:smoke:legacy
 
-      - name: Electron visual matrix
+      - name: Legacy Electron visual matrix
         id: legacy-visual
-        run: npm run test:visual
+        run: npm run test:visual:legacy
 
       - name: Inspect Windows control fonts in isolated profiles
         if: >-
@@ -50,8 +47,8 @@ jobs:
           path: |
             tests/visual/artifacts/**
 
-      - name: Build Windows packages
-        run: npm run build
+      - name: Build legacy Windows packages
+        run: npm run build:legacy
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

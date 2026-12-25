@@ -23,11 +23,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run verify
+      - name: Verify v1 and Electron v2 contracts, types and unit tests
         run: npm run verify
-
-      - name: Check isolated desktop contracts and Windows adapters
-        run: npm run check:next && npm run test:next
 
       - name: Check loopback and process accounting fixtures
         run: node --test scripts/integration/observe.test.mjs scripts/performance/report.test.mjs scripts/visual-proof/*.test.cjs

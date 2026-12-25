@@ -59,7 +59,7 @@
 
 ```powershell
 npm ci
-npm run test:visual
+npm run test:visual:legacy
 node scripts/visual-win/probe.cjs
 ```
 
