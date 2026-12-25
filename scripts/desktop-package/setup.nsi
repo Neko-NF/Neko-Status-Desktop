@@ -26,7 +26,7 @@ ShowUninstDetails show
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载 ${PRODUCT} 会移除本版本的应用文件和入口。旧版数据、偏好和已保存的设备密钥会保留。需要移除密钥时，请先在应用中忘记设备。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载 ${PRODUCT} 会移除本版本的应用文件和入口。旧版数据、偏好和已保存的设备密钥会保留。需要清除时，请先在应用的「设置」中选择「管理配对」和「移除本机配对」。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
