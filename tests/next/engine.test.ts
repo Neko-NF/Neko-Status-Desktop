@@ -669,6 +669,29 @@ test('saving exclusions is independent of authorization and cannot change a runn
   assert.equal(f.state().stage,'paused');
 });
 
+test('a conflicting legacy client blocks sending credentials and adopting a pending key', async () => {
+  for (const previous of ['running','configured','unknown'] as const) {
+    const f = fixture();
+    f.clock.previous = previous;
+    const refused = await f.verify(true);
+    assert.equal(refused.issue,'legacy');
+    assert.equal(refused.state.previous,previous);
+    assert.equal(refused.state.connecting,false);
+    assert.deepEqual(f.logs,[]);
+    f.clock.previous = 'clear';
+    const verified = await f.verify(true);
+    assert.ok(!verified.issue);
+    f.clock.previous = previous;
+    const reply = await f.send('acceptPair',{context:verified.state.context});
+    assert.equal(reply.issue,'legacy');
+    assert.equal(reply.state.paired,false);
+    assert.equal(reply.state.connecting,false);
+    assert.equal(f.profile.key,null);
+    assert.deepEqual(f.logs,['pair']);
+    assert.equal((await f.send('acceptPair',{context:verified.state.context})).issue,'stale');
+  }
+});
+
 test('checking legacy processes is local and cannot silently restart a stopped session', async () => {
   const f = fixture({ saved: true });
   await f.start();

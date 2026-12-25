@@ -132,12 +132,16 @@ export function accessPage(s: Snapshot) {
     <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会停止后续发送，已发内容仍可能送达。撤回不会删除旧图，网页可能仍显示在线或沿用旧版开关。</p>`;
 }
 
-export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot) {
+export function trialStatus(state: Snapshot, stopping = false) {
+  if (stopping) return '分享可能仍在继续，试算不改变授权。';
+  return active(state.stage) ? '分享任务照常继续，试算不改变授权。' : '本版本当前未分享，试算不会开启分享。';
+}
+
+export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot, stopping = false) {
   const unavailable = state.storageBlocked ? '设置读取受阻，排除名单暂时只读。'
     : state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
     : state.lockedCredential ? '请先处理受锁凭据。' : '请先暂停分享，再调整排除名单。';
-  const status = active(state.stage) ? '分享任务照常继续，试算不改变授权。' : '本版本当前未分享，试算不会开启分享。';
-  return `<p class="lead"><strong>${status}</strong><br>只用合成画面试算，示例不会上传。</p>
+  return `<p class="lead"><strong id="trial-status">${trialStatus(state,stopping)}</strong><br>只用合成画面试算，示例不会上传。</p>
     <div class="test-options">
       ${callout('test-title','模拟允许标题','','check',d.scope.title)}
       ${callout('test-screen','模拟允许截图','','check',d.scope.screen)}

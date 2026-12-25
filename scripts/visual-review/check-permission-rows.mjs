@@ -63,7 +63,9 @@ async function sweep(width, scene) {
       assert.equal(await page.innerText('#title'), '本版本未分享');
     } else if (scene === 'denied') {
       await page.getByRole('button', { name: '处理配对' }).click();
-      await page.getByRole('button', { name: '移除本机配对' }).click();
+      // Choose a distinct point on the confirmation, not the first button's
+      // centre where two clicks are deliberately treated as one action.
+      await page.getByRole('button', { name: '移除本机配对' }).click({position:{x:20,y:20}});
       assert.equal(await page.innerText('#message'), '已移除本机配对。');
     } else {
       for (let height = 401; height <= 700; height++) {

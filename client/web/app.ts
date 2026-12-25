@@ -11,7 +11,7 @@ import { deskImage } from './trial';
 import { PairingInput } from './credentials';
 import {
   accessPage, draft, pairing, paintDestination, paintExample, paintPair, paintRules, paintScope, resetExample,
-  scopePage, simulator, inputLimit, type Draft,
+  scopePage, simulator, trialStatus, inputLimit, type Draft,
 } from './consent';
 import { button, checked, disabled, el, setButton, show, text, value } from './dom';
 import { home, journal, paintHome, paintJournal } from './home';
@@ -38,6 +38,8 @@ let migration: (MigrationReview & { context: number }) | undefined;
 let readingLegacy = false;
 let accepting = false, handingOff = false;
 let starting: number | undefined;
+let pausing = false, unconfirmedStop: number | undefined;
+const stopNotice = () => pausing ? 'pending' as const : unconfirmedStop !== undefined ? 'failed' as const : undefined;
 let checkedDeadline: number | undefined;
 let screenContext = 0, login = false, running = false, background = false;
 const sheet = el('surface');
@@ -55,6 +57,10 @@ function now() {
 
 function message(detail = '', temporary = false) {
   clearTimeout(notice);
+  if (unconfirmedStop !== undefined && (!detail || temporary)) {
+    detail = stopAdvice();
+    temporary = false;
+  }
   show('message', !!detail);
   text('message',detail);
   el('message').classList.toggle('success',temporary);
@@ -62,10 +68,13 @@ function message(detail = '', temporary = false) {
   if (temporary) notice = window.setTimeout(() => message(), 4500);
 }
 
-function disconnected() {
-  message(s?.trayUnavailable
+function stopAdvice() {
+  return s?.trayUnavailable
     ? '暂时无法联系后台。分享可能仍在继续，请关闭窗口并确认程序已退出。'
-    : '暂时无法联系后台。分享可能仍在继续，请用托盘暂停或退出。');
+    : '暂时无法联系后台。分享可能仍在继续，请用托盘暂停或退出。';
+}
+function disconnected() {
+  message(stopAdvice());
 }
 
 let trayNotice = false;
@@ -143,19 +152,35 @@ function back() {
 }
 
 function pause() {
+  if (pausing) return;
+  pausing = true;
   const previousPage = page;
+  const context = s.context;
+  if (page === 'home') paint();
   void dispatch({ kind:'pause' }).then(reply => {
-    if (!reply || (previousPage === 'forget' && page !== previousPage)) return;
+    pausing = false;
+    // A stop can originate while the consent page is being retired. Its
+    // outcome belongs to the session, even if that page no longer exists.
+    if (active(s.stage) || (!reply && context === s.context)) {
+      unconfirmedStop = context;
+      paint();
+      disconnected();
+      return;
+    }
+    unconfirmedStop = undefined;
+    if (previousPage === 'forget' && page !== previousPage) { paint(); return; }
     if (page === 'access' || page === 'simulate') move('home',false);
+    else paint();
     // Home already gives the result and the live region announces the new
     // stage. A duplicate banner would move the control under the pointer.
-    if (active(s.stage)) disconnected();
-    else if (page !== 'home') message('已暂停，不会自动恢复。',true);
+    if (page !== 'home') message('已暂停，不会自动恢复。',true);
     else message();
   });
 }
 
 function begin() {
+  if (pausing) return;
+  if (unconfirmedStop !== undefined) { pause(); return; }
   if (active(s.stage)) return;
   if (s.sessionMonitorUnavailable || s.storageBlocked) move('preferences');
   else if (s.lockedCredential || s.stage === 'denied') move('forget');
@@ -178,7 +203,7 @@ function markup(): string {
       button('cancel-pair','取消','secondary') + button('connect','验证并配对','primary'));
     case 'scope': return panel('核对分享范围',scopePage(s,grant),cancel + button('start','确认并开始','primary','play'));
     case 'access': return panel('查看与撤回',accessPage(s),button('withdraw','撤回全部并停发','secondary danger','shield'));
-    case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial(),s),
+    case 'simulate': return panel('隐私试算',simulator(simulation,editing(),linkedTrial(),s,!!stopNotice()),
       button('finish-trial', linkedTrial() ? '返回核对范围' : '完成','primary'));
     case 'preferences': return panel('设置',preferences(s),'','settings');
     case 'forget': return panel('管理配对',pairingInfo(s),cancel + button('forget-now','移除本机配对','primary critical'));
@@ -247,9 +272,9 @@ function paint() {
   const live = active(s.stage);
   const lastFocus = document.activeElement?.id;
   const clock = now();
-  if (page !== 'home') show('quick-pause',live && starting === undefined);
+  if (page !== 'home') show('quick-pause',(live || !!stopNotice()) && starting === undefined);
   if (page === 'home') {
-    paintHome(s,clock);
+    paintHome(s,clock,stopNotice());
     const hide = el('hide');
     const label = s.trayUnavailable ? '最小化 (Esc)' : '收回托盘 (Esc)';
     if (hide.title !== label) {
@@ -287,6 +312,7 @@ function paint() {
   }
   if (page === 'simulate') {
     const linked = linkedTrial();
+    text('trial-status',trialStatus(s,!!stopNotice()));
     const rules = simulation.scope.excluded;
     const changed = editing() && JSON.stringify(rules) !== JSON.stringify(linked ? grant.scope.excluded : s.scope.excluded);
     const badge = savingRules ? '正在保存' : changed ? (linked ? '待采用' : '待保存') : '';
@@ -324,6 +350,10 @@ function receive(state: Snapshot) {
   if (s && state.revision < s.revision) return;
   const before = s;
   s = state;
+  if (unconfirmedStop !== undefined && s.context !== unconfirmedStop && !active(s.stage)) {
+    unconfirmedStop = undefined;
+    message();
+  }
   if (before && page === 'updates' && (before.prefs.channel !== state.prefs.channel ||
       before.packageRoute !== state.packageRoute || before.update.phase !== state.update.phase ||
       before.update.proof?.bytes !== state.update.proof?.bytes ||
@@ -336,6 +366,18 @@ function receive(state: Snapshot) {
     elapsed = 0;
   }
   if (!running || background || document.hidden) return;
+  if (page === 'access' && (!s.paired || s.stage === 'denied')) {
+    move('home',false);
+    return;
+  }
+  if ((page === 'pair' || page === 'scope') && s.previous !== 'clear') {
+    move('import',false);
+    return;
+  }
+  if (page === 'pair' && s.paired && !accepting) {
+    pairedOutsideForm();
+    return;
+  }
   if (before?.stage !== s.stage && s.stage !== 'sending' && !(before?.stage === 'sending' && s.stage === 'confirmed' && before.lastAck)) {
     text('announce',heading(s,s.now).title);
   }
@@ -360,6 +402,8 @@ function receive(state: Snapshot) {
     return;
   }
   if (page === 'preferences' && (before?.startupProblem !== s.startupProblem || before?.previous !== s.previous || before?.legacy !== s.legacy ||
+      before?.paired !== s.paired || before?.saved !== s.saved || before?.lockedCredential !== s.lockedCredential ||
+      before?.endpoint !== s.endpoint || before?.storageWarning !== s.storageWarning ||
       JSON.stringify(before?.scope.excluded) !== JSON.stringify(s.scope.excluded))) {
     const prior = document.activeElement?.id ?? '';
     const focus = ['recheck-startup','startup'].includes(prior) ? (s.startupProblem ? 'recheck-startup' : 'startup') : prior;
@@ -429,7 +473,10 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
       } else if (command.kind === 'download' || command.kind === 'checkUpdate') {
         void bridge.request({kind:'cancel'}).catch(() => {});
       } else if (command.kind === 'start') {
-        void bridge.request({kind:'pause'}).catch(() => {});
+        starting = undefined;
+        move('home',false);
+        pause();
+        return;
       }
       disconnected();
     }
@@ -456,7 +503,13 @@ function validation(id: string, reason: string) {
   message(reason);
 }
 
+function pairedOutsideForm() {
+  move('home',false);
+  if (!active(s.stage) && s.stage==='ready') message('已配对，尚未开始分享。请核对服务地址和分享范围。');
+}
+
 async function connect() {
+  if (s.paired) { pairedOutsideForm(); return; }
   if (s.connecting || pendingPair !== undefined || !credentials) return;
   const changed = credentials.check();
   paintDestination(s);
@@ -495,9 +548,15 @@ async function connect() {
   }
   const result = ready ? await dispatch({kind:'acceptPair',context}) : undefined;
   if (id !== pairingId || page !== 'pair') return;
+  // The host may have committed the binding before its direct reply was
+  // lost. Reconcile once, never repost the credentials to find out.
+  if (ready && !result && !s.paired) await dispatch({kind:'read'});
+  if (id !== pairingId || page !== 'pair') return;
   accepting = false;
   pendingPair = undefined;
-  if (result && s.paired) {
+  if (!result && s.paired) {
+    pairedOutsideForm();
+  } else if (result && s.paired) {
     move('scope',false);
   } else {
     if (s.connecting) await dispatch({kind:'cancelPair',context});
@@ -643,7 +702,7 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'origin': {
       const expanded = sender.getAttribute('aria-expanded') !== 'true';
       sender.setAttribute('aria-expanded', String(expanded));
-      paintHome(s,now());
+      paintHome(s,now(),stopNotice());
       if (expanded) el('destination').scrollIntoView({block:'nearest'});
       sender.scrollIntoView({block:'nearest'});
       break;
@@ -709,14 +768,17 @@ async function choose(action: string, sender: HTMLButtonElement) {
       if (page !== 'scope' || id !== starting) break;
       starting = undefined;
       if (reply) move('home',false);
-      else if (s.previous !== 'clear') move('import');
+      else if (s.previous !== 'clear') move('import',false);
       else paintScope(s,grant);
       break;
     }
     case 'withdraw': case 'revoke-title': case 'revoke-screen': {
       const item = action === 'withdraw' ? 'all' : action === 'revoke-title' ? 'title' : 'screen';
       const result = await dispatch({kind:'withdraw',item,context:screenContext});
-      if (result) {
+      // The state push may have arrived before this reply. A later grant
+      // wins, even when it selects the exact same fields again.
+      if (result && page === 'access' && result.state.context === s.context &&
+          (item === 'all' ? !active(s.stage) && !s.scope.title && !s.scope.screen : !s.scope[item])) {
         if (item === 'all') move('home',false);
         message(item === 'all' ? '已停止分享并撤回全部选择。' : item === 'title' ? '已撤回应用与标题。' : '已停发新截图，旧图可能仍可见。',true);
       }
@@ -884,7 +946,7 @@ function bindings() {
       if (key === 'q') { void dispatch({kind:'exit'}); return; }
       if (key === 'w') { void dispatch({kind:'hide'}); return; }
       if (key === '.' && starting !== undefined) { back(); return; }
-      if (key === '.' && active(s.stage)) { pause(); return; }
+      if (key === '.' && (active(s.stage) || unconfirmedStop !== undefined)) { pause(); return; }
       if (page !== 'home') return;
       if (key === 'enter') begin();
       if (key === ',') move('preferences');

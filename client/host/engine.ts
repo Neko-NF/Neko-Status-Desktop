@@ -242,6 +242,11 @@ export class Engine {
     try { return this.host.previous(); } catch { return 'unknown'; }
   }
 
+  private checkPairOwner() {
+    this.s.previous = this.previous();
+    if (this.s.previous !== 'clear') throw new Fault('legacy');
+  }
+
   private alone() {
     this.s.previous = this.previous();
     if (this.s.previous === 'clear') return true;
@@ -368,6 +373,7 @@ export class Engine {
     try {
       if (!this.canPair()) throw new Fault('cancelled');
       if (this.s.lockedCredential) throw new Fault('secret');
+      this.checkPairOwner();
       this.host.store.checkPairing(this.profile);
       if (remember && !this.s.canSave) throw new Fault('secret');
       this.notify();
@@ -415,6 +421,7 @@ export class Engine {
       };
       verify();
       this.host.store.checkPairing(this.profile);
+      this.checkPairOwner();
       verify();
       this.save({ endpoint: auth.endpoint, key: remember ? auth.key : null }, false, verify);
       this.grantedAt = undefined;

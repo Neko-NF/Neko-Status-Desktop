@@ -168,16 +168,19 @@ function metrics(s: Snapshot, now: number) {
   plot(data,'cpu'); plot(data,'used');
 }
 
-export function paintHome(s: Snapshot, now: number) {
+export function paintHome(s: Snapshot, now: number, stop?: 'pending' | 'failed') {
   const h = heading(s, now);
+  const unconfirmedStop = !!stop;
+  const pending = stop === 'pending';
   const scene = el('scene');
   text('device', s.device || '本机');
   el('device').title = s.device;
   scene.dataset.stage = s.stage;
-  scene.classList.toggle('private', !h.live);
-  scene.classList.toggle('caution', h.attention);
-  text('title', h.title); text('line', h.line);
-  show('retry', s.stage === 'waiting' && !h.overdue);
+  scene.classList.toggle('private', !h.live && !unconfirmedStop);
+  scene.classList.toggle('caution', h.attention || unconfirmedStop);
+  text('title', pending ? '正在确认停发' : unconfirmedStop ? '停发尚未确认' : h.title);
+  text('line', unconfirmedStop ? '分享可能仍在继续' : h.line);
+  show('retry', !unconfirmedStop && s.stage === 'waiting' && !h.overdue);
   metrics(s,now);
   const prior = s.previous !== 'clear';
   const notice = s.storageBlocked ? '查看本机设置的恢复步骤'
@@ -191,7 +194,7 @@ export function paintHome(s: Snapshot, now: number) {
   const has = s.paired && s.stage !== 'denied';
   const control = has && (h.live || s.scope.title || s.scope.screen);
   const enabled = h.live ? 1 + Number(s.scope.title) + Number(s.scope.screen) : 0;
-  text('manage-text',enabled ? `允许 ${enabled} 项` : '全部关闭');
+  text('manage-text',unconfirmedStop ? '待核实' : enabled ? `允许 ${enabled} 项` : '全部关闭');
   text('destination', s.paired ? s.endpoint : '尚未连接服务');
   el('destination').classList.toggle('unpaired',!s.paired);
   const long = s.paired && s.endpoint.length > 36;
@@ -213,7 +216,7 @@ export function paintHome(s: Snapshot, now: number) {
     ['title', h.live && s.scope.title, '允许'],
     ['screen', h.live && s.scope.screen, '仅限 16 × 10 色块'],
   ] as const) {
-    text('scope-' + name, enabled ? value : '关闭');
+    text('scope-' + name, unconfirmedStop && !h.live ? '待核实' : enabled ? value : '关闭');
     el('line-' + name).classList.toggle('granted', enabled);
   }
   text('ack', h.ack);
@@ -233,6 +236,8 @@ export function paintHome(s: Snapshot, now: number) {
     if (prior) setButton('primary-action','检查旧版','archive');
     else setButton('primary-action',has ? '核对分享范围' : '连接服务',has ? 'play' : 'link');
   }
-  el('primary-action').setAttribute('aria-keyshortcuts',h.live ? 'Control+.' : 'Control+Enter');
+  if (unconfirmedStop) setButton('primary-action',pending ? '正在暂停…' : '再次暂停','pause');
+  el<HTMLButtonElement>('primary-action').disabled = pending;
+  el('primary-action').setAttribute('aria-keyshortcuts',h.live || unconfirmedStop ? 'Control+.' : 'Control+Enter');
   if (window.matchMedia('(min-width: 860px)').matches) paintJournal('side',s);
 }

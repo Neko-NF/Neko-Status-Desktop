@@ -177,8 +177,13 @@ try {
   });
   const breakpoint = { width: 360, height: 421 };
   await run('denied', breakpoint, async p => {
-    await p.getByRole('button', { name: '处理配对' }).click();
-    await p.getByRole('button', { name: '移除本机配对' }).click();
+    // The two actions can occupy the same position on this short screen.
+    // A double-click must stop at review. Deliberately click another point
+    // on the button after checking that the pairing is intact.
+    await p.getByRole('button', { name: '处理配对' }).dblclick();
+    assert.deepEqual(await p.evaluate(() => window.scene.commands), ['read']);
+    assert.ok(await p.evaluate(() => window.scene.current().paired));
+    await p.getByRole('button', { name: '移除本机配对' }).click({position:{x:20,y:20}});
     assert.equal(await p.innerText('#message'), '已移除本机配对。');
     await capture(p, 'unpair-confirmed-light-421');
   });

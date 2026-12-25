@@ -5,6 +5,7 @@ import { launch, artifacts } from './browser.mjs';
 import { latencyChecks } from './latency.mjs';
 import { pairingChecks } from './pairing.mjs';
 import { activationChecks } from './activation.mjs';
+import { reconcileChecks } from './reconcile.mjs';
 
 const dir = resolve(artifacts,'review');
 const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
@@ -580,6 +581,8 @@ async function verifyFailureAndFocus() {
     await p.locator('#forget-now').waitFor({state:'visible'});
     await p.keyboard.press('Control+Period');
     await p.waitForSelector('#scene[data-stage="paused"]');
+    assert.equal(await p.innerText('#title'),'已暂停');
+    assert.ok(await p.isEnabled('#primary-action'));
     assert.equal(await p.locator('#forget-now').count(),0);
     assert.match(await p.innerText('#message'),/重新打开管理配对/);
     assert.equal(await p.evaluate(()=>window.scene.current().paired),true);
@@ -650,6 +653,7 @@ try {
   await pathChecks();
   await pairingChecks(render);
   await activationChecks(render);
+  await reconcileChecks(render);
   await latencyChecks(render);
   await verifyPortableUpdate();
   await verifyLoginItem();
