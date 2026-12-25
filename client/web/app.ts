@@ -20,7 +20,7 @@ import {
   panel, preferences, shortcuts, updatePage,
 } from './panels';
 import { migrationPage, migrationPlan } from './migration';
-import { confirmationLimit, heading, issueText } from './status';
+import { catalogIssue, confirmationLimit, heading, issueText } from './status';
 
 type Page = Place['page'] | 'pair' | 'scope' | 'access' | 'simulate' | 'forget' | 'import' | 'migration'
   | 'updates' | 'keys' | 'install' | 'rollback';
@@ -83,6 +83,7 @@ function acknowledge() {
 }
 
 function retire() {
+  if (page === 'updates') stopFileCheck();
   if (page === 'import' || page === 'migration') readingLegacy = false;
   if (page === 'migration') migration = undefined;
   if (page === 'pair') {
@@ -323,6 +324,12 @@ function receive(state: Snapshot) {
   if (s && state.revision < s.revision) return;
   const before = s;
   s = state;
+  if (before && page === 'updates' && (before.prefs.channel !== state.prefs.channel ||
+      before.packageRoute !== state.packageRoute || before.update.phase !== state.update.phase ||
+      before.update.proof?.bytes !== state.update.proof?.bytes ||
+      before.update.proof?.digest !== state.update.proof?.digest || before.update.version !== state.update.version)) {
+    stopFileCheck();
+  }
   if (before?.now !== s.now) {
     lastRead = Date.now();
     readMonotonic = performance.now();
@@ -409,7 +416,8 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
           return;
         }
         if (reply.issue === 'stale') move('home', false);
-        message(issueText[reply.issue]);
+        message(s.runtime === 'electron' && command.kind === 'checkUpdate' && reply.issue === 'integrity'
+          ? catalogIssue : issueText[reply.issue]);
       }
       return;
     }
@@ -586,6 +594,41 @@ async function importAction(action: 'review-import' | 'apply' | 'dismiss') {
   }
 }
 
+let localCheck = 0, comparing = false;
+function stopFileCheck() {
+  localCheck++;
+  if (comparing) shell?.cancelPackage?.();
+  comparing = false;
+  if (document.getElementById('compare-result')) {
+    text('compare-result','');
+    disabled('check-package',false);
+  }
+}
+async function checkPackage() {
+  if (background || comparing || !shell?.checkPackage || page !== 'updates' || s.runtime !== 'electron' || s.isolated || !s.windows ||
+      s.update.phase !== 'manual' || !s.update.proof || s.packageRoute === 'uncertain') return;
+  const id = generation, operation = ++localCheck;
+  comparing = true;
+  disabled('check-package',true);
+  el('compare-result').classList.remove('warning');
+  text('compare-result','请选择文件，核对期间请稍候。');
+  const result = await shell.checkPackage().catch(() => 'unreadable' as const);
+  if (id !== generation || localCheck !== operation) return;
+  comparing = false;
+  disabled('check-package',false);
+  el('compare-result').classList.toggle('warning',result !== 'match' && result !== 'cancelled');
+  text('compare-result',{
+    match:s.packageRoute === 'setup'
+      ? '本次读取的文件大小和 SHA-256 与发布记录一致。运行安装程序前仍需核实发布者签名。'
+      : '本次读取的文件大小和 SHA-256 与发布记录一致。解压前仍需核实发布来源。',
+    busy:'上一次文件核对仍在进行，请先关闭选择窗口。',
+    different:'文件与发布记录不符，请不要运行或解压。请核对版本和文件类型。',
+    unreadable:'未能读完文件，请检查权限或将文件保存在本机后重试。',
+    cancelled:'已取消核对。', stale:'发布记录已变化，请重新检查更新。',
+  }[result]);
+  el('compare-result').scrollIntoView({block:'nearest'});
+}
+
 async function choose(action: string, sender: HTMLButtonElement) {
   message();
   switch (action) {
@@ -613,6 +656,14 @@ async function choose(action: string, sender: HTMLButtonElement) {
       if (page === 'updates' && installerAction(s,action)) await dispatch({kind:action});
       break;
     case 'check': await dispatch({kind:'checkUpdate'}); break;
+    case 'releases': {
+      if (page !== 'updates' || s.runtime !== 'electron' || s.isolated || !s.windows || s.packageRoute === 'uncertain') break;
+      const id = generation;
+      const opened = await shell?.openReleases?.().catch(() => false);
+      if (!opened && id === generation) message('未能打开浏览器，请在 GitHub 查看 Neko-NF/Neko-Status-Desktop 的 Releases。');
+      break;
+    }
+    case 'check-package': await checkPackage(); break;
     case 'cancel-update': await dispatch({kind:'cancel'}); break;
     case 'execute':
       if (handingOff || active(s.stage) || (page !== 'install' && page !== 'rollback') || !installerAction(s,page)) break;
@@ -821,6 +872,7 @@ function bindings() {
     if (!running || background === !open) return;
     background = !open;
     if (!open) {
+      if (page === 'updates') stopFileCheck();
       clearTimeout(staleTick);
       remember();
       if (!handingOff && ['pair','scope','simulate','forget','install','rollback'].includes(page)) move('home',false);

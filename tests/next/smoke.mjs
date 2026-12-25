@@ -229,6 +229,9 @@ try {
   assert.equal(first.state.stage,'local');
   assert.equal(first.state.windows,process.platform === 'win32','native adapter must load');
   assert.equal(first.state.isolated,true);
+  assert.equal(first.state.packageRoute, packaged ? 'zip' : 'development');
+  assert.equal(await w.evaluate(() => window.nekoView.openReleases()),false);
+  assert.equal(await w.evaluate(() => window.nekoView.checkPackage()),'cancelled');
   assert.equal((await command(w,{kind:'checkUpdate'})).issue,'unavailable');
   assert.equal(first.state.device,'Fixture');
   assert.equal(first.state.legacy,'available');

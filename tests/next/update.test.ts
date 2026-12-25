@@ -6,13 +6,15 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { emptyUpdate, type Channel, type Update } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
-import { Updater, type UpdatePlatform } from '../../client/host/update';
+import { comparePackage, electronCatalog, releaseDestination, Updater, type UpdatePlatform } from '../../client/host/update';
 
 const source = 'https://api.github.com/repos/Neko-NF/Neko-Status-Desktop/releases?per_page=30';
 const base = 'https://github.com/Neko-NF/Neko-Status-Desktop/releases/download/';
 const cdn = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/synthetic?sig=not-logged';
 const data = Buffer.from('synthetic installer bytes only');
 const digest = createHash('sha256').update(data).digest('hex');
+const manual = (version: string | null): Update => ({ ...emptyUpdate(), phase:'manual', version,
+  ...(version ? {proof:{bytes:data.length,digest}} : {}) });
 const name = (version: string) => 'NekoNext-Electron-' + version + '-win-x64.exe';
 const url = (version: string) => base + 'v' + version + '/' + name(version);
 const issue = (value: string) => (error: unknown) => error instanceof Fault && error.issue === value;
@@ -126,7 +128,7 @@ test('portable ZIP checks cannot read an installed copy’s valid cached upgrade
     for (const action of ['download','install','rollback'] as const) {
       await assert.rejects(updater.run(action, 'stable'), issue('unavailable'));
     }
-    assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: next });
+    assert.deepEqual(lab.current(), manual(next));
   }
   assert.deepEqual(calls, [source, source]);
   assert.deepEqual(launches, []);
@@ -146,7 +148,7 @@ test('portable checks apply the shared channel ordering to exact Electron ZIP as
   for (const example of cases) {
     lab.releases = example.tags.map(tag => zip(tag));
     await portable(example.current).run('checkUpdate', example.channel);
-    assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: example.expected });
+    assert.deepEqual(lab.current(), manual(example.expected));
   }
   const both = release('v2.0.0');
   both.assets.push(zip('v2.0.0').assets[0]!);
@@ -155,9 +157,96 @@ test('portable checks apply the shared channel ordering to exact Electron ZIP as
       'NekoNext-Tauri-2.4.0-win-x64.zip', 'NekoNext-Electron-2.4.0-win-arm64.zip',
       zipName('2.4.1'), '../' + zipName('2.4.0')].map(n => zip('v2.4.0', { name: n }))];
   await portable().run('checkUpdate', 'stable');
-  assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: '2.0.0' });
+  assert.deepEqual(lab.current(), manual('2.0.0'));
   assert.deepEqual(calls, Array(cases.length + 1).fill(source));
   assert.deepEqual(launches, []);
+});
+
+test('only a published version with metadata can open its own fixed release page', () => {
+  for (const version of ['2.0.1','2.1.0-beta.3','3.0.0-nightly.20261223']) {
+    assert.equal(releaseDestination(manual(version)),'https://github.com/Neko-NF/Neko-Status-Desktop/releases/tag/v' + version);
+  }
+  for (const version of [null,'2.0.1-alpha.1','2.1.0/../download','2.1.0?foo','2.1.0#fragment','https://different.example']) {
+    assert.equal(releaseDestination(manual(version)),undefined);
+  }
+  assert.equal(releaseDestination({...manual('2.0.1'),phase:'checking'}),undefined);
+  assert.equal(releaseDestination({...manual('2.0.1'),proof:undefined}),undefined);
+});
+
+test('an installed Electron copy only looks up EXE metadata and cannot download, execute or roll back', async t => {
+  const {lab,folder,platform,states,calls,launches} = setup(t);
+  for (const example of cases) {
+    lab.releases = [...example.tags.map(tag => release(tag)),zip('v99.0.0')];
+    const updater = new Updater(folder,true,state => states.push(state), {
+      ...electronCatalog('setup'), version:example.current, fetch:platform.fetch,
+    });
+    await updater.run('checkUpdate',example.channel);
+    assert.deepEqual(lab.current(),manual(example.expected));
+    for (const action of ['download','install','rollback'] as const) {
+      await assert.rejects(updater.run(action,example.channel),issue('unavailable'));
+    }
+  }
+  assert.equal(calls.length,cases.length);
+  assert.ok(calls.every(item => item === source));
+  assert.deepEqual(launches,[]);
+  assert.deepEqual(readdirSync(folder),[]);
+  assert.doesNotMatch(JSON.stringify(states), /https:|\.exe|\.zip|sha256/);
+});
+
+test('manual checks compare local bytes without reading an installer cache or creating a receipt', async t => {
+  const {folder} = setup(t);
+  const path = join(folder,'Downloaded copy (2).EXE');
+  const signal = new AbortController().signal;
+  const content = Buffer.alloc(270_003,37);
+  const proof = {bytes:content.length,digest:createHash('sha256').update(content).digest('hex')};
+  assert.equal(await comparePackage(path,'exe',proof,signal),'unreadable');
+  writeFileSync(path,content);
+  assert.equal(await comparePackage(path,'exe',proof,signal),'match');
+  assert.equal(await comparePackage(path,'zip',proof,signal),'different');
+  assert.equal(await comparePackage(path,'exe',proof,AbortSignal.abort()),'cancelled');
+  assert.equal(await comparePackage(path,'exe',{...proof,bytes:1024 ** 3},signal),'stale');
+  content[content.length-1] = 63;
+  writeFileSync(path,content);
+  assert.equal(await comparePackage(path,'exe',proof,signal),'different');
+  writeFileSync(path,content.subarray(1));
+  assert.equal(await comparePackage(path,'exe',proof,signal),'different');
+  assert.deepEqual(readdirSync(folder),[basename(path)]);
+  assert.deepEqual(readFileSync(path),content.subarray(1));
+});
+
+test('aborting a pending metadata read releases the comparison and never opens the old choice', async t => {
+  const {folder} = setup(t);
+  const file = join(folder,'Neko.exe');
+  writeFileSync(file,data);
+  const meta = await disk.lstat(file);
+  const gate = Promise.withResolvers<typeof meta>();
+  const read = t.mock.method(disk,'lstat',() => gate.promise);
+  const opened = t.mock.method(disk,'open');
+  const controller = new AbortController();
+  const proof = {digest,bytes:data.length};
+  const first = comparePackage(file,'exe',proof,controller.signal);
+  assert.equal(read.mock.callCount(),1);
+  controller.abort();
+  assert.equal(await first,'cancelled');
+  read.mock.restore();
+  assert.equal(await comparePackage(file,'exe',proof,new AbortController().signal),'match');
+  gate.resolve(meta);
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal(opened.mock.callCount(),1);
+});
+
+test('a file changed in place at the last path check is not a match', async t => {
+  const {folder} = setup(t);
+  const file = join(folder,'Neko.zip');
+  writeFileSync(file,data);
+  const lstat = disk.lstat.bind(disk);
+  let reads = 0;
+  t.mock.method(disk,'lstat',async () => {
+    if (++reads === 2) writeFileSync(file,Buffer.concat([data,Buffer.from('more')]));
+    return lstat(file);
+  });
+  assert.equal(await comparePackage(file,'zip',{digest,bytes:data.length},new AbortController().signal),'different');
+  assert.equal(reads,2);
 });
 
 test('an ambiguous or invalid newest ZIP fails closed instead of advertising a lower release', async t => {

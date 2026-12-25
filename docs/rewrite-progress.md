@@ -535,3 +535,9 @@
 部署端未结问题检查未完成。当前只有 server-import 源码，未接触线上环境。回退点 `395149a`。该版 PR 的九项检查通过，Windows 便携版、安装、同版本覆盖、中断保护、卸载、登录项及 150% 唤回通过。[60 秒汇总](rewrite/performance-electron.md)只用于验证收窗与上报。另从 [Linux 历史运行](rewrite/performance-electron-linux.md) 复核 32 轮，归档和清单摘要一致。收窗一小时主进程私有驻留增长约 11 MiB，继续单独排查。
 
 新增 [Windows 双版本预检](../scripts/performance/electron/README.md)，只在 rewrite-v2 推送其计划文件时运行。保持原五组流程和产品行为不变。旧版配置 10 秒而实际约 18 秒的原因仍待查，单独测量 PowerShell 命令解析与输入关闭行为。已通过历史四轮回放、原 Node 44 项测试和 PowerShell 检查。推送后复核 `electron-probe` 的四轮原始记录与环境摘要，不能据此宣称同负载下的改善率。
+
+## 安装版与便携版分流，用户主动核对本机文件
+
+部署端未结问题检查未完成。回退点 `a05ae89`。按安装位置和专属标记区分 EXE 与 ZIP。来源不明、复制的安装标记及无法解析的路径停用查询。手动检查仅接受项目发布目录中大小、摘要、地址均匹配的版本，页面只可请求宿主打开匹配的固定标签。原生对话框选择后由主进程分段计算本机 SHA-256，不上传、不运行、不把摘要匹配当成签名。[安装版](rewrite/evidence/window/match-installer-light.png)与[窄窗](rewrite/evidence/window/match-installer-dark.png)使用合成发布记录。返回、Esc、隐藏、通道和版本变化均使迟到结果作废。
+
+`npm run verify` 旧版 408 项和 v2 212 项通过，Windows 专项 1 项留给该平台。开发与 Linux 包内 Electron 冒烟、145 帧交互、90 次无障碍扫描、38 帧像素对照、1,800 组行距检查通过。下一步复核 Windows 真实安装路径。独立交互走查还发现原有二次点击可能误触分享、撤回或移除配对，已离线复现，应先处理再交付。

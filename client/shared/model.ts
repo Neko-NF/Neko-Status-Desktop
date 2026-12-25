@@ -54,7 +54,11 @@ export interface Update {
   version: string | null;
   issue: Issue | null;
   rollback: boolean;
+  proof?: { bytes: number; digest: string };
 }
+export type PackageRoute = 'setup' | 'zip' | 'uncertain' | 'development';
+export const electronAsset = (version: string, format: 'zip' | 'exe') =>
+  'NekoNext-Electron-' + version + '-win-x64.' + format;
 export interface Snapshot {
   protocol: 1;
   revision: number;
@@ -62,6 +66,7 @@ export interface Snapshot {
   now: number;
   version: string;
   runtime: 'electron' | 'tauri' | 'native';
+  packageRoute?: PackageRoute;
   windows: boolean;
   sessionMonitorUnavailable?: boolean;
   /** Local shell information only, never used in status requests. */

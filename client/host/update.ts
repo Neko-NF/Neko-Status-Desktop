@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, promises as disk } from 'node:fs';
-import { join } from 'node:path';
-import { CHANNELS, emptyUpdate, type Channel, type Update } from '../shared/model';
+import { closeSync, createReadStream, fstatSync, lstatSync, openSync, promises as disk, readSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { CHANNELS, electronAsset as filename, emptyUpdate, type Channel, type PackageRoute, type Update } from '../shared/model';
 import { Fault, record } from '../shared/validate';
+import type { PackageCheck } from '../shared/view';
 
 const repository = 'Neko-NF/Neko-Status-Desktop';
 const releases = 'https://api.github.com/repos/' + repository + '/releases?per_page=30';
-const downloads = 'https://github.com/' + repository + '/releases/download/';
+const releasePage = 'https://github.com/' + repository + '/releases';
+const downloads = releasePage + '/download/';
 type Package = 'zip' | 'exe';
-const filename = (version: string, format: Package) => 'NekoNext-Electron-' + version + '-win-x64.' + format;
 const maxPackage = 512 * 1024 * 1024;
 type Action = 'checkUpdate' | 'download' | 'install' | 'rollback';
 type Artifact = { version: string; url: string; size: number; digest: string };
@@ -16,6 +17,7 @@ type Plan = { channel: Channel; next?: Artifact; previous?: Artifact; verified: 
 
 export interface UpdatePlatform {
   version: string;
+  readonly manualPackage?: Package;
   fetch(path: string, options: RequestInit): Promise<Response>;
   // Only an explicitly injected installer can use the installed-copy cache.
   readonly installer?: {
@@ -23,12 +25,96 @@ export interface UpdatePlatform {
   };
 }
 
-// Electron ships as a portable ZIP. Neither an executable name nor another
-// copy's installation receipt grants this process permission to install.
-const windowsPlatform: UpdatePlatform = {
+// The marker only changes the kind of asset we look for. A marker (even an
+// exact copy) can never confer signing, downloading or execution privileges.
+export function packageRoute(executable: string, local: string | undefined): PackageRoute {
+  if (!isAbsolute(executable)) return 'uncertain';
+  const root = dirname(executable);
+  const marker = join(root,'neko-electron.install');
+  if (!local || !isAbsolute(local) ||
+      relative(join(local,'Programs','Neko Next Electron','NekoNextElectron.exe'),executable) !== '') {
+    // Treat copied installs, short paths and an unresolved LOCALAPPDATA
+    // conservatively. Only an unmarked ordinary directory is a ZIP.
+    if (basename(dirname(root)).toLowerCase() === 'programs' &&
+        basename(root).toLowerCase() === 'neko next electron') return 'uncertain';
+    try { lstatSync(marker); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'zip';
+    }
+    return 'uncertain';
+  }
+  const expected = Buffer.from('com.koirin.neko.next.electron/1');
+  try {
+    if (!lstatSync(root).isDirectory() || !lstatSync(marker).isFile()) return 'uncertain';
+    const fd = openSync(marker,'r');
+    try {
+      const file = fstatSync(fd);
+      if (!file.isFile() || file.nlink !== 1 || file.size !== expected.length) return 'uncertain';
+      const data = Buffer.alloc(expected.length + 1);
+      const bytes = readSync(fd,data,0,data.length,0);
+      if (bytes === expected.length && data.subarray(0,bytes).equals(expected)) return 'setup';
+    } finally { closeSync(fd); }
+  } catch { /* the expected installation path cannot be verified */ }
+  return 'uncertain';
+}
+
+export const electronCatalog = (route: PackageRoute): UpdatePlatform => ({
   version: NEKO_VERSION,
+  manualPackage: route === 'setup' ? 'exe' : 'zip',
   fetch: (url, init) => fetch(url, init),
-};
+});
+
+// User-selected files stay in the main process. Hash a bounded stream from
+// one open handle. This comparison never creates a trusted install plan.
+export async function comparePackage(file: string, format: Package, proof: NonNullable<Update['proof']>,
+  signal: AbortSignal): Promise<PackageCheck> {
+  if (signal.aborted) return 'cancelled';
+  // Network drives can keep a single OS read pending beyond a deadline.
+  // Detach the view immediately. The pending call will close its handle on
+  // return and must never schedule a new read after cancellation.
+  const stop = Promise.withResolvers<PackageCheck>();
+  const cancel = () => stop.resolve('cancelled');
+  signal.addEventListener('abort',cancel,{once:true});
+  try { return await Promise.race([stop.promise, compareBytes(file,format,proof,signal)]); }
+  finally { signal.removeEventListener('abort',cancel); }
+}
+
+async function compareBytes(file: string, format: Package, proof: NonNullable<Update['proof']>,
+  signal: AbortSignal): Promise<PackageCheck> {
+  if (!Number.isSafeInteger(proof.bytes) || proof.bytes <= 0 || proof.bytes > maxPackage ||
+      !/^[0-9a-f]{64}$/.test(proof.digest)) return 'stale';
+  if (!file.toLowerCase().endsWith('.' + format)) return 'different';
+  try {
+    if (signal.aborted) return 'cancelled';
+    if (!(await disk.lstat(file)).isFile()) return 'unreadable';
+    signal.throwIfAborted();
+    const input = await disk.open(file,'r');
+    try {
+      signal.throwIfAborted();
+      const before = await input.stat();
+      if (!before.isFile()) return 'unreadable';
+      if (before.size !== proof.bytes) return 'different';
+      const hash = createHash('sha256');
+      const buffer = Buffer.allocUnsafe(128 * 1024);
+      let total = 0;
+      while (total < proof.bytes) {
+        signal.throwIfAborted();
+        const { bytesRead } = await input.read(buffer,0,Math.min(buffer.length,proof.bytes-total),total);
+        if (!bytesRead) return 'different';
+        hash.update(buffer.subarray(0,bytesRead));
+        total += bytesRead;
+      }
+      signal.throwIfAborted();
+      const after = await input.stat();
+      signal.throwIfAborted();
+      const path = await disk.lstat(file);
+      if (signal.aborted) return 'cancelled';
+      return after.size === before.size && after.mtimeMs === before.mtimeMs && path.isFile() &&
+        path.dev === after.dev && path.ino === after.ino && path.size === after.size && path.mtimeMs === after.mtimeMs &&
+        hash.digest('hex') === proof.digest ? 'match' : 'different';
+    } finally { await input.close(); }
+  } catch { return signal.aborted ? 'cancelled' : 'unreadable'; }
+}
 
 function integrity(condition: unknown): asserts condition {
   if (!condition) throw new Fault('integrity');
@@ -51,6 +137,11 @@ function rank(version: string, local = false): number[] | null {
 function compare(a: number[], b: number[]) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
   return 0;
+}
+
+export function releaseDestination(update: Update): string | undefined {
+  if (update.phase !== 'manual' || !update.proof || !update.version || !rank(update.version)) return;
+  return releasePage + '/tag/v' + update.version;
 }
 
 function catalog(input: unknown, channel: Channel, format: Package) {
@@ -136,7 +227,7 @@ export class Updater {
   private plan?: Plan;
   private stopped = false;
   constructor(folder: string, private readonly windows: boolean, private readonly notify: (state: Update) => void,
-    private readonly platform: UpdatePlatform = windowsPlatform) {
+    private readonly platform: UpdatePlatform = electronCatalog('zip')) {
     this.root = join(folder, 'electron-updates');
     this.installer = Object.hasOwn(platform, 'installer') && typeof platform.installer?.verify === 'function'
       ? platform.installer : undefined;
@@ -165,7 +256,7 @@ export class Updater {
     await this.installer.verify(file, asset.digest, launch, signal, asset.version);
   }
 
-  private async check(channel: Channel, signal: AbortSignal): Promise<Plan | { manual: string | null }> {
+  private async check(channel: Channel, signal: AbortSignal): Promise<Plan | { manual: Artifact | undefined }> {
     const version = this.platform.version;
     const current = rank(version, true);
     integrity(current);
@@ -174,10 +265,10 @@ export class Updater {
     let data: unknown;
     try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
     catch { throw new Fault('integrity'); }
-    const list = catalog(data, channel, this.installer ? 'exe' : 'zip');
+    const list = catalog(data, channel, this.installer ? 'exe' : this.platform.manualPackage ?? 'zip');
     const next = list.pick(current, 'latest');
     // A version lookup must not open a receipt or even stat cached files.
-    if (!this.installer) return { manual: next?.version ?? null };
+    if (!this.installer) return { manual: next };
     let previous: Artifact | undefined;
     // A receipt names the prior local version, never an executable path or a trusted digest.
     // Require both versions in the authoritative catalog and revalidate the old installer.
@@ -254,7 +345,9 @@ export class Updater {
         const plan = await this.check(channel, signal);
         signal.throwIfAborted();
         if ('manual' in plan) {
-          this.notify({ ...emptyUpdate(), phase: 'manual', version: plan.manual });
+          const asset = plan.manual;
+          this.notify({ ...emptyUpdate(), phase: 'manual', version: asset?.version ?? null,
+            ...(asset ? { proof: { digest: asset.digest, bytes: asset.size } } : {}) });
           return;
         }
         this.plan = plan;

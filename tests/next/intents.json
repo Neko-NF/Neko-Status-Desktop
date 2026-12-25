@@ -38,6 +38,7 @@
   ["startup-owned-elsewhere","startup-other","preferences","同名登录项已被占用","重新检查登录项"],
   ["startup-unreadable","startup-blocked","preferences","无法读取登录项","重新检查登录项"],
   ["check-version","daily","preferences updates","更新通道","检查更新"],
+  ["installed-version","installer","preferences updates","可手动更新至安装版","NekoNext-Electron-2.1.0-win-x64.exe","选择本机文件核对","不要把 ZIP 解压到安装目录"],
   ["migration","legacy","resolve","旧版交接","预览导入偏好","断网"],
   ["migration-preview","legacy","resolve review-import","核对导入内容","本机","导入后","排除应用","确认导入"],
   ["migration-other","legacy-other","resolve review-import","历史目录中的备份","已核对来源和排除名单"],

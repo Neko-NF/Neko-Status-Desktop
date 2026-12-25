@@ -58,6 +58,8 @@ export function confirmationLimit(interval: number) {
   return Math.min(299999,Math.max(30000,interval * 2000 + 8000));
 }
 
+export const catalogIssue = '发布记录不完整或无法核实，请勿使用该文件。';
+
 export function heading(s: Snapshot, now: number) {
   const live = active(s.stage);
   const recent = s.receipts[0];

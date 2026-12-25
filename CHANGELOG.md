@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- Windows 安装版与便携版分别检查 EXE 和 ZIP。支持主动打开对应的 GitHub 发布页，在本机比对文件大小和 SHA-256。核对期间可以返回或暂停，应用不会下载或执行文件。
+
 - 开发分支默认启动和构建 Electron v2。提供 Win x64 ZIP、当前用户安装器与 SHA-256，保留 v1 专用命令。
 
 - 托盘用闭眼和睁眼两种轮廓区分已停和仍在分享的状态，覆盖八档像素尺寸。

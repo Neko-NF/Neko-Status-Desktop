@@ -1,8 +1,8 @@
-import { CHANNELS, INTERVALS, THEMES, active, type Snapshot } from '../shared/model';
+import { CHANNELS, INTERVALS, THEMES, active, electronAsset, type Snapshot } from '../shared/model';
 import { button, callout, disabled, el, escape, options, show, text, tool } from './dom';
 import { icon, type Icon } from './icons';
 import { endpointLabel } from './consent';
-import { heading, issueText, period } from './status';
+import { catalogIssue, heading, issueText, period } from './status';
 
 export function panel(title: string, content: string, foot = '', className = '') {
   return `<div id="panel" class="${className}">
@@ -130,7 +130,7 @@ export function handoff(s: Snapshot, canPreview: boolean) {
 
 export function updatePage(s: Snapshot) {
   return `<div class="version"><div class="seal">${icon('update',26)}</div><div><h2>Neko Next</h2>
-    <p class="fine">${escape(s.version)} · ${engines[s.runtime]}</p></div></div>
+    <p class="fine" id="version-label">${escape(s.version)} · ${engines[s.runtime]}</p></div></div>
     <label class="select-line" for="channel"><b>更新通道</b><select id="channel">${options(CHANNELS,s.prefs.channel,x => channels[x])}</select></label>
     <p id="channel-note" class="fine"></p>
     <div class="update-status">
@@ -139,7 +139,16 @@ export function updatePage(s: Snapshot) {
       ${button('cancel-update','取消','secondary')}
       ${button('download','下载并验证','primary','update')}
       ${button('install','准备安装','primary')}
+      ${button('releases','GitHub 发布页','inline','link',15)}
     </div>
+    <section id="package-proof" hidden>
+      <h2 class="section-name">核对下载文件</h2>
+      <bdi id="asset-name" dir="ltr"></bdi>
+      <p class="fine" id="asset-size"></p>
+      <details id="proof-details"><summary>查看 SHA-256</summary><code id="asset-digest" dir="ltr"></code></details>
+      ${button('check-package','选择本机文件核对','secondary','shield',16)}
+      <p class="fine" id="compare-result" role="status"></p>
+    </section>
     <p id="update-method" class="fine"></p>
     <p id="manual-update" class="fine">使用便携版时，请从项目发布页核对来源和摘要，退出后完整解压到新目录。不要覆盖原目录。</p>
     ${button('rollback','回退到已验证的上一版本','inline','history',16)}
@@ -154,33 +163,58 @@ export function installerAction(s: Snapshot, action: 'download' | 'install' | 'r
 }
 export function paintUpdate(s: Snapshot) {
   const u = s.update;
+  const electron = s.runtime === 'electron';
+  const setup = electron && s.packageRoute === 'setup';
+  const unknown = electron && s.packageRoute === 'uncertain';
+  const edition = setup ? '安装版' : '便携版';
+  const badge = unknown ? '安装标记异常' : s.packageRoute === 'development' ? '开发环境' : edition;
+  text('version-label',s.version + ' · ' + engines[s.runtime] + (electron && s.windows ? ' · ' + badge : ''));
   const working = u.phase === 'checking' || (u.phase === 'downloading' && s.runtime !== 'electron');
   const status = {
     idle:'尚未检查更新', checking:'正在检查…', current:'此通道未找到可用的新版本',
-    manual:u.version ? '可手动更新至便携版 ' + u.version : '未找到较新的匹配便携包',
+    manual:u.version ? '可手动更新至' + edition + ' ' + u.version : setup ? '未找到较新的匹配安装包' : '未找到较新的匹配便携包',
     available:'可下载 ' + u.version, downloading:'正在下载并验证…', verified:`${u.version} 已通过验证`,
-    failed: issueText[u.issue ?? 'internal'],
+    failed: electron && u.issue === 'integrity' ? catalogIssue : issueText[u.issue ?? 'internal'],
   };
   text('channel-note', s.prefs.channel === 'stable' ? '仅正式发布的版本。' : '包含预发布构建，功能和配置可能变化。');
   const stale = s.runtime === 'electron' && (u.phase === 'available' || u.phase === 'verified' || u.phase === 'downloading');
   text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。'
-    : stale ? '便携版仅支持手动更新，请重新检查。' : status[u.phase]);
+    : unknown ? '无法确认安装文件，请先检查安装目录。'
+    : stale ? edition + '仅支持手动更新，请重新检查。' : status[u.phase]);
   el<HTMLSelectElement>('channel').value = s.prefs.channel;
-  disabled('channel',working);
-  show('check',s.windows && !s.isolated && !working);
+  disabled('channel',working || unknown);
+  show('check',s.windows && !s.isolated && !working && !unknown);
   show('cancel-update',working);
   const enabled = s.windows && !s.isolated;
-  const portable = s.runtime === 'electron' || u.phase === 'manual';
-  text('update-method',s.runtime === 'electron'
-    ? '便携版只在你检查时向 GitHub 查询匹配的 ZIP 版本。这里不会下载、安装或回退。'
-    : portable ? '仅查询了 GitHub 上的便携包。当前是便携版，或无法验证安装位置与签名。这里不会下载、安装或回退。'
+  const manual = electron || u.phase === 'manual';
+  text('update-method',unknown ? '程序位于安装目录，但安装标记缺失或无法读取。已停用版本查询，请保留资料并核对原安装程序。'
+    : electron ? '点「检查更新」只向 GitHub 查询匹配的 ' + (setup ? 'EXE' : 'ZIP') + ' 版本。这里不会下载、安装或回退。'
+    : manual ? '仅查询了 GitHub 上的便携包。当前是便携版，或无法验证安装位置与签名。这里不会下载、安装或回退。'
     : '手动检查会联系 GitHub。安装需验证完整性、产品版本及发布者签名。未签名的开发构建无法自动安装更新。');
   show('update-method',enabled);
-  show('manual-update',enabled && portable);
+  if (electron) text('manual-update',unknown
+    ? '退出后请备份个人设置，从可信备份恢复完整安装目录或联系维护者。请勿覆盖原目录或自行补写安装标记。'
+    : setup
+      ? '按 Ctrl + Q 退出，再运行核对过的新安装程序。不要把 ZIP 解压到安装目录。若提示文件列表变化，请先卸载再安装，个人设置会保留，登录启动需重新开启。'
+      : '核对发布来源和摘要。若已开启登录启动，先关闭它。按 Ctrl + Q 退出后完整解压到新目录，再按需开启登录启动。不要覆盖原目录。');
+  show('manual-update',enabled && manual);
+  const proof = enabled && electron && !unknown && u.phase === 'manual' && u.version ? u.proof : undefined;
+  show('releases',!!proof);
+  show('package-proof',!!proof);
+  if (proof && u.version) {
+    text('asset-name',electronAsset(u.version,setup ? 'exe' : 'zip'));
+    text('asset-size',proof.bytes.toLocaleString('zh-CN') + ' 字节 · 本机计算摘要，Neko 不会上传或运行文件。');
+    text('asset-digest',proof.digest);
+  } else {
+    text('asset-name','');
+    text('asset-digest','');
+    text('compare-result','');
+    el<HTMLDetailsElement>('proof-details').open = false;
+  }
   show('download',installerAction(s,'download'));
   show('install',installerAction(s,'install'));
   show('rollback',installerAction(s,'rollback'));
-  show('rollback-note',enabled && !portable && !u.rollback && !working);
+  show('rollback-note',enabled && !manual && !u.rollback && !working);
 }
 export function confirmChange(s: Snapshot, undo: boolean) {
   return `<h2 class="question">${undo ? '回退至上一版本？' : `安装 ${escape(s.update.version ?? '')}？`}</h2>

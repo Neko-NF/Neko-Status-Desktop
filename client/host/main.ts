@@ -1,19 +1,19 @@
 import {
   app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor,
-  safeStorage, screen, session, Tray, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle,
+  safeStorage, screen, session, shell, Tray, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle,
 } from 'electron';
 import { mkdirSync, writeSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { active, type Snapshot } from '../shared/model';
-import { place, type Place } from '../shared/view';
+import { place, type PackageCheck, type Place } from '../shared/view';
 import { Fault } from '../shared/validate';
 import { Engine, trayLine } from './engine';
 import { deviceIdentity, Sampler, system, viewport } from './platform';
 import { Protocol } from './protocol';
 import { Store, availableVault } from './store';
 import { loginItem } from './startup';
-import { Updater } from './update';
+import { comparePackage, electronCatalog, packageRoute, releaseDestination, Updater } from './update';
 import { windows, type Win } from './windows';
 import silhouettes from '../assets/tray.json';
 
@@ -44,6 +44,12 @@ let closing = false, asleep = false, ready = false, requested = false, visible =
 let pairWindow = false, locked = false;
 let trayText = '';
 let traySharing = false;
+let checkingPackage: AbortController | undefined;
+function cancelPackage() {
+  const pending = checkingPackage;
+  checkingPackage = undefined;
+  pending?.abort();
+}
 
 // The eyes and the amber disc mean that a grant exists. Waiting for a
 // server still counts. A successful report is a separate, textual signal.
@@ -79,6 +85,7 @@ function discardTray() {
 }
 
 function quit() {
+  cancelPackage();
   closing = true;
   clearTimeout(grace);
   clearTimeout(task);
@@ -126,6 +133,7 @@ function canPair() {
 }
 
 function publishVisibility() {
+  if (!pairWindow || asleep || locked) cancelPackage();
   if (!closing && main && !main.isDestroyed() && !main.webContents.isDestroyed() && !main.webContents.isCrashed()) {
     main.webContents.send('neko:visibility', pairWindow && !asleep && !locked);
   }
@@ -308,6 +316,46 @@ function bind() {
     return engine.request(value);
   });
   ipcMain.handle('neko:resume', event => trusted(event) ? restore : undefined);
+  // No URL, file name, executable arguments or digest are accepted from a
+  // renderer. The user chooses a local file in the system dialog.
+  const interactive = (event: IpcMainInvokeEvent) => !isolated && !!win && trusted(event) &&
+    !!main?.isFocused() && canPair();
+  ipcMain.handle('neko:releases', async event => {
+    try {
+      if (!interactive(event)) return false;
+      const { update, packageRoute } = engine.snapshot();
+      if (packageRoute === 'uncertain') return false;
+      const target = releaseDestination(update);
+      if (!target) return false;
+      await shell.openExternal(target);
+      return true;
+    } catch { return false; }
+  });
+  ipcMain.on('neko:cancel-package', event => { if (trusted(event)) cancelPackage(); });
+  ipcMain.handle('neko:check-package', async (event): Promise<PackageCheck> => {
+    if (checkingPackage) return 'busy';
+    const operation = checkingPackage = new AbortController();
+    try {
+      if (!interactive(event) || !main) return 'cancelled';
+      const { update, packageRoute: route } = engine.snapshot();
+      if (route === 'uncertain' || update.phase !== 'manual' || !update.version || !update.proof) return 'stale';
+      const format = route === 'setup' ? 'exe' : 'zip';
+      const selected = await dialog.showOpenDialog(main, {
+        title:'选择已下载的 Neko 文件核对 SHA-256', buttonLabel:'核对文件',
+        properties:['openFile','dontAddToRecent'], filters:[{name:format === 'exe' ? '安装程序' : '便携包',extensions:[format]}],
+      });
+      if (selected.canceled || !selected.filePaths[0] || operation.signal.aborted) return 'cancelled';
+      if (!trusted(event) || engine.snapshot().update.proof?.digest !== update.proof.digest) return 'stale';
+      const signal = AbortSignal.any([operation.signal,AbortSignal.timeout(60_000)]);
+      const result = await comparePackage(selected.filePaths[0],format,update.proof,signal);
+      if (operation.signal.aborted) return 'cancelled';
+      const next = engine.snapshot().update;
+      if (!trusted(event) || next.phase !== 'manual' || next.version !== update.version ||
+          next.proof?.digest !== update.proof.digest) return 'stale';
+      return signal.aborted ? 'unreadable' : result;
+    } catch { return 'unreadable'; }
+    finally { if (checkingPackage === operation) checkingPackage = undefined; }
+  });
   ipcMain.on('neko:place', (event, value: unknown) => { if (trusted(event)) restore = place(value); });
   ipcMain.on('neko:visible', event => {
     if (trusted(event) && !visible) { visible = true; mark('V'); }
@@ -343,10 +391,12 @@ function start() {
   const legacy = isolated || !app.isPackaged ? [join(folder, 'legacy', 'neko-config.json')]
     : ['neko-status-desktop', 'NekoStatus', 'Neko Status', 'neko_status'].map(name => join(base, name, 'neko-config.json'));
   const sampler = new Sampler(system(power));
-  const updater = new Updater(folder, !!win && !isolated, state => engine.update(state));
+  const route = app.isPackaged ? packageRoute(process.execPath,process.env.LOCALAPPDATA) : 'development';
+  const updater = new Updater(folder, !!win && !isolated && route !== 'uncertain', state => engine.update(state),
+    electronCatalog(route));
   engine = new Engine({
     now: Date.now, elapsed: () => performance.now(), random: Math.random,
-    windows: !!win, canSave: !!vault, canPair, device: identity.device,
+    windows: !!win, canSave: !!vault, canPair, device: identity.device, packageRoute:route,
     sessionMonitorUnavailable: process.platform === 'win32' && !win,
     isolated: !!isolated,
     trayUnavailable: () => !tray,

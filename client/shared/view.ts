@@ -12,7 +12,12 @@ export function place(input: unknown): Place | undefined {
   return { page: input.page, scroll: input.scroll };
 }
 
+export type PackageCheck = 'match' | 'different' | 'unreadable' | 'cancelled' | 'stale' | 'busy';
+
 export interface WindowControls {
+  openReleases?(): Promise<boolean>;
+  checkPackage?(): Promise<PackageCheck>;
+  cancelPackage?(): void;
   resume(): Promise<Place | undefined>;
   remember(view: Place): void;
   interactive(): void;

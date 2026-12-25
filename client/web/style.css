@@ -393,6 +393,16 @@ section:first-child > .section-name:first-child { margin-top: 0; }
 .version h2 { font-size: 19px; }
 .update-status { background: var(--wash); margin: 22px 0; padding: 19px; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 12px; }
 .update-status p { width: 100%; font-weight: 550; }
+#package-proof { border-block: 1px solid var(--rule); padding: 16px 0 18px; margin: 18px 0; }
+#package-proof .section-name { margin: 0 0 11px; }
+#asset-name, #asset-digest { display: block; user-select: text; overflow-wrap: anywhere; font: 13px/1.55 Consolas, "Liberation Mono", monospace; }
+#asset-digest { max-width: 32.25ch; font-variant-ligatures: none; }
+#asset-size { margin-top: 5px; }
+#proof-details { margin: 4px 0 12px; font-size: 13px; }
+#proof-details summary { color: var(--accent); cursor: pointer; padding: 7px 0; }
+#proof-details[open] { margin-bottom: 17px; }
+#compare-result:not(:empty) { color: var(--ink); margin-top: 10px; }
+#compare-result.warning:not(:empty) { color: var(--alert); }
 #rollback, #rollback-note { margin-top: 24px; }
 .shortcuts > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 13px; border-top: 1px solid var(--rule); }
 .shortcuts + p { margin-top: 19px; }

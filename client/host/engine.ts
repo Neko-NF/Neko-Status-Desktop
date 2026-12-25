@@ -13,6 +13,7 @@ export interface Environment {
   elapsed(): number;
   random(): number;
   windows: boolean;
+  packageRoute?: Snapshot['packageRoute'];
   sessionMonitorUnavailable?: boolean;
   isolated?: boolean;
   device: string;
@@ -107,6 +108,7 @@ export class Engine {
     this.s = {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
       windows: host.windows, device: host.device, previous: this.previous(),
+      ...(host.packageRoute ? { packageRoute:host.packageRoute } : {}),
       ...(host.sessionMonitorUnavailable ? { sessionMonitorUnavailable:true } : {}),
       ...(host.isolated ? {isolated:true} : {}),
       prefs: profile.prefs, startup: false, legacy, priorFeatures, storageWarning: warning, storageBlocked,

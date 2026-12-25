@@ -172,6 +172,72 @@ async function pathChecks() {
 }
 
 async function verifyPortableUpdate() {
+  for (const [width,height,theme] of [[344,401,'dark'],[520,716,'light']]) {
+    const {page:p,context,errors} = await render('installer',{width,height,theme});
+    try {
+      await p.click('#preferences');
+      await p.click('#updates');
+      await p.click('#releases');
+      assert.match(await p.innerText('#version-label'), /安装版/);
+      assert.equal(await p.innerText('#asset-name'),'NekoNext-Electron-2.1.0-win-x64.exe');
+      await p.click('#proof-details summary');
+      assert.equal(await p.innerText('#asset-digest'),'0123456789abcdef'.repeat(4));
+      assert.equal(await p.locator('#asset-digest').evaluate(n => Math.round(n.clientHeight/parseFloat(getComputedStyle(n).lineHeight))),2);
+      await p.click('#check-package');
+      await p.waitForFunction(() => document.getElementById('compare-result').innerText.includes('一致'));
+      assert.match(await p.innerText('#compare-result'), /签名/);
+      assert.ok(await p.evaluate(() => {
+        const scroller = document.getElementById('content');
+        return scroller.scrollWidth <= scroller.clientWidth + 1;
+      }));
+      await p.screenshot({path:resolve(dir,'match-installer-' + theme + '.png')});
+      await p.evaluate(() => { window.nekoView.checkPackage = async ()=>'different'; });
+      await p.click('#check-package');
+      await p.waitForFunction(() => document.getElementById('compare-result').innerText.includes('不符'));
+      await p.evaluate(() => { window.nekoView.checkPackage = () => new Promise(done=>{window.delayed=done;}); });
+      for (const action of ['back','escape','hide','channel']) {
+        await p.click('#check-package');
+        assert.ok(await p.isDisabled('#check-package'));
+        if (action === 'hide') {
+          await p.evaluate(() => {
+            for (const detail of [false,true]) window.dispatchEvent(new CustomEvent('fixture-visibility',{detail}));
+          });
+        } else if (action === 'channel') {
+          await p.evaluate(() => {
+            const {prefs} = window.scene.current();
+            window.scene.replace({prefs:{...prefs,channel:prefs.channel === 'stable' ? 'beta' : 'stable'}});
+          });
+        } else {
+          if (action === 'back') await p.click('#back');
+          else await p.keyboard.press('Escape');
+          await p.click('#updates');
+        }
+        await p.evaluate(() => window.delayed('match'));
+        assert.equal(await p.textContent('#compare-result'),'');
+        assert.ok(await p.isEnabled('#check-package'));
+      }
+      await p.click('#check-package');
+      assert.ok(await p.isDisabled('#check-package'));
+      await p.evaluate(() => {
+        window.scene.replace({update:{phase:'idle',version:null,issue:null,rollback:false},packageRoute:'uncertain'});
+        window.delayed('match');
+      });
+      assert.ok(await p.isHidden('#package-proof'));
+      assert.ok(await p.isHidden('#check'));
+      assert.ok(await p.isHidden('#releases'));
+      assert.match(await p.innerText('#update-status'), /无法确认安装文件/);
+      assert.equal(await p.textContent('#compare-result'),'');
+      const ops = await p.evaluate(()=>window.scene.commands);
+      assert.ok(ops.includes('open-releases') && ops.includes('compare-local'));
+      assert.equal(ops.filter(x => x === 'cancel-local').length,5);
+      await p.evaluate(() => window.scene.replace({packageRoute:'zip',update:{phase:'failed',
+        version:null,issue:'integrity',rollback:false}}));
+      assert.match(await p.innerText('#update-status'),/发布记录不完整/);
+      assert.match(await p.innerText('#manual-update'),/登录启动/);
+      assert.ok(!ops.some(c=>['install','rollback','download'].includes(c)));
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
   for (const runtime of ['electron','tauri']) {
     const {page:p,context,errors} = await render('first',{width:344,height:401});
     try {

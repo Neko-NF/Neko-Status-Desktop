@@ -11,6 +11,9 @@ const bridge: Bridge = {
   },
 };
 const controls: WindowControls = {
+  openReleases: () => ipcRenderer.invoke('neko:releases'),
+  checkPackage: () => ipcRenderer.invoke('neko:check-package'),
+  cancelPackage: () => ipcRenderer.send('neko:cancel-package'),
   resume: () => ipcRenderer.invoke('neko:resume'),
   remember: view => ipcRenderer.send('neko:place', view),
   interactive: () => ipcRenderer.send('neko:visible'),

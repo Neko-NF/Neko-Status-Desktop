@@ -42,6 +42,12 @@ const state: Snapshot = {
 
 function scenario(kind: string) {
   switch (kind) {
+    case 'installer':
+      scenario('first');
+      state.packageRoute = 'setup';
+      state.update = { ...emptyUpdate(), phase:'manual', version:'2.1.0',
+        proof:{bytes:87_214_532,digest:'0123456789abcdef'.repeat(4)} };
+      break;
     case 'startup-other':
     case 'startup-blocked':
       scenario('first');
@@ -216,3 +222,15 @@ const fixture: Bridge = {
   subscribe(listener) { observers.add(listener); return () => observers.delete(listener); },
 };
 window.neko = fixture;
+if (name === 'installer') {
+  window.nekoView = {
+    resume:async () => undefined, remember() {}, interactive() {}, visibility:notify => {
+      const relay = (event: Event) => notify((event as CustomEvent<boolean>).detail);
+      window.addEventListener('fixture-visibility',relay);
+      return () => window.removeEventListener('fixture-visibility',relay);
+    },
+    openReleases:async () => { commands.push('open-releases'); return true; },
+    checkPackage:async () => { commands.push('compare-local'); return 'match'; },
+    cancelPackage:() => { commands.push('cancel-local'); },
+  };
+}

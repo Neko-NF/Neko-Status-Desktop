@@ -127,6 +127,7 @@ try {
   await page.waitForSelector('[data-page="home"]', { timeout:10000 });
   const { state } = await page.evaluate(() => window.neko.request({ kind:'read' }));
   assert.equal(state.isolated, true);
+  assert.equal(state.packageRoute, 'setup');
   assert.equal(state.windows, true);
   assert.equal(state.stage, 'local');
   assert.equal(state.paired, false);
