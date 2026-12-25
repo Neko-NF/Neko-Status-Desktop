@@ -158,6 +158,7 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
     width,
     height,
     useContentSize: true,
+    enableLargerThanScreen: true,
     backgroundColor: theme === 'light' ? '#f4f7fb' : '#0b1120',
     webPreferences: {
       preload: PRELOAD,
@@ -169,6 +170,11 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
       spellcheck: false,
     },
   });
+
+  // Some Windows runners constrain the *initial* outer bounds to a 1024x768
+  // desktop. Reassert the requested content size before renderer layout.
+  win.setMenu(null);
+  win.setContentSize(width, height, false);
 
   win.webContents.on('console-message', (_event, details) => {
     const level = typeof details === 'object' ? details.level : Number(details);
@@ -245,17 +251,28 @@ async function createHarnessWindow({ width, height, theme, profile = 'classic', 
   // to submit frames continuously; the window never takes focus.
   win.setPosition(-10000, -10000, false);
   win.showInactive();
+  // On Windows the first show can clamp the size a second time. Verify the
+  // actual viewport, never resize a screenshot or substitute another baseline.
+  const [currentWidth, currentHeight] = win.getContentSize();
+  if (currentWidth !== width || currentHeight !== height) {
+    const [outerWidth, outerHeight] = win.getSize();
+    win.setMinimumSize(width + outerWidth - currentWidth, height + outerHeight - currentHeight);
+    win.setContentSize(width, height, false);
+  }
   win.webContents.setZoomFactor(zoom);
   await sleep(320);
+  const [actualWidth, actualHeight] = win.getContentSize();
+  assertVisual(actualWidth === width && actualHeight === height, 'requested viewport is rendered at full size',
+    { width, height, actualWidth, actualHeight });
   return { win, rendererErrors };
 }
 
-async function preparePage(win, pageId, scenario = 'default') {
+async function preparePage(win, pageId, scenario = 'default', { agentMissing = false } = {}) {
   const activityScenario = pageId === 'page-activity' && scenario === 'default' ? 'activity-healthy' : scenario;
   const announcementScenario = pageId === 'page-announcement' && scenario === 'default' ? 'announcement-default' : activityScenario;
   await win.webContents.executeJavaScript(`
     (async () => {
-      window.__nekoVisual.setScenario(${JSON.stringify(announcementScenario)});
+      window.__nekoVisual.setScenario(${JSON.stringify(announcementScenario)}, { agentMissing: ${JSON.stringify(agentMissing)} });
       window._nekoModules?.router?.navigateTo?.(${JSON.stringify(pageId)});
       if (${JSON.stringify(pageId)} === 'page-activity') {
         await window._nekoModules?.pages?.ActivityPage?.refresh?.(true);
@@ -484,6 +501,8 @@ async function captureBaseline(win, name) {
     ratio: Number(comparison.ratio.toFixed(6)),
     changed: comparison.changed,
     total: comparison.total,
+    actualSize: image.getSize(),
+    expectedSize: expected.getSize(),
   });
   if (comparison.ratio > MAX_PIXEL_DIFF_RATIO) {
     const actualPath = path.join(ARTIFACT_DIR, `${name}.actual.png`);
@@ -813,36 +832,131 @@ async function checkExpandableMotion(win, reducedMotion) {
   });
 }
 
-async function captureCriticalStates(win, theme) {
-  await preparePage(win, 'page-activity', 'activity-healthy');
-  await captureBaseline(win, `activity-healthy-${theme}`);
+async function assertActivityScene(win, name, tone, section, counts) {
+  // A list can shrink while its old rows are still fading out, even on a
+  // hidden tab. Wait for real removal before counting the remaining rows.
+  await waitFor(win, `!document.querySelector('#page-activity [data-activity-leaving="true"]')`, `${name} list exits`);
+  const actual = await win.webContents.executeJavaScript(`
+    (() => ({
+      tone: document.getElementById('activityHealthCard')?.dataset.tone,
+      tab: document.querySelector('#activitySectionTabs [aria-selected="true"]')?.dataset.activitySection,
+      panel: document.querySelector('#page-activity [data-activity-panel]:not([hidden])')?.dataset.activityPanel,
+      counts: ['activityFollowsList', 'activityAppsList', 'activityFollowersList', 'activityBlocksList']
+        .map(id => document.getElementById(id)?.querySelectorAll('[data-activity-key]').length),
+    }))()
+  `, true);
+  assertVisual(actual.tone === tone, `${name} shows ${tone} health`, actual);
+  assertVisual(actual.tab === section && actual.panel === section, `${name} shows the ${section} panel`, actual);
+  assertVisual(counts.every((count, i) => actual.counts[i] === count), `${name} renders expected lists`, { counts, actual });
+}
 
-  await preparePage(win, 'page-activity', 'activity-error');
-  await captureBaseline(win, `activity-error-${theme}`);
+async function checkAnnouncementDelete(win, theme) {
+  // Both suites exercise the same states in the same order. Compare the
+  // original Windows frame with the alert and the Linux frame without it.
+  const name = `announcement-delete-${theme}`;
+  const referenceWithAlert = process.platform === 'win32';
+  await waitFor(win, "!document.querySelector('#nekoIsland .neko-island')", 'previous refresh error to finish');
+  await win.webContents.executeJavaScript("document.querySelector('[data-announcement-action=delete]')?.click()", true);
+  await waitFor(win, `(() => {
+    const overlay = document.querySelector('#announcementDeleteOverlay.show');
+    return overlay && getComputedStyle(overlay).opacity === '1'
+      && overlay.getAnimations({ subtree: true }).every(a => a.playState === 'finished');
+  })()`, `${name} dialog entrance`);
+  const dialog = () => win.webContents.executeJavaScript(`(() => ({
+    open: !!document.querySelector('#announcementDeleteOverlay.show [role="dialog"][aria-modal="true"]'),
+    target: document.getElementById('announcementDeleteTarget')?.textContent || '',
+    pending: window._nekoModules?.pages?.AnnouncementPage?._pendingDeleteId,
+    count: document.querySelectorAll('#announcementList [data-announcement-id]').length,
+    error: document.querySelector('#nekoIsland [role="alert"] .neko-island-text')?.textContent || '',
+  }))()`, true);
+  const initial = await dialog();
+  assertVisual(initial.open && String(initial.pending) === '1' && initial.target.startsWith('这是一个用于验证公告卡片')
+    && initial.count === 22 && !initial.error, `${name} opens for the selected announcement`, initial);
+  if (!referenceWithAlert) await captureBaseline(win, name);
 
-  await preparePage(win, 'page-activity', 'activity-long');
-  await captureBaseline(win, `activity-long-${theme}`);
-
-  await preparePage(win, 'page-activity', 'activity-share-long');
-  await captureBaseline(win, `activity-share-long-${theme}`);
-
-  await preparePage(win, 'page-activity', 'activity-people-long');
-  await captureBaseline(win, `activity-people-long-${theme}`);
-
+  // Exercise an actual failed refresh. It must preserve the open dialog,
+  // its target and the current list until the user explicitly cancels.
   await win.webContents.executeJavaScript(`
-    (() => {
+    window.__nekoVisual.setScenario('announcement-error');
+    window._nekoModules.pages.AnnouncementPage.loadAnnouncements();
+  `, true);
+  await waitFor(win, `(() => {
+    const alert = document.querySelector('#nekoIsland .neko-island.error.visible[role="alert"]');
+    return alert && getComputedStyle(alert).opacity === '1'
+      && alert.getAnimations().every(a => a.playState === 'finished');
+  })()`, `${name} error alert entrance`);
+  const failed = await dialog();
+  assertVisual(failed.open && failed.target === initial.target && failed.pending === initial.pending
+    && failed.count === initial.count && failed.error.includes('visual announcement fixture failed'),
+    `${name} refresh failure preserves target and items`, failed);
+  if (referenceWithAlert) await captureBaseline(win, name);
+
+  await win.webContents.executeJavaScript("document.getElementById('announcementDeleteCancelBtn')?.click()", true);
+  const cancelled = await dialog();
+  assertVisual(!cancelled.open && cancelled.pending === null && cancelled.count === initial.count,
+    `${name} cancels without deleting`, cancelled);
+}
+
+async function captureCriticalStates(win, theme, initialSection) {
+  // Let the announcement queue finish naturally before recording another
+  // page. A stuck notification should fail the check instead of being removed.
+  await waitFor(win, "!document.querySelector('#nekoIsland .neko-island')", 'previous notices to finish');
+  // The existing Windows series covers long lists during a local agent outage.
+  // Make this explicit so a health poll cannot switch the card mid-capture.
+  const scenes = [
+    ['activity-healthy', 'healthy', initialSection, [4, 3, 2, 0]],
+    ['activity-error', 'needs_action', initialSection, [4, 3, 2, 0]],
+    ['activity-long', 'needs_action', initialSection, [12, 8, 9, 0]],
+    ['activity-share-long', 'needs_action', 'share', [4, 24, 2, 0]],
+    ['activity-people-long', 'needs_action', 'people', [4, 3, 18, 14]],
+  ];
+  for (const [scenario, tone, section, counts] of scenes) {
+    await preparePage(win, 'page-activity', scenario, { agentMissing: tone === 'needs_action' });
+    const name = `${scenario}-${theme}`;
+    await assertActivityScene(win, name, tone, section, counts);
+    await captureBaseline(win, name);
+  }
+
+  // Both reference sets show the completed first load. Check the pending
+  // state separately so compositor speed cannot select an animation frame.
+  const cold = await win.webContents.executeJavaScript(`
+    (async () => {
       const page = window._nekoModules?.pages?.AnnouncementPage;
       page._hasLoadedManagement = false;
       page._items = [];
       page._selectedId = '';
       window.__nekoVisual.setScenario('announcement-cold');
       window._nekoModules?.router?.navigateTo?.('page-announcement');
-      page.loadAnnouncements();
+      const list = document.getElementById('announcementList');
+      const request = page.loadAnnouncements();
+      const loading = {
+        busy: list.getAttribute('aria-busy'),
+        skeletons: list.querySelectorAll('.announcement-skeleton-card').length,
+        status: document.getElementById('announcementLoadStatus')?.textContent,
+      };
+      await request;
+      return { loading, busy: list.getAttribute('aria-busy') };
     })()
   `, true);
-  await sleep(70);
+  assertVisual(cold.loading.busy === 'true' && cold.loading.skeletons === 4 && cold.loading.status === '正在刷新公告',
+    `announcement-cold-${theme} exposes initial loading state`, cold);
+  assertVisual(cold.busy === 'false', `announcement-cold-${theme} completes initial request`, cold);
+  await waitFor(win, `Array.from(document.querySelectorAll('#announcementList [data-announcement-id]'))
+    .every(card => card.getAnimations().every(animation => animation.playState === 'finished'))`,
+    `announcement-cold-${theme} card entrance`);
+  const loaded = await win.webContents.executeJavaScript(`
+    (() => {
+      const cards = Array.from(document.querySelectorAll('#announcementList [data-announcement-id]'));
+      return {
+        count: cards.length,
+        visible: cards.every(card => getComputedStyle(card).opacity === '1' && card.getClientRects().length),
+        selected: cards.find(card => card.classList.contains('selected'))?.dataset.announcementId,
+      };
+    })()
+  `, true);
+  assertVisual(loaded.count === 6 && loaded.visible && loaded.selected === '1',
+    `announcement-cold-${theme} displays the initial list and selection`, loaded);
   await captureBaseline(win, `announcement-cold-${theme}`);
-  await sleep(300);
 
   await preparePage(win, 'page-announcement', 'announcement-empty');
   await captureBaseline(win, `announcement-empty-${theme}`);
@@ -862,12 +976,7 @@ async function captureCriticalStates(win, theme) {
 
   await preparePage(win, 'page-announcement', 'announcement-long');
   await captureBaseline(win, `announcement-long-${theme}`);
-  await win.webContents.executeJavaScript(`
-    document.querySelector('[data-announcement-action="delete"]')?.click();
-  `, true);
-  await sleep(240);
-  await captureBaseline(win, `announcement-delete-${theme}`);
-  await win.webContents.executeJavaScript(`document.getElementById('announcementDeleteCancelBtn')?.click()`, true);
+  await checkAnnouncementDelete(win, theme);
 }
 
 async function runQuietProfileChecks() {
@@ -889,6 +998,9 @@ async function runQuietProfileChecks() {
       for (const [pageId, slug, scenario] of pages) {
         await preparePage(win, pageId, scenario);
         await assertQuietProfile(win, theme, pageId);
+        if (pageId === 'page-activity') {
+          await assertActivityScene(win, `quiet-${slug}-${theme}`, 'healthy', 'share', [4, 24, 2, 0]);
+        }
         await captureBaseline(win, `quiet-${slug}-${theme}`);
       }
       assertVisual(rendererErrors.length === 0, `quiet ${theme} renderer has no errors`, rendererErrors);
@@ -937,7 +1049,9 @@ async function runInteractionAndStateChecks() {
     await checkActivityStatePreservation(win);
     await checkActivityListBoundaries(win);
     await checkExpandableMotion(win, false);
-    if (!CI_SMOKE) await captureCriticalStates(win, 'dark');
+    // The interaction series leaves the people tab selected. A fresh window
+    // below starts on receive. Both series must preserve the chosen tab.
+    if (!CI_SMOKE) await captureCriticalStates(win, 'dark', 'people');
     assertVisual(rendererErrors.length === 0, 'interaction renderer has no errors', rendererErrors);
   } finally {
     destroyHarnessWindow(win);
@@ -946,7 +1060,7 @@ async function runInteractionAndStateChecks() {
   if (!CI_SMOKE) {
     const light = await createHarnessWindow({ width: 1280, height: 840, theme: 'light' });
     try {
-      await captureCriticalStates(light.win, 'light');
+      await captureCriticalStates(light.win, 'light', 'receive');
     } finally {
       destroyHarnessWindow(light.win);
     }

@@ -1,0 +1,637 @@
+{
+  "protocol": 1,
+  "revision": 1,
+  "context": 1,
+  "now": 1787380520000,
+  "version": "2.0.0-alpha.1",
+  "runtime": "electron",
+  "windows": true,
+  "device": "书桌上的电脑",
+  "prefs": {
+    "theme": "light",
+    "reduced": false,
+    "interval": 30,
+    "channel": "stable"
+  },
+  "startup": false,
+  "legacy": "none",
+  "previous": "clear",
+  "priorFeatures": [],
+  "storageWarning": false,
+  "lockedCredential": false,
+  "paired": true,
+  "saved": true,
+  "canSave": true,
+  "connecting": false,
+  "endpoint": "https://status.example",
+  "stage": "confirmed",
+  "scope": {
+    "title": true,
+    "screen": false,
+    "excluded": [
+      "Notes.exe"
+    ]
+  },
+  "until": null,
+  "nextAt": 1787380542000,
+  "lastAck": 1787380512000,
+  "issue": null,
+  "receipts": [
+    {
+      "at": 1787380511400,
+      "acknowledgedAt": 1787380512000,
+      "id": 100,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380481400,
+      "acknowledgedAt": 1787380482000,
+      "id": 99,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380451400,
+      "acknowledgedAt": 1787380452000,
+      "id": 98,
+      "title": "excluded",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380421400,
+      "acknowledgedAt": 1787380422000,
+      "id": 97,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380391400,
+      "acknowledgedAt": 1787380392000,
+      "id": 96,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380361400,
+      "acknowledgedAt": 1787380362000,
+      "id": 95,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380331400,
+      "acknowledgedAt": 1787380332000,
+      "id": 94,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380301400,
+      "acknowledgedAt": 1787380302000,
+      "id": 93,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380271400,
+      "acknowledgedAt": 1787380272000,
+      "id": 92,
+      "title": "excluded",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380241400,
+      "acknowledgedAt": 1787380242000,
+      "id": 91,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380211400,
+      "acknowledgedAt": 1787380212000,
+      "id": 90,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    },
+    {
+      "at": 1787380181400,
+      "acknowledgedAt": 1787380182000,
+      "id": 89,
+      "title": "shared",
+      "screen": "off",
+      "outcome": "confirmed",
+      "imageResult": "none"
+    }
+  ],
+  "samples": [
+    {
+      "at": 1787380225000,
+      "cpu": 23,
+      "total": 17179869184,
+      "used": 8396661064,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380230000,
+      "cpu": 21.6,
+      "total": 17179869184,
+      "used": 8574915027,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380235000,
+      "cpu": 15.8,
+      "total": 17179869184,
+      "used": 8525430323,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380240000,
+      "cpu": 14.9,
+      "total": 17179869184,
+      "used": 8573281529,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380245000,
+      "cpu": 16.5,
+      "total": 17179869184,
+      "used": 8723478375,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380250000,
+      "cpu": 11.9,
+      "total": 17179869184,
+      "used": 8627639113,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380255000,
+      "cpu": 2.6,
+      "total": 17179869184,
+      "used": 8479728701,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380260000,
+      "cpu": 13.5,
+      "total": 17179869184,
+      "used": 8522341895,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380265000,
+      "cpu": 5.8,
+      "total": 17179869184,
+      "used": 8440669139,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380270000,
+      "cpu": 1,
+      "total": 17179869184,
+      "used": 8209981838,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380275000,
+      "cpu": 13.6,
+      "total": 17179869184,
+      "used": 8196961732,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380280000,
+      "cpu": 7.4,
+      "total": 17179869184,
+      "used": 8246592131,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380285000,
+      "cpu": 8.3,
+      "total": 17179869184,
+      "used": 8113373244,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380290000,
+      "cpu": 15.3,
+      "total": 17179869184,
+      "used": 8115517200,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380295000,
+      "cpu": 18.3,
+      "total": 17179869184,
+      "used": 8315156709,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380300000,
+      "cpu": 15.8,
+      "total": 17179869184,
+      "used": 8346765349,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380305000,
+      "cpu": 17.1,
+      "total": 17179869184,
+      "used": 9950398159,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380310000,
+      "cpu": 65.9,
+      "total": 17179869184,
+      "used": 10160688838,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380315000,
+      "cpu": 29.3,
+      "total": 17179869184,
+      "used": 10270433104,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380320000,
+      "cpu": 16.4,
+      "total": 17179869184,
+      "used": 10175334451,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380325000,
+      "cpu": 23,
+      "total": 17179869184,
+      "used": 10226294227,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380330000,
+      "cpu": 8.2,
+      "total": 17179869184,
+      "used": 10304225421,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380335000,
+      "cpu": 10.9,
+      "total": 17179869184,
+      "used": 10126398139,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380340000,
+      "cpu": 11.8,
+      "total": 17179869184,
+      "used": 9991350328,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380345000,
+      "cpu": 6.4,
+      "total": 17179869184,
+      "used": 10031386383,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380350000,
+      "cpu": 3.4,
+      "total": 17179869184,
+      "used": 9904295822,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380355000,
+      "cpu": 7.5,
+      "total": 17179869184,
+      "used": 9717173379,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380360000,
+      "cpu": 11.1,
+      "total": 17179869184,
+      "used": 9784145471,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380365000,
+      "cpu": 1.7,
+      "total": 17179869184,
+      "used": 9839841217,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380370000,
+      "cpu": 14.7,
+      "total": 17179869184,
+      "used": 8882097996,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380375000,
+      "cpu": 17.4,
+      "total": 17179869184,
+      "used": 8978507784,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380380000,
+      "cpu": 8.9,
+      "total": 17179869184,
+      "used": 9192324287,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380385000,
+      "cpu": 22.3,
+      "total": 17179869184,
+      "used": 9192639631,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380390000,
+      "cpu": 21,
+      "total": 17179869184,
+      "used": 9217111925,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380395000,
+      "cpu": 17.2,
+      "total": 17179869184,
+      "used": 9418895229,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380400000,
+      "cpu": 19,
+      "total": 17179869184,
+      "used": 9435859634,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380405000,
+      "cpu": 43.1,
+      "total": 17179869184,
+      "used": 9303011105,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380410000,
+      "cpu": 77.9,
+      "total": 17179869184,
+      "used": 9349380685,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380415000,
+      "cpu": 30.1,
+      "total": 17179869184,
+      "used": 9348357892,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380420000,
+      "cpu": 17.8,
+      "total": 17179869184,
+      "used": 9121322430,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380425000,
+      "cpu": 7.1,
+      "total": 17179869184,
+      "used": 9028803150,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380430000,
+      "cpu": 1.6,
+      "total": 17179869184,
+      "used": 9072780736,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380435000,
+      "cpu": 13.1,
+      "total": 17179869184,
+      "used": 8929070460,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380440000,
+      "cpu": 3.7,
+      "total": 17179869184,
+      "used": 8820006966,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380445000,
+      "cpu": 4.7,
+      "total": 17179869184,
+      "used": 8962355595,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380450000,
+      "cpu": 11.1,
+      "total": 17179869184,
+      "used": 9016360214,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380455000,
+      "cpu": 12.7,
+      "total": 17179869184,
+      "used": 8960991988,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380460000,
+      "cpu": 11.1,
+      "total": 17179869184,
+      "used": 9934951695,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380465000,
+      "cpu": 14.8,
+      "total": 17179869184,
+      "used": 10122113632,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380470000,
+      "cpu": 24.7,
+      "total": 17179869184,
+      "used": 10079039255,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380475000,
+      "cpu": 13.6,
+      "total": 17179869184,
+      "used": 10120635609,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380480000,
+      "cpu": 19.5,
+      "total": 17179869184,
+      "used": 10277897129,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380485000,
+      "cpu": 51,
+      "total": 17179869184,
+      "used": 10195745873,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380490000,
+      "cpu": 11.9,
+      "total": 17179869184,
+      "used": 10044278573,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380495000,
+      "cpu": 16.8,
+      "total": 17179869184,
+      "used": 10085029170,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380500000,
+      "cpu": 16.5,
+      "total": 17179869184,
+      "used": 10014355406,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380505000,
+      "cpu": 9.6,
+      "total": 17179869184,
+      "used": 9781004580,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380510000,
+      "cpu": 6.3,
+      "total": 17179869184,
+      "used": 9755818467,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380515000,
+      "cpu": 9,
+      "total": 17179869184,
+      "used": 9808284212,
+      "ac": true,
+      "battery": 86
+    },
+    {
+      "at": 1787380520000,
+      "cpu": 26.5,
+      "total": 17179869184,
+      "used": 10093173146,
+      "ac": true,
+      "battery": 86
+    }
+  ],
+  "update": {
+    "phase": "idle",
+    "version": null,
+    "issue": null,
+    "rollback": false
+  }
+}

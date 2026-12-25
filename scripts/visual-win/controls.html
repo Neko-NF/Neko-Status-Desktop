@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<title>Windows 视觉测试字体诊断</title>
+<link rel="stylesheet" href="../../src/renderer/css/tokens.css">
+<link rel="stylesheet" href="../../src/renderer/css/base.css">
+<link rel="stylesheet" href="../../src/renderer/css/main.css">
+<style>
+    /* Match developer-mode.js TYPE_SIZE_BASE at 100% without booting the shell. */
+    body { display: block; --type-page-title-size: 22px; }
+    section { display: flex; gap: 18px; align-items: center; height: 60px; padding-inline: 18px; }
+    code { flex: 0 0 220px; }
+    .activity-health-freshness { width: 100px; }
+</style>
+<section>
+    <code>Windows</code>
+    <h2 class="page-title-text">应用上线提醒</h2>
+    <span class="activity-health-freshness">上次检查：刚刚</span>
+    <button class="action-btn">立即检查</button>
+    <button class="filter-segmented-btn">全部</button>
+</section>
+</html>

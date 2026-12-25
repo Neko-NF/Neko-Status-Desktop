@@ -153,6 +153,7 @@ pub struct RuntimeState {
     pub tray_visible: AtomicBool,
     pub client_connected: AtomicBool,
     pub launched_background: AtomicBool,
+    pub pipe_waiting: AtomicBool,
     pub latest_transition: Mutex<Option<Transition>>,
     receiver: Mutex<ReceiverHealth>,
     publisher: Mutex<PublisherHealth>,
@@ -160,6 +161,7 @@ pub struct RuntimeState {
     config_revision: AtomicU64,
     receiver_revision: AtomicU64,
     network_identity_revision: AtomicU64,
+    detection_revision: AtomicU64,
 }
 
 impl RuntimeState {
@@ -173,6 +175,7 @@ impl RuntimeState {
             tray_visible: AtomicBool::new(false),
             client_connected: AtomicBool::new(false),
             launched_background: AtomicBool::new(false),
+            pipe_waiting: AtomicBool::new(false),
             latest_transition: Mutex::new(None),
             receiver: Mutex::new(receiver),
             publisher: Mutex::new(publisher),
@@ -180,6 +183,7 @@ impl RuntimeState {
             config_revision: AtomicU64::new(1),
             receiver_revision: AtomicU64::new(1),
             network_identity_revision: AtomicU64::new(1),
+            detection_revision: AtomicU64::new(1),
         }
     }
 
@@ -235,10 +239,12 @@ impl RuntimeState {
 
     pub fn sync_profile_switch_health(&self, previous: &AgentProfile, current: &AgentProfile) {
         if previous.feature_enabled != current.feature_enabled {
+            self.reset_detection();
             self.reset_network_health(current);
             return;
         }
         if previous.publish_enabled != current.publish_enabled {
+            self.reset_detection();
             let paused = self.paused.load(Ordering::Relaxed);
             self.update_publisher(|health| {
                 *health = if current.feature_enabled && current.publish_enabled {
@@ -285,10 +291,54 @@ impl RuntimeState {
     }
 
     pub fn network_identity_changed(&self) {
+        self.reset_detection();
         self.network_identity_revision
             .fetch_add(1, Ordering::Relaxed);
         self.receiver_revision.fetch_add(1, Ordering::Relaxed);
         self.config_changed();
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let profile = self.profile.read().unwrap();
+        if self.paused.swap(paused, Ordering::AcqRel) != paused {
+            self.reset_detection();
+            self.config_changed();
+            self.receiver_changed();
+            self.reset_network_health(&profile);
+        }
+    }
+
+    fn reset_detection(&self) {
+        let mut latest = self.latest_transition.lock().unwrap();
+        self.detection_revision.fetch_add(1, Ordering::Release);
+        *latest = None;
+    }
+
+    pub fn detection_revision(&self) -> u64 {
+        self.detection_revision.load(Ordering::Acquire)
+    }
+
+    pub fn sample_if_enabled(
+        &self,
+        revision: u64,
+        sample: impl FnOnce() -> Option<Transition>,
+    ) -> Option<Transition> {
+        // The profile lock serializes a sample with switching account/publishing.
+        // Pause also clears the latest observation before acknowledging the command.
+        let profile = self.profile.read().unwrap();
+        let mut latest = self.latest_transition.lock().unwrap();
+        if !profile.feature_enabled
+            || !profile.publish_enabled
+            || profile.encrypted_agent_token.is_empty()
+            || !self.should_run()
+            || self.paused.load(Ordering::Acquire)
+            || revision != self.detection_revision()
+        {
+            return None;
+        }
+        let transition = sample()?;
+        *latest = Some(transition.clone());
+        Some(transition)
     }
 
     pub fn legacy_connection(&self) -> String {
@@ -330,7 +380,7 @@ impl RuntimeState {
     }
 
     pub fn should_run(&self) -> bool {
-        !self.shutdown.load(Ordering::Relaxed)
+        !self.shutdown.load(Ordering::Acquire)
     }
 }
 
@@ -338,6 +388,62 @@ impl RuntimeState {
 mod tests {
     use super::RuntimeState;
     use crate::config::AgentProfile;
+
+    #[test]
+    fn disabled_or_unprovisioned_publishing_never_calls_the_sampler() {
+        for (feature_enabled, publish_enabled, token) in [
+            (false, true, "protected"),
+            (true, false, "protected"),
+            (true, true, ""),
+        ] {
+            let state = RuntimeState::new(AgentProfile {
+                feature_enabled,
+                publish_enabled,
+                encrypted_agent_token: token.into(),
+                ..AgentProfile::default()
+            });
+            assert!(state
+                .sample_if_enabled(state.detection_revision(), || {
+                    panic!("foreground sampling without permission")
+                })
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn pause_identity_and_publishing_boundaries_reject_stale_samples() {
+        let active = AgentProfile {
+            feature_enabled: true,
+            publish_enabled: true,
+            encrypted_agent_token: "protected".into(),
+            ..AgentProfile::default()
+        };
+        let state = RuntimeState::new(active.clone());
+        let original = state.detection_revision();
+        let sample = || Some(crate::detector::Transition::Idle { at_ms: 1 });
+        assert!(state.sample_if_enabled(original, sample).is_some());
+        state.set_paused(true);
+        assert!(state.latest_transition.lock().unwrap().is_none());
+        assert!(state
+            .sample_if_enabled(state.detection_revision(), || panic!())
+            .is_none());
+        state.set_paused(false);
+        assert!(state.sample_if_enabled(original, || panic!()).is_none());
+        let resumed = state.detection_revision();
+        assert!(state.sample_if_enabled(resumed, sample).is_some());
+        state.network_identity_changed();
+        assert!(state.latest_transition.lock().unwrap().is_none());
+        assert!(state.sample_if_enabled(resumed, || panic!()).is_none());
+
+        let current = state.detection_revision();
+        assert!(state.sample_if_enabled(current, sample).is_some());
+        let mut disabled = active.clone();
+        disabled.publish_enabled = false;
+        *state.profile.write().unwrap() = disabled.clone();
+        state.sync_profile_switch_health(&active, &disabled);
+        assert!(state.latest_transition.lock().unwrap().is_none());
+        assert_ne!(state.detection_revision(), current);
+    }
 
     #[test]
     fn publisher_cannot_overwrite_receiver_legacy_connection() {

@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - "**"
+      # Development of v2 is authorized on GitHub only. Never sync this ref to a personal mirror.
+      - "!rewrite-v2"
+      - "!rewrite-v2-lab"
     tags:
       - "**"
 

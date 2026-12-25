@@ -1,0 +1,755 @@
+{
+  "channelThreshold": 24,
+  "maxRatio": 0.01,
+  "count": 52,
+  "failed": 2,
+  "rows": [
+    {
+      "name": "about-dark",
+      "before": "4efca39612acd70d7fb72bd6156e0250b7e73ff9ad3907577c2303cadf37a4ec",
+      "after": "0195dc39b2fb774b72a93a4886a210d37b822f3b5746dfceedad4b2860de2452",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        464,
+        37,
+        471,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "about-light",
+      "before": "36c719cab60954218f55b8d2c8983e24c9f9c024281410d80142a785dd50d535",
+      "after": "7c39f4f249eeb5392c28801963b30ab8a42240abf701e8f4ccb3bbd6995513c1",
+      "any": 555,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        464,
+        37,
+        471,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "activity-dark",
+      "before": "9b85a9ce893a8624478ce65c81ee545c5eae082f292c1b5ecfc00735c5122b2f",
+      "after": "29fdbf39aad67a6b3d16ea3849299bcb0eca6bc91f8079e67da5cd6ea3f1cb76",
+      "any": 460,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        582,
+        37,
+        589,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "activity-error-dark",
+      "before": "4d663743195c0ef53a3577faf9146af8f542059c6f8e7e3936ec5189fef1669d",
+      "after": "829a00f71bee937b477f422ac94512e029a2af166a011ba4af7612a0a003dfbf",
+      "any": 460,
+      "changed": 44,
+      "total": 1075200,
+      "bounds": [
+        582,
+        37,
+        589,
+        44
+      ],
+      "ratio": 0.000040922619047619046,
+      "ok": true
+    },
+    {
+      "name": "activity-error-light",
+      "before": "6915866165afab40f8d358421b85e8c691f16f689c1745a8948440d86c090977",
+      "after": "3bce62cee7e7d0a44887b33075f53049a1973594dc809567ddf6309a4da805c1",
+      "any": 284,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-healthy-dark",
+      "before": "42f431b33183bf0a7134d9a7fe7849abf9ff35c6c1d51e738df44fce2af4d494",
+      "after": "8b28ce737fe506d93146ae0bebdc34a9932f210cf940f68d14a88bb30b99155e",
+      "any": 100,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-healthy-light",
+      "before": "d39fa10834797a7da16062afe270d64ad50f48c738016977f90046bb9f6bd304",
+      "after": "8b0276a0f17ed2594554e814130d39305565b3f5a6bb5301a22eb487093ca01f",
+      "any": 363,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-light",
+      "before": "b23b66819f4a1c8ed6719184cd72099e82cd76c3cdbc9b8b1764cd0e0d37cb29",
+      "after": "d0d8441f0219adf082018834dd137d41b19bdec1a3a91cfbacdd0936f56c12c5",
+      "any": 512,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        582,
+        37,
+        589,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "activity-long-dark",
+      "before": "b342fedceea57c36fb3ebe89cf998f905fdc34bb8bb3d573b251087893b12fe4",
+      "after": "71d22fe67b00a73ad8eab057746f8af1bc198503907936da2e76534de3f697dc",
+      "any": 546,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-long-light",
+      "before": "5498349183ce5cb740b4cd6e01fbc071d5ee0735dd01df185d93afcb3b39a0ac",
+      "after": "5498349183ce5cb740b4cd6e01fbc071d5ee0735dd01df185d93afcb3b39a0ac",
+      "any": 0,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-people-long-dark",
+      "before": "2a13a34d2183edb96785a83a5d32bea0ba6dc2090867b46e4a5833c1c7a0fa69",
+      "after": "198f92dba488db096484b0dba8f64698a66c8c3b74c5c5b015e26f1eacda41ee",
+      "any": 460,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        582,
+        37,
+        589,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "activity-people-long-light",
+      "before": "18ab34402f359fb7e8312bb76eb5d2e6e0fee5785e13ff75770fe71111ed0815",
+      "after": "8cf5b24e5f957fafff27b9f8fda8b44bb6f41230229cf526729b23b71efce514",
+      "any": 244,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "activity-share-long-dark",
+      "before": "528861289e81504c57a7813278f37f0350f735525e6778fe05f65a9e71625edb",
+      "after": "0f3fc1a6db8a385bca429e857ff17c1c3e9b6eeb13f9236622d429f0cd1f4ec7",
+      "any": 436433,
+      "changed": 73111,
+      "total": 1075200,
+      "bounds": [
+        272,
+        148,
+        1241,
+        835
+      ],
+      "ratio": 0.06799758184523809,
+      "ok": false
+    },
+    {
+      "name": "activity-share-long-light",
+      "before": "fa50646de13296a0cd98428aa7a8d2c0ee6d9e54b1e7b2ce5aab2e6d9bc4f669",
+      "after": "40aa949933b177595707062879311a9a8c42e23f4ccbedf2921350e65db2f722",
+      "any": 392568,
+      "changed": 72258,
+      "total": 1075200,
+      "bounds": [
+        272,
+        173,
+        1241,
+        836
+      ],
+      "ratio": 0.06720424107142857,
+      "ok": false
+    },
+    {
+      "name": "announcement-cold-dark",
+      "before": "4ec60297b1329c5957d8272a30fde7aae31d34f1e52e7b5d7484fcb647296c47",
+      "after": "4672d597f51b82786ab7e165ab7f80211093b9b8d12a8466517dd0171949a568",
+      "any": 556,
+      "changed": 56,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00005208333333333334,
+      "ok": true
+    },
+    {
+      "name": "announcement-cold-light",
+      "before": "4ebb98de5c48c66ca119295ef221b7e9b36dfb5891c2fc7bc9ad292f7122b44f",
+      "after": "71d0d83c830c29d710d7f6cfa11e7007ab4889d4240270a63946201a21979073",
+      "any": 512,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "announcement-dark",
+      "before": "dcb2f8136b0f97da8d2bd59bd41deae66d918c21b2f61e5f84480c30ef5be80e",
+      "after": "780cd7c2b10806b9f36751c47f779341fd1fc4f66a71624efb35b5013b0286e4",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "announcement-delete-dark",
+      "before": "3ba865738dd75921852654026a29e0a97b96eba478afa64ef9089239737eb7c0",
+      "after": "5f38a55f992010f48f1ae62eee6ba6cff4052cce0f212ff6041f2446ecab90bd",
+      "any": 1313,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "announcement-delete-light",
+      "before": "7adc45becd20c43bdf81a88d9baff99ee38aef0a3af891015270e6959e7d8031",
+      "after": "565e02a84ec7044c3a2081d9b96239a15ddbbcfb72be1dc14fea494e5d0d8230",
+      "any": 1334,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "announcement-empty-dark",
+      "before": "dd6dfc99f0b09a6a47f34c8a89df72da1ec3113a451e93f098724f8938413bd2",
+      "after": "87efb89500c512941b82b54bf3451ae6cb46f1333ef88dc91533b5a2f6ecc5a3",
+      "any": 555,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "announcement-empty-light",
+      "before": "fbd7df3a701928e4ffcfd49da43fae1e3873d3c30391e5fc53c0733a6350150f",
+      "after": "3e1e3c332b99e12762917f6463fbd7257070fd135ced5bf99d21ae3ffe5ecb96",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "announcement-error-dark",
+      "before": "058ab08fbc47d7bb660ac28ce7efa651109c4fb2fff58682064a1eb70a6f1ddd",
+      "after": "85572bf1ba3130ca3a4a124122e2a0405c4b953882f173a7acf53e6c595642a5",
+      "any": 931,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "announcement-error-light",
+      "before": "fa21a229794abf60838647bc25f9e5410a26a818edadfac8d6bd58dc2e679536",
+      "after": "fcd3b7b0e0768a49c086738011dba372fa2853129e03ee036086836e5914eecb",
+      "any": 339,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "announcement-light",
+      "before": "e8503b8dfc6ba6e9f31c0cf32067066054a2b8ec2f5b02cfc9ce856314300f7d",
+      "after": "954d1df5cf4a22cdd13ac32dabd7de02f905e8d7ff6526fc089d45e50d1b05b7",
+      "any": 555,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        571,
+        37,
+        578,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "announcement-long-dark",
+      "before": "e749133da38db6d8243dbaffd34160d4625aa44eed116c386f2252bb6afbe7f7",
+      "after": "b0a344c25ceba9aaf7ed522ccb268f102380c2cae3d8f72d257789ee0b4627b0",
+      "any": 713,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "announcement-long-light",
+      "before": "2de586def3005a4a20887caa2dcf0dd192a6664d4431037b013eb4326af57f87",
+      "after": "97e040d637dbfab8bd8302eb43a23819a77368d218cf43e5e331023e36dadf07",
+      "any": 252,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "console-dark",
+      "before": "ee81d1e7a5d91065bdc4064aae3e3ceb5031e5e6b430ccee12cf718adf73c479",
+      "after": "908d273185b666c7d737b7513907ab103741e7affc3dfe06128311400d5dbb29",
+      "any": 535,
+      "changed": 97,
+      "total": 1075200,
+      "bounds": [
+        332,
+        305,
+        368,
+        313
+      ],
+      "ratio": 0.00009021577380952381,
+      "ok": true
+    },
+    {
+      "name": "console-light",
+      "before": "69e2e8f01dc727ca85e624f8e1b8eedf1dfac199f836f77c8031905d283b25e9",
+      "after": "22244f4f47233f3c64a6c798482ce64b5051c9ab894914ef661036421dd2551c",
+      "any": 770,
+      "changed": 220,
+      "total": 1075200,
+      "bounds": [
+        332,
+        36,
+        545,
+        313
+      ],
+      "ratio": 0.00020461309523809524,
+      "ok": true
+    },
+    {
+      "name": "dashboard-dark",
+      "before": "6581b91bd19e750aa3bdb50dde9c847debd230457bbf08ad644ac579fa2d9750",
+      "after": "a8121fec7a6f15114a6ffbbceba25fd64add04539c47275be799a6ec68cf9ab2",
+      "any": 1145,
+      "changed": 395,
+      "total": 1075200,
+      "bounds": [
+        318,
+        543,
+        934,
+        551
+      ],
+      "ratio": 0.0003673735119047619,
+      "ok": true
+    },
+    {
+      "name": "dashboard-light",
+      "before": "12a93fe9df0db244127d9139e154a6ade63bf2f1a945b708730a35845b9e72bc",
+      "after": "31aa31e8ffca16a3b198d27f24485456325e46a26bc614d1b79b44317ab91353",
+      "any": 1937,
+      "changed": 789,
+      "total": 1075200,
+      "bounds": [
+        318,
+        37,
+        941,
+        551
+      ],
+      "ratio": 0.0007338169642857143,
+      "ok": true
+    },
+    {
+      "name": "device-status-dark",
+      "before": "593e0c0bbd5fb54e810c108e29e35772cb924e2855174bce1c8b18f66bcfdebc",
+      "after": "1c9bfa7a7412698efdfc6ba9827913a69c6485cd934a64951889c191c8bd120f",
+      "any": 400,
+      "changed": 48,
+      "total": 1075200,
+      "bounds": [
+        549,
+        37,
+        556,
+        44
+      ],
+      "ratio": 0.00004464285714285714,
+      "ok": true
+    },
+    {
+      "name": "device-status-light",
+      "before": "4b3edf4aba965666977c81c0c5d924b3b7eade2e2bca59b30de1b4830046c7b3",
+      "after": "4b20197dfd4705a91f974c3c053fb2d4f194f112425a4abf774688ecba8f5cbf",
+      "any": 539,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        549,
+        37,
+        556,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "quiet-activity-share-dark",
+      "before": "930b2a921de584fdfc1357109e55fe2ada6fc018166a92bf36098fa9229b223c",
+      "after": "da5557fe72cdb24b80d039a03213aed2285ae8d17c6721e7b0a0f8ff65677b3e",
+      "any": 494,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        509,
+        28,
+        516,
+        35
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "quiet-activity-share-light",
+      "before": "8666951c9bc2bb7b85ee8407cde6ee20f539f4885864a882ecf34f721fc434b1",
+      "after": "69be2d462869a44a125f4b4b755953bdaf164e849ed11023b89443e88bc494a8",
+      "any": 493,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        509,
+        28,
+        516,
+        35
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "quiet-dashboard-dark",
+      "before": "cd4af1a6505596d0c257c1104f13159e1d2414f9806cb9d33887fd008e68e7e3",
+      "after": "ed9ef5f6113b19ad38f18de973add444e555b3b33b27feab67d9da570d9f2c2b",
+      "any": 1228,
+      "changed": 503,
+      "total": 1075200,
+      "bounds": [
+        286,
+        551,
+        937,
+        559
+      ],
+      "ratio": 0.0004678199404761905,
+      "ok": true
+    },
+    {
+      "name": "quiet-dashboard-light",
+      "before": "3a0b5550dff286971c291c35059345c9ec222c945f93a0578faa01c9474d2739",
+      "after": "e636be6e5cc8c47a87d619fb76ce1ed8231542f14160e2f2955b21685d774009",
+      "any": 1770,
+      "changed": 684,
+      "total": 1075200,
+      "bounds": [
+        286,
+        551,
+        937,
+        559
+      ],
+      "ratio": 0.0006361607142857143,
+      "ok": true
+    },
+    {
+      "name": "quiet-settings-dark",
+      "before": "e282ef3af5816398fa1cf1aa02c5636bf7db95cfac1bb68c5190177e20bd3ded",
+      "after": "320758919f24a41055e4a9a0d2140fff8e3112b984c1dcee0fd7cdcf7388c3b3",
+      "any": 524,
+      "changed": 48,
+      "total": 1075200,
+      "bounds": [
+        407,
+        28,
+        414,
+        35
+      ],
+      "ratio": 0.00004464285714285714,
+      "ok": true
+    },
+    {
+      "name": "quiet-settings-light",
+      "before": "60b52d96c3ba98cc3db6d805252c18571eb2c468c083b3823002cafb81713b7f",
+      "after": "7cd98d8459b027af67305d266cef452655c69074c0a6ba0d9789f327fb524705",
+      "any": 658,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        407,
+        28,
+        414,
+        35
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "quiet-ui-lab-dark",
+      "before": "2618f1d77161dae38d9d1802097a71032faeed43fb5312b83f19834d14cf3888",
+      "after": "822949a77911667b87de6365d3d88307725dcc5b84099f8b8a337d8bee68df85",
+      "any": 494,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        429,
+        28,
+        436,
+        35
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "quiet-ui-lab-light",
+      "before": "8c0699bbb419c5ea678d9839a82982799a28278c472d7a9e604afea5385c8c5f",
+      "after": "1ef63c748093e9429eee3cd09ddbcbd655924bacdd5ff70b032f771e32b699c4",
+      "any": 401,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        429,
+        28,
+        436,
+        35
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "screenshot-dark",
+      "before": "e3a284224c6dc89bc9ba8cb0e18a07d758db929e29c486b1231d023f057dee57",
+      "after": "7510b30d3cf2ef882065a1f0820a4d550e0450b3923fd1c6a9564c93c316a2c9",
+      "any": 522,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        623,
+        37,
+        630,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "screenshot-light",
+      "before": "202daf644d51ea34b7c230e0771ee6a5b350802375c49cf846b9c32cdc57c433",
+      "after": "aa879baa1bad942cc667fb778c9000b4ce45cd605a84f4903041d20c2da7c6bb",
+      "any": 400,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "services-dark",
+      "before": "ec49424d2a2b004b202c356a7633cc730fc05e253e3f8d5f6e648793e73c205b",
+      "after": "9e116cd680c42447164e93d01c5b7908bfc08c463525b40ab616cd617242a08d",
+      "any": 368,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "services-light",
+      "before": "002d489f5758c85414e720c04f1fe279838fba6f48f4e3c6d3909c7b9cefde90",
+      "after": "5854ba5ecc1c514a46796231ebdc46e7a441ce8ed7da82d9f48648a26248d018",
+      "any": 68,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "settings-dark",
+      "before": "67b3a9e6065ac2bb3841dc91d042dec2caca7fc6053e4f6bed0a4b2e21449aa7",
+      "after": "cb5121498484e48bf69c57bb858f8a0dc70677cb8b89e1c5ba53a180ca17a0a0",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        480,
+        37,
+        487,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "settings-light",
+      "before": "dfac6f6192e1a5ddd5d0f5de4fb54ed88744edcf4e68cc37737e02fa1ecdcbe2",
+      "after": "88138bbb6810768892acd26ccf548c679acf0afaf8793b0633c5b83f31567fb6",
+      "any": 177,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "stream-dark",
+      "before": "93312d0139e34eccbc80dbd46887c285105283955b9faa3ed65d40c045e0f01b",
+      "after": "cf7ad337e90e0780488591fe7875203d96de25c6c270c3ff6f42cec58984919d",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        536,
+        37,
+        543,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "stream-light",
+      "before": "a67cfda4e48b21b1b0858aedb6839d497bb7ff5d89464e580ef885e304832e8e",
+      "after": "acdb5646313864734b6798670586c2fa11761dedadf66cfb716428be8abcbf07",
+      "any": 244,
+      "changed": 0,
+      "total": 1075200,
+      "bounds": null,
+      "ratio": 0,
+      "ok": true
+    },
+    {
+      "name": "ui-lab-dark",
+      "before": "f19f3ac456ae7b38456e2dc86b3303c4042b6d5897040c3657c88ddcf76845cc",
+      "after": "8518dc88be37b7498704bd821b8d09706e152ee66b6605a5f12a1ab8b4e3875b",
+      "any": 626,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        502,
+        37,
+        509,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "ui-lab-light",
+      "before": "4ee2b05ac42e84ce33744f2c39b5080b5d627025150bf06c030746ad2cd3e866",
+      "after": "e00ace9af6228a20f702168ecd388f79113a2293e7b702bc4d4f068b19cffade",
+      "any": 524,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        502,
+        37,
+        509,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    },
+    {
+      "name": "update-dark",
+      "before": "20f155406443cde44cf4fb3d1c6e1ce28fb85401af90ede1b3c8a931a47ad5b3",
+      "after": "86e77dafcd5ca2bf4b4dcda0738d758d69e49f2a1c051482fcdede0de8b70cc8",
+      "any": 556,
+      "changed": 60,
+      "total": 1075200,
+      "bounds": [
+        557,
+        37,
+        564,
+        44
+      ],
+      "ratio": 0.00005580357142857143,
+      "ok": true
+    },
+    {
+      "name": "update-light",
+      "before": "4aa3b660cb6e27ee7cd42c30da84f0879430403daa1ebf0f379b4c1494185479",
+      "after": "c068412578d2746b04eefcb2f120ce59bee4e0b83903fd29549adf035707a79a",
+      "any": 539,
+      "changed": 52,
+      "total": 1075200,
+      "bounds": [
+        557,
+        37,
+        564,
+        44
+      ],
+      "ratio": 0.00004836309523809524,
+      "ok": true
+    }
+  ]
+}

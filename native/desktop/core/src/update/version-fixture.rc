@@ -1,0 +1,20 @@
+// Resource-only test library. No executable entry point or certificate.
+1 VERSIONINFO
+FILEVERSION 2,3,4,5
+PRODUCTVERSION 2,3,4,5
+FILEOS 0x40004
+FILETYPE 0x2
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904E4"
+    BEGIN
+      VALUE "ProductName", "Neko Next Native\0"
+      VALUE "ProductVersion", "2.3.4-beta.5\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1252
+  END
+END

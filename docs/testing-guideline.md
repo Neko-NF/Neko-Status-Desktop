@@ -1,32 +1,34 @@
 # 测试规范
 
+> 本页保留 v1 的工作流。Electron v2 的构建和验证入口见[分支说明](../README.md)。
+
 本文说明 Neko Status Desktop 的测试层级、命令、覆盖范围和 PR 验收标准。
 
 ## 常用命令
 
 ```bash
-npm test
+npm run test:legacy
 npm run test:watch
 npm run test:coverage
-npm run test:smoke
-npm run test:visual
-npm run test:visual:update
+npm run test:smoke:legacy
+npm run test:visual:legacy
+npm run test:visual:legacy:update
 npm run test:agent
-npm run verify
-npm run build:zip
+npm run verify:legacy
+npm run build:legacy:zip
 ```
 
 含义：
 
-- `npm test`：运行 Node 内置 test runner，覆盖 `tests/unit/*.test.js`。
+- `npm run test:legacy`：运行 Node 内置 test runner，覆盖 `tests/unit/*.test.js`。
 - `npm run test:watch`：单元测试 watch 模式。
 - `npm run test:coverage`：实验性覆盖率输出。
-- `npm run test:smoke`：启动最小 Electron 隐藏窗口，验证 preload 与 IPC bridge。
-- `npm run test:visual`：在离屏 Electron 窗口中加载真实 renderer，执行布局、交互和 PNG 像素回归。
-- `npm run test:visual:update`：人工确认 UI 改动后更新 Windows 视觉基线。
+- `npm run test:smoke:legacy`：启动最小 Electron 隐藏窗口，验证 preload 与 IPC bridge。
+- `npm run test:visual:legacy`：在离屏 Electron 窗口中加载真实 renderer，执行布局、交互和 PNG 像素回归。
+- `npm run test:visual:legacy:update`：人工确认 UI 改动后更新 Windows 视觉基线。
 - `npm run test:agent`：运行 Rust Presence Agent 单元测试。
-- `npm run verify`：静态结构检查、语法检查、编码污染扫描，再运行单元测试。
-- `npm run build:zip`：Windows ZIP 打包检查。
+- `npm run verify:legacy`：静态结构检查、语法检查、编码污染扫描，再运行单元测试。
+- `npm run build:legacy:zip`：Windows ZIP 打包检查。
 
 ## 测试分层
 
@@ -111,7 +113,7 @@ Visual 覆盖：
 运行：
 
 ```bash
-npm run test:smoke
+npm run test:smoke:legacy
 ```
 
 该测试需要真实桌面权限。受限 shell 中如果出现 Chromium/GPU 启动错误，不能直接判定业务失败，应在真实 GUI 环境重跑。
@@ -129,12 +131,12 @@ npm run test:smoke
 涉及 preload、IPC、主窗口、renderer 初始化时，PR 级验收建议执行：
 
 ```bash
-npm run verify
-npm run test:smoke
-npm run dev
+npm run verify:legacy
+npm run test:smoke:legacy
+npm run dev:legacy
 ```
 
-`npm run dev` 必须启用源码监听：`scripts/start-electron.js` 负责 watch `src/`，当 main、preload、renderer、CSS 或 HTML 等源码文件的修改时间真实变化时，应自动重启 Electron 子进程。开发者验证 UI 修改时，不应依赖旧窗口手动刷新；如果窗口没有跟随源码变化，优先检查 dev 父进程日志中是否出现 `[start-electron] watching ...` 与 `source changed ... restarting Electron...`。监听器必须过滤目录噪声、临时文件和无 mtime 变化事件，避免开发版无源码保存时自我重启。只有在临时排查时才允许设置 `NEKO_DISABLE_DEV_WATCH=1` 关闭该行为。
+`npm run dev:legacy` 必须启用源码监听：`scripts/start-electron.js` 负责 watch `src/`，当 main、preload、renderer、CSS 或 HTML 等源码文件的修改时间真实变化时，应自动重启 Electron 子进程。开发者验证 UI 修改时，不应依赖旧窗口手动刷新；如果窗口没有跟随源码变化，优先检查 dev 父进程日志中是否出现 `[start-electron] watching ...` 与 `source changed ... restarting Electron...`。监听器必须过滤目录噪声、临时文件和无 mtime 变化事件，避免开发版无源码保存时自我重启。只有在临时排查时才允许设置 `NEKO_DISABLE_DEV_WATCH=1` 关闭该行为。
 
 dev 日志必须确认：
 
@@ -200,17 +202,17 @@ npm run dev:startup-update:up-to-date
 
 普通 PR：
 
-- `npm run verify`
+- `npm run verify:legacy`
 - 与改动相关的单元测试
 
 涉及 preload / IPC / renderer 初始化：
 
-- `npm run test:smoke`
+- `npm run test:smoke:legacy`
 - dev 日志检查
 
 涉及打包、更新、发布：
 
-- `npm run build:zip`
+- `npm run build:legacy:zip`
 
 涉及用户关注活动 Agent：
 
@@ -227,7 +229,7 @@ npm run dev:startup-update:up-to-date
 
 涉及 UI：
 
-- `npm run test:visual`
+- `npm run test:visual:legacy`
 - 至少一条手工验收说明或截图记录
 - 移动/缩放/主题切换不破坏布局
 - 趋势图 theme/profile 切换保持同一 Chart 实例；桶内更新不移动标签，跨桶只滚动一个固定桶。
@@ -244,7 +246,7 @@ npm run dev:startup-update:up-to-date
 
 ## 常见问题判断
 
-- Windows 终端显示乱码，但 `npm run verify` 编码扫描通过：优先判断为终端编码显示问题。
+- Windows 终端显示乱码，但 `npm run verify:legacy` 编码扫描通过：优先判断为终端编码显示问题。
 - `GPU process isn't usable`：优先判断 Electron/Chromium GPU 环境问题，使用真实 GUI 权限重跑。
 - `preload bridge missing`：优先检查 preload 路径和 `webPreferences`。
 - `No handler registered`：优先检查 `IPC_CHANNELS`、preload 暴露和 `src/main/ipc/*.ipc.js` 是否同步。

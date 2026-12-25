@@ -167,7 +167,15 @@
     if (errReg) errReg.style.display = 'none';
   }
 
+  function clearAuthFields() {
+    for (const id of ['authLoginPassword','authRegPassword','authRegConfirm','configApiKeyInput']) {
+      const input = document.getElementById(id);
+      if (input) input.value = '';
+    }
+  }
+
   function closeAuthModal() {
+    clearAuthFields();
     if (authModal) authModal.style.display = 'none';
   }
 
@@ -216,6 +224,7 @@
 
       window._nekoUIHelpers?.setButtonBusy?.(authLoginBtn, true, { label: '登录中…' });
 
+      clearAuthFields();
       const result = await callAuth('login', 'authLogin', username, password);
 
       if (result.success) {
@@ -290,9 +299,19 @@
   const btnLogout = document.getElementById('btnLogout');
   if (btnLogout) {
     btnLogout.addEventListener('click', async () => {
-      await callAuth('logout', 'authLogout');
-      updateAuthUI(false, null);
-      showAuthNotice('已退出登录，当前使用设备密钥模式', 'info');
+      if (btnLogout.disabled) return;
+      btnLogout.disabled = true;
+      clearAuthFields();
+      try {
+        const result = await callAuth('logout', 'authLogout');
+        if (!result?.success) throw new Error('Logout not confirmed');
+        updateAuthUI(false, null);
+        showAuthNotice('已退出登录并停止上报，重新登录或配对后可继续', 'info');
+      } catch {
+        showAuthNotice('未能确认退出登录，请检查本地配置后重试', 'error');
+      } finally {
+        btnLogout.disabled = false;
+      }
     });
   }
 
@@ -322,12 +341,10 @@
     const result = await callAuth('generateDeviceKey', 'authGenerateDeviceKey');
     if (result.success && result.deviceKey) {
       // deviceKey 已由主进程 IPC handler 自动写入 configStore
-      const keyInputEl = document.getElementById('inputDeviceKey');
-      if (keyInputEl) keyInputEl.value = result.deviceKey;
 
       const msg = result.isExisting
-        ? `已自动恢复此设备的密钥: ${result.deviceKey}`
-        : `已自动为此设备生成新密钥: ${result.deviceKey}`;
+        ? '已自动恢复此设备的密钥'
+        : '已自动为此设备生成新密钥';
 
       addLogLine('INFO', msg);
       showAuthNotice(`${msg}，已自动填入服务器配置`, 'info');
@@ -965,7 +982,8 @@
           };
           if (isLocal) configUpdate.serverUrlLocal = serverUrl;
           else configUpdate.serverUrlProd = serverUrl;
-          await callConfig('setMany', 'setManyConfig', configUpdate);
+          const saved = await callConfig('setMany', 'setManyConfig', configUpdate);
+          if (saved?.ok === false) throw new Error('未能保存配置，请检查存储权限');
 
           if (statusEl) {
             statusEl.textContent = `连接成功！延迟 ${connResult.latencyMs || '—'}ms`;

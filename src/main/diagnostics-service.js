@@ -1,4 +1,5 @@
 const { app } = require('electron');
+const { captureSession, acknowledged } = require('./session-scope');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -25,37 +26,68 @@ class DiagnosticsService {
   constructor() {
     this._logs = [];
     this._statusService = null;
-    this._flushPromise = null;
+    this._flight = null;
+    this._revoked = false;
     this._timer = null;
   }
 
   initialize({ statusService } = {}) {
     this._statusService = statusService || this._statusService;
-    this._cleanupQueue();
-    if (this.isEnabled()) this.flush().catch(() => {});
-    else this.clearQueue();
-    if (!this._timer) {
-      this._timer = setInterval(() => this.flush().catch(() => {}), 10 * 60 * 1000);
-      this._timer.unref?.();
+    try {
+      this._cleanupQueue();
+      if (this.isEnabled()) this.flush().catch(() => {});
+      else this.clearQueue();
+    } catch {
+      // A read-only or missing diagnostics directory must not prevent startup.
     }
   }
 
+  _scheduleRetry(scope) {
+    if (this._timer || !this.isEnabled()) return;
+    try {
+      if (!this._queueFiles(scope).length) return;
+    } catch {
+      return;
+    }
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      this.flush().catch(() => {});
+    }, 10 * 60 * 1000);
+    this._timer.unref?.();
+  }
+
   isEnabled() {
-    return configStore.get('diagnosticsImprovementEnabled') === true
+    return !this._revoked && configStore.sessionGeneration !== null
+      && configStore.get('diagnosticsImprovementEnabled') === true
       && configStore.get('diagnosticsConsentPolicyVersion') === CONSENT_POLICY_VERSION;
   }
 
-  onConsentChanged(enabled) {
+  invalidateSession() {
+    if (this._timer) clearTimeout(this._timer);
+    this._timer = null;
+    this._flight?.controller.abort();
+    this._flight = null;
+    this._logs = [];
+  }
+
+  onConsentChanged(enabled, settings = {}) {
     if (enabled) {
       configStore.setMany({
-        diagnosticsImprovementEnabled: true,
+        ...settings, diagnosticsImprovementEnabled: true,
         diagnosticsConsentPolicyVersion: CONSENT_POLICY_VERSION,
       });
+      this._revoked = false;
       this.flush().catch(() => {});
     } else {
-      configStore.setMany({ diagnosticsImprovementEnabled: false, diagnosticsConsentPolicyVersion: 0 });
-      this._logs = [];
-      this.clearQueue();
+      // A failed disk write must not let the current process continue uploads.
+      this._revoked = true;
+      this.invalidateSession();
+      try {
+        configStore.setMany({ ...settings, diagnosticsImprovementEnabled: false, diagnosticsConsentPolicyVersion: 0 });
+      } finally {
+        this._logs = [];
+        this.clearQueue();
+      }
     }
   }
 
@@ -69,16 +101,23 @@ class DiagnosticsService {
     return path.join(app.getPath('userData'), 'diagnostics-queue');
   }
 
-  _queueFiles() {
+  _queueFiles(scope) {
     const directory = this._queueDir();
     fs.mkdirSync(directory, { recursive: true });
     return fs.readdirSync(directory)
-      .filter((name) => name.endsWith('.json'))
+      // Count and expire legacy .json files without uploading unbound data.
+      // The new extension also prevents an older app from replaying v2 files.
+      .filter(name => scope
+        ? name.startsWith(scope + '.') && name.endsWith('.queued')
+        : name.endsWith('.json') || name.endsWith('.queued'))
       .map((name) => path.join(directory, name));
   }
 
   _read(filePath) {
-    try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); }
+    try {
+      if (fs.statSync(filePath).size > MAX_PACKAGE_BYTES) return null;
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    }
     catch { return null; }
   }
 
@@ -95,8 +134,8 @@ class DiagnosticsService {
       stat: fs.statSync(filePath),
     }));
     for (const entry of entries) {
-      const occurredAt = Date.parse(entry.data?.occurredAt || '') || entry.stat.mtimeMs;
-      if (!entry.data || now - occurredAt > MAX_AGE_MS) this._remove(entry.filePath);
+      const occurredAt = Date.parse(entry.data?.occurredAt);
+      if (!Number.isFinite(occurredAt) || now - occurredAt > MAX_AGE_MS) this._remove(entry.filePath);
     }
     entries = this._queueFiles().map((filePath) => ({ filePath, stat: fs.statSync(filePath) }))
       .sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs);
@@ -175,16 +214,20 @@ class DiagnosticsService {
 
   async capture(trigger, featureData = {}) {
     if (!this.isEnabled()) return { skipped: 'consent_disabled' };
-    let envelope = this._buildEnvelope(trigger, featureData);
-    let serialized = JSON.stringify(envelope);
+    const scope = configStore.getQueueScope('diagnostics');
+    if (!scope) return { skipped: 'session_changed' };
+    this._cleanupQueue();
+    const envelope = this._buildEnvelope(trigger, featureData);
+    let serialized = JSON.stringify(envelope, null, 2) + '\n';
     while (Buffer.byteLength(serialized, 'utf8') > MAX_PACKAGE_BYTES && envelope.recentLogs.length > 0) {
       envelope.recentLogs.splice(0, Math.min(100, envelope.recentLogs.length));
-      serialized = JSON.stringify(envelope);
+      serialized = JSON.stringify(envelope, null, 2) + '\n';
     }
     if (Buffer.byteLength(serialized, 'utf8') > MAX_PACKAGE_BYTES) return { skipped: 'package_too_large' };
 
-    const duplicate = this._queueFiles().map((filePath) => ({ filePath, data: this._read(filePath) }))
-      .find((entry) => entry.data?.clientFingerprint === envelope.clientFingerprint
+    const duplicate = this._queueFiles(scope).map((filePath) => ({ filePath, data: this._read(filePath) }))
+      .find((entry) => entry.filePath !== this._flight?.uploading
+        && entry.data?.clientFingerprint === envelope.clientFingerprint
         && Date.now() - Date.parse(entry.data.lastOccurrenceAt || entry.data.occurredAt) < DEDUP_WINDOW_MS);
     if (duplicate) {
       duplicate.data.occurrences = Number(duplicate.data.occurrences || 1) + 1;
@@ -194,7 +237,7 @@ class DiagnosticsService {
       return { queued: true, deduplicated: true, reportId: duplicate.data.reportId };
     }
 
-    const filePath = path.join(this._queueDir(), `${envelope.reportId}.json`);
+    const filePath = path.join(this._queueDir(), `${scope}.${envelope.reportId}.queued`);
     atomicWriteJson(filePath, envelope, { backup: false });
     this._cleanupQueue();
     this.flush().catch(() => {});
@@ -203,32 +246,68 @@ class DiagnosticsService {
 
   async flush() {
     if (!this.isEnabled()) return { skipped: 'consent_disabled' };
-    if (this._flushPromise) return this._flushPromise;
-    this._flushPromise = this._flush().finally(() => { this._flushPromise = null; });
-    return this._flushPromise;
+    const credential = configStore.get('deviceKey') || configStore.get('authToken');
+    if (!credential || credential === 'local-test-token') return { skipped: 'no_credential' };
+    const scope = configStore.getQueueScope('diagnostics');
+    if (this._flight?.scope === scope) return this._flight.promise;
+    this._cleanupQueue();
+    if (!scope || !this._queueFiles(scope).length) return { sent: 0, pending: 0 };
+    if (this._flight) this.invalidateSession();
+    if (this._timer) clearTimeout(this._timer);
+    this._timer = null;
+    const flight = { scope, controller: new AbortController() };
+    this._flight = flight;
+    flight.promise = this._flush(credential, flight)
+      .finally(() => {
+        if (this._flight !== flight) return;
+        this._flight = null;
+        this._scheduleRetry(scope);
+      });
+    return flight.promise;
   }
 
-  async _flush() {
-    const credential = configStore.get('deviceKey') || configStore.get('authToken');
-    if (!credential) return { skipped: 'no_credential' };
-    const capabilities = await apiService.getDiagnosticsCapabilities();
-    if (!capabilities?.diagnosticsUpload || capabilities.diagnosticSchemaVersionMax < 1) {
+  async _flush(credential, flight) {
+    const { scope, controller: { signal } } = flight;
+    const sameSession = captureSession(configStore);
+    const active = () => !signal.aborted && this.isEnabled() && sameSession()
+      && configStore.getQueueScope('diagnostics') === scope;
+    const capabilities = await apiService.getDiagnosticsCapabilities(signal);
+    if (!active()) return { skipped: 'session_changed' };
+    if (capabilities?.diagnosticsUpload !== true
+      || !Number.isInteger(capabilities.diagnosticSchemaVersionMax)
+      || capabilities.diagnosticSchemaVersionMax < DIAGNOSTIC_SCHEMA_VERSION
+      || (capabilities.diagnosticSchemaVersionMin !== undefined
+        && (!Number.isInteger(capabilities.diagnosticSchemaVersionMin)
+          || capabilities.diagnosticSchemaVersionMin > DIAGNOSTIC_SCHEMA_VERSION))) {
       return { skipped: 'server_unsupported' };
     }
     let sent = 0;
-    for (const filePath of this._queueFiles()) {
+    for (const filePath of this._queueFiles(scope)) {
+      if (!active()) break;
       const report = this._read(filePath);
-      if (!report) { this._remove(filePath); continue; }
+      const age = Date.now() - Date.parse(report?.occurredAt);
+      if (!Number.isFinite(age) || age > MAX_AGE_MS) {
+        this._remove(filePath);
+        continue;
+      }
+      if (report.consentPolicyVersion !== CONSENT_POLICY_VERSION
+        || report.diagnosticSchemaVersion !== DIAGNOSTIC_SCHEMA_VERSION
+        || path.basename(filePath) !== scope + '.' + report.reportId + '.queued'
+        || Buffer.byteLength(JSON.stringify(report)) > MAX_PACKAGE_BYTES) continue;
+      flight.uploading = filePath;
       try {
-        await apiService.uploadDiagnosticReport(credential, redactDiagnostics(report));
+        const receipt = await apiService.uploadDiagnosticReport(credential, redactDiagnostics(report), signal);
+        if (!active()) break;
+        if (!acknowledged(receipt, 'reportId', report.reportId)) continue;
         this._remove(filePath);
         sent += 1;
       } catch {
-        // Upload is isolated from every core feature; keep the package for a later attempt.
+        // Core features never depend on diagnostics availability.
+      } finally {
+        flight.uploading = null;
       }
     }
-    this._cleanupQueue();
-    return { sent, pending: this._queueFiles().length };
+    return { sent, pending: this._queueFiles(scope).length };
   }
 }
 

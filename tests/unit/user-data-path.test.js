@@ -113,6 +113,23 @@ describe('user data path compatibility', () => {
     assert.deepEqual(readConfig(appDataDir, PACKAGED_USER_DATA_DIR), { deviceKey: 'old-key' });
   });
 
+  it('preserves an existing target even when the initial existence check misses it', () => {
+    const appDataDir = makeTempAppData();
+    const target = path.join(appDataDir, PACKAGED_USER_DATA_DIR, 'neko-config.json');
+    writeConfig(appDataDir, PACKAGED_USER_DATA_DIR, { privacyRules: ['Private.exe'] });
+    writeConfig(appDataDir, 'Neko Status', { privacyRules: [] });
+    const result = configureUserDataPath({
+      app: createApp(appDataDir),
+      fsImpl: {
+        existsSync: file => file !== target && fs.existsSync(file),
+        mkdirSync: fs.mkdirSync,
+        copyFileSync: fs.copyFileSync,
+      },
+    });
+    assert.equal(result.migration.copied, false);
+    assert.deepEqual(readConfig(appDataDir, PACKAGED_USER_DATA_DIR), { privacyRules: ['Private.exe'] });
+  });
+
   it('keeps dev runtime config separate from packaged config', () => {
     const appDataDir = makeTempAppData();
     const app = createApp(appDataDir);

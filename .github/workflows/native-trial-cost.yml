@@ -1,0 +1,61 @@
+name: Windows Native trial cost
+on:
+  push:
+    branches: [rewrite-v2]
+    paths:
+      - '.github/workflows/native-trial-cost.yml'
+      - 'scripts/performance/trial/plan.json'
+
+permissions:
+  contents: read
+concurrency:
+  group: native-trial-cost-rewrite-v2
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Check the disposable worker and offline fixtures
+        run: |
+          . ./scripts/performance/interaction/Probe.ps1
+          Assert-NekoInteractionHost
+          node --test scripts/performance/trial/report.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/performance/trial/Test-Trial.ps1
+      - uses: actions/cache/restore@v5
+        with:
+          path: native/desktop/target
+          key: series-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+          restore-keys: |
+            compare-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+      - name: Build the uninstrumented native release
+        run: cargo build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native
+      - name: Measure the preflight and nine isolated windows on one host
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/trial/Run.ps1
+      - name: Verify evidence and compare paired rounds
+        run: node scripts/performance/trial/report.mjs dist/trial
+      - name: Show verified results and coverage
+        if: always() && hashFiles('dist/trial/summary.md') != ''
+        run: Get-Content -LiteralPath dist/trial/summary.md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-trial-cost
+          path: |
+            dist/trial/trial.jsonl
+            dist/trial/summary.json
+            dist/trial/summary.md
+          if-no-files-found: warn
+          retention-days: 7

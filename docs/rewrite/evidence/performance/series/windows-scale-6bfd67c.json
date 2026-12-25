@@ -1,0 +1,223 @@
+[
+  {
+    "scale": 1,
+    "stage": "passed",
+    "scroll": {
+      "pair": 267,
+      "scope": 432,
+      "home": 0
+    },
+    "initial": {
+      "area": [
+        1024,
+        720
+      ],
+      "displayScale": 1,
+      "outer": [
+        360,
+        440
+      ],
+      "client": [
+        344,
+        401
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1,
+      "css": [
+        344,
+        401
+      ]
+    },
+    "released": false,
+    "restored": {
+      "area": [
+        1024,
+        720
+      ],
+      "displayScale": 1,
+      "outer": [
+        360,
+        440
+      ],
+      "client": [
+        344,
+        401
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1,
+      "css": [
+        344,
+        401
+      ]
+    },
+    "confirmed": 1
+  },
+  {
+    "scale": 1.25,
+    "stage": "passed",
+    "scroll": {
+      "pair": 258,
+      "scope": 400,
+      "home": 0
+    },
+    "initial": {
+      "area": [
+        820,
+        576
+      ],
+      "displayScale": 1.25,
+      "outer": [
+        362,
+        441
+      ],
+      "client": [
+        348,
+        410
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1.25,
+      "css": [
+        348,
+        410
+      ]
+    },
+    "released": false,
+    "restored": {
+      "area": [
+        820,
+        576
+      ],
+      "displayScale": 1.25,
+      "outer": [
+        363,
+        442
+      ],
+      "client": [
+        350,
+        411
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1.25,
+      "css": [
+        350,
+        411
+      ]
+    },
+    "confirmed": 1
+  },
+  {
+    "scale": 1.5,
+    "stage": "passed",
+    "scroll": {
+      "pair": 253,
+      "scope": 395,
+      "home": 0
+    },
+    "initial": {
+      "area": [
+        683,
+        480
+      ],
+      "displayScale": 1.5,
+      "outer": [
+        361,
+        440
+      ],
+      "client": [
+        350,
+        414
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1.5,
+      "css": [
+        350,
+        414
+      ]
+    },
+    "released": false,
+    "restored": {
+      "area": [
+        683,
+        480
+      ],
+      "displayScale": 1.5,
+      "outer": [
+        362,
+        440
+      ],
+      "client": [
+        351,
+        414
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 1.5,
+      "css": [
+        351,
+        414
+      ]
+    },
+    "confirmed": 1
+  },
+  {
+    "scale": 2,
+    "stage": "passed",
+    "scroll": {
+      "pair": 327,
+      "scope": 470,
+      "home": 49
+    },
+    "initial": {
+      "area": [
+        512,
+        360
+      ],
+      "displayScale": 2,
+      "outer": [
+        360,
+        361
+      ],
+      "client": [
+        352,
+        341
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 2,
+      "css": [
+        352,
+        341
+      ]
+    },
+    "released": true,
+    "releaseMs": 20020,
+    "restored": {
+      "area": [
+        512,
+        360
+      ],
+      "displayScale": 2,
+      "outer": [
+        360,
+        360
+      ],
+      "client": [
+        352,
+        341
+      ],
+      "visible": true,
+      "zoom": 1,
+      "dpr": 2,
+      "css": [
+        352,
+        341
+      ]
+    },
+    "confirmed": 3
+  }
+]

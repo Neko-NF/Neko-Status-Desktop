@@ -1,0 +1,283 @@
+{
+  "source": "https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51678908356/job/159749945051",
+  "revision": "1307d03065d8e952b26a904f432f16d77d907251",
+  "layout": {
+    "window": "visible",
+    "accessibility": "AccessKit",
+    "theme": "dark",
+    "escape": "back-and-hide",
+    "editing": "synthetic-cjk",
+    "password": "tab-and-role",
+    "focus": "restored",
+    "geometry": [
+      {
+        "phase": "initial",
+        "requestedDip": [
+          520,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          520,
+          681
+        ],
+        "framePx": [
+          536,
+          720
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": true
+      },
+      {
+        "phase": "layout",
+        "requestedDip": [
+          344,
+          401
+        ],
+        "dpi": 96,
+        "clientPx": [
+          344,
+          401
+        ],
+        "framePx": [
+          360,
+          440
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": true
+      },
+      {
+        "phase": "afterMinimize",
+        "requestedDip": [
+          344,
+          401
+        ],
+        "dpi": 96,
+        "clientPx": [
+          344,
+          401
+        ],
+        "framePx": [
+          360,
+          440
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": true
+      },
+      {
+        "phase": "maximized",
+        "requestedDip": [
+          344,
+          401
+        ],
+        "dpi": 96,
+        "clientPx": [
+          1024,
+          697
+        ],
+        "framePx": [
+          1040,
+          736
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": true,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": false
+      },
+      {
+        "phase": "afterMaximize",
+        "requestedDip": [
+          344,
+          401
+        ],
+        "dpi": 96,
+        "clientPx": [
+          344,
+          401
+        ],
+        "framePx": [
+          360,
+          440
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": true
+      },
+      {
+        "phase": "layout",
+        "requestedDip": [
+          960,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          960,
+          716
+        ],
+        "framePx": [
+          976,
+          755
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": true,
+        "clientInWorkArea": true,
+        "frameInWorkArea": false
+      },
+      {
+        "phase": "layout",
+        "requestedDip": [
+          520,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          520,
+          716
+        ],
+        "framePx": [
+          536,
+          755
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": true,
+        "clientInWorkArea": true,
+        "frameInWorkArea": false
+      },
+      {
+        "phase": "quickReturn",
+        "requestedDip": [
+          520,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          520,
+          716
+        ],
+        "framePx": [
+          536,
+          755
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": true,
+        "clientInWorkArea": true,
+        "frameInWorkArea": false
+      },
+      {
+        "phase": "beforeRelease",
+        "requestedDip": [
+          960,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          960,
+          716
+        ],
+        "framePx": [
+          976,
+          755
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": true,
+        "clientInWorkArea": true,
+        "frameInWorkArea": false
+      },
+      {
+        "phase": "rebuilt",
+        "requestedDip": [
+          960,
+          716
+        ],
+        "dpi": 96,
+        "clientPx": [
+          960,
+          681
+        ],
+        "framePx": [
+          976,
+          720
+        ],
+        "workPx": [
+          1024,
+          720
+        ],
+        "maximized": false,
+        "constrained": false,
+        "clientInWorkArea": true,
+        "frameInWorkArea": true
+      }
+    ],
+    "history": "header-and-rail",
+    "keyboard": "trial-tab-enter",
+    "minimize": "pairing-retired",
+    "maximize": "size-restored",
+    "migration": "stale-rejected-backup-reviewed-merged",
+    "migrationConnections": 0,
+    "activation": "restored",
+    "rebuild": "observed",
+    "sharing": "off",
+    "exit": "clean"
+  },
+  "sharing": {
+    "paused": {
+      "validations": 6,
+      "reports": 4,
+      "confirmed": 3,
+      "images": 0,
+      "exits": 0,
+      "retryMs": 69
+    },
+    "active": {
+      "validations": 2,
+      "reports": 1,
+      "confirmed": 1,
+      "images": 0,
+      "exits": 1,
+      "retryMs": 0
+    }
+  }
+}

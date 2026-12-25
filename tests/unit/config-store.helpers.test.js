@@ -59,14 +59,18 @@ test('mergeDefaults repairs legacy API port copied from RTMP port', () => {
   assert.equal(merged.streamConfig.srsApiPort, DEFAULT_SRS_API_PORT);
 });
 
-test('mergeDefaults disables legacy incognito mode on startup', () => {
+test('mergeDefaults keeps legacy privacy controls across restart', () => {
   const merged = mergeDefaults({
     enableIncognito: true,
     incognitoScope: 'both',
     privacyRules: ['Code.exe'],
   });
 
-  assert.equal(merged.enableIncognito, false);
+  assert.equal(merged.enableIncognito, true);
+  assert.equal(mergeDefaults({}).enableIncognito, false);
+  const malformed = mergeDefaults({ enableIncognito: true, incognitoScope: 'invalid', enableScreenshot: true });
+  assert.equal(malformed.enableScreenshot, false);
+  assert.equal(malformed.incognitoScope, 'both');
   assert.equal(merged.incognitoScope, 'both');
   assert.deepEqual(merged.privacyRules, ['Code.exe']);
 });

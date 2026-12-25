@@ -1,0 +1,22 @@
+{
+  "productName": "Neko Next Tauri",
+  "version": "../../../client/version.json",
+  "identifier": "com.koirin.neko.next.tauri",
+  "build": {
+    "frontendDist": "../../../dist/next/web"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "freezePrototype": true,
+      "capabilities": ["desktop-view"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "NF Team",
+    "icon": ["../../../client/assets/neko.ico", "../../../client/assets/neko.png"]
+  }
+}

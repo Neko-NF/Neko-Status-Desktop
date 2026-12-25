@@ -1,0 +1,94 @@
+name: Disposable desktop comparison
+
+# Explicit benchmark changes on the development branch only. Do not spend
+# multiple hosted hours on every edit to the application or documentation.
+on:
+  push:
+    branches: [rewrite-v2]
+    paths:
+      - 'scripts/performance/hosted/**'
+      - 'scripts/performance/ProcessCounters.ps1'
+      - 'scripts/performance/ProcessTree.ps1'
+      - '.github/workflows/desktop-comparison.yml'
+
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  default:
+    name: Windows · same runner, local only
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Validate aggregation and the measurement harness
+        run: |
+          ./scripts/performance/hosted/Test-Hosted.ps1
+          node --test scripts/performance/hosted/report.test.mjs
+      - name: Check raw Windows counter availability on the runner
+        run: ./scripts/performance/hosted/Test-Counters.ps1
+      - run: npm ci
+      - name: Package the Electron comparison build without publishing
+        run: npm run build:next:zip
+      - name: Check plain Electron startup without a debugger
+        run: ./scripts/performance/hosted/Test-Electron.ps1 -Binary dist/electron-next/win-unpacked/NekoNextElectron.exe
+      - name: Select the stable MSVC toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+          rustc --version --verbose
+      - uses: actions/cache/restore@v5
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: compare-web-v1-${{ hashFiles('native/desktop/tauri/Cargo.lock') }}
+      - name: Build the release-mode WebView2 client
+        run: cargo build --locked --release --manifest-path native/desktop/tauri/Cargo.toml
+      - uses: actions/cache/save@v5
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/restore@v5
+        id: native-cache
+        with:
+          path: native/desktop/target
+          key: compare-native-v1-${{ hashFiles('native/desktop/Cargo.lock') }}
+      - name: Build the release-mode Rust client
+        run: cargo build --locked --release --manifest-path native/desktop/Cargo.toml -p neko-native
+      - uses: actions/cache/save@v5
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: native/desktop/target
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Compare isolated defaults on this host
+        run: |
+          ./scripts/performance/hosted/Compare.ps1 -Tauri native/desktop/tauri/target/release/NekoNextTauri.exe -Native native/desktop/target/release/NekoNextNative.exe -Electron dist/electron-next/win-unpacked/NekoNextElectron.exe -Results dist/hosted
+      - name: Summarize completed measurements
+        if: always() && hashFiles('dist/hosted/summary.md') != ''
+        run: Get-Content -LiteralPath dist/hosted/summary.md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: default-windows-measurements
+          path: |
+            dist/hosted/ticks.jsonl
+            dist/hosted/summary.md
+            dist/hosted/summary.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,21 +1,45 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { TextDecoder } = require('node:util');
 
-function parseJsonFile(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf8');
+function parseJsonBytes(bytes) {
+  const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const value = JSON.parse(raw);
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('config root must be a JSON object');
+    throw new SyntaxError('config root must be a JSON object');
   }
   return value;
 }
 
-function isolateCorruptFile(filePath, suffix) {
-  if (!fs.existsSync(filePath)) return null;
-  const isolatedPath = `${filePath}.corrupt-${suffix}`;
-  fs.renameSync(filePath, isolatedPath);
-  return isolatedPath;
+function parseJsonFile(filePath) {
+  return parseJsonBytes(fs.readFileSync(filePath));
+}
+
+// existsSync also returns false for some permission errors. Only ENOENT
+// establishes absence, and only malformed content permits quarantine.
+function readCandidate(filePath) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(filePath);
+  } catch (error) {
+    return { state: error?.code === 'ENOENT' ? 'missing' : 'unreadable' };
+  }
+  try {
+    return { state: 'valid', value: parseJsonBytes(bytes) };
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') {
+      return { state: 'corrupt' };
+    }
+    return { state: 'unreadable' };
+  }
+}
+
+function unreadable() {
+  return {
+    value: null, source: 'unreadable', isolated: [],
+    warning: '设置暂时无法读取，原文件已保留。请检查权限或稍后重开。',
+  };
 }
 
 function atomicWriteJson(filePath, value, { backup = true } = {}) {
@@ -33,13 +57,11 @@ function atomicWriteJson(filePath, value, { backup = true } = {}) {
     if (JSON.stringify(verified) !== JSON.stringify(value)) {
       throw new Error('temporary config verification failed');
     }
-    if (backup && fs.existsSync(filePath)) {
-      try {
-        parseJsonFile(filePath);
-        fs.copyFileSync(filePath, `${filePath}.bak`);
-      } catch {
-        // A corrupt primary must never replace a known-good backup.
-      }
+    if (backup) {
+      const previous = readCandidate(filePath);
+      if (previous.state === 'unreadable') throw new Error('cannot read previous configuration');
+      // A corrupt primary must never replace a known-good backup.
+      if (previous.state === 'valid') fs.copyFileSync(filePath, `${filePath}.bak`);
     }
     fs.renameSync(temporaryPath, filePath);
     return true;
@@ -48,48 +70,40 @@ function atomicWriteJson(filePath, value, { backup = true } = {}) {
   }
 }
 
-function readResilientJson(filePath) {
+function readResilientJson(filePath, { restore = true } = {}) {
   const backupPath = `${filePath}.bak`;
-  const primaryExists = fs.existsSync(filePath);
-  const backupExists = fs.existsSync(backupPath);
-  try {
-    return { value: parseJsonFile(filePath), source: 'primary', warning: null, isolated: [] };
-  } catch (primaryError) {
+  const primary = readCandidate(filePath);
+  if (primary.state === 'valid') {
+    return { value: primary.value, source: 'primary', warning: null, isolated: [] };
+  }
+  if (primary.state === 'unreadable') return unreadable();
+
+  const backup = readCandidate(backupPath);
+  if (backup.state === 'unreadable') return unreadable();
+  if (backup.state === 'valid') {
+    if (restore) {
+      try { atomicWriteJson(filePath, backup.value, { backup: false }); }
+      catch { return unreadable(); }
+    }
+    return { value: backup.value, source: 'backup', warning: '主配置缺失或损坏，已从备份恢复', isolated: [] };
+  }
+  if (primary.state === 'missing' && backup.state === 'missing') {
+    return { value: null, source: 'missing', warning: null, isolated: [] };
+  }
+
+  const suffix = `${Date.now()}-${process.pid}`;
+  const isolated = [];
+  for (const [file, candidate] of [[filePath, primary], [backupPath, backup]]) {
+    if (candidate.state !== 'corrupt') continue;
+    const target = `${file}.corrupt-${suffix}`;
     try {
-      const value = parseJsonFile(backupPath);
-      atomicWriteJson(filePath, value, { backup: false });
-      return {
-        value,
-        source: 'backup',
-        warning: `主配置损坏，已从备份恢复：${primaryError.message}`,
-        isolated: [],
-      };
-    } catch (backupError) {
-      if (!primaryExists && !backupExists) {
-        return { value: null, source: 'missing', warning: null, isolated: [] };
-      }
-      const suffix = `${Date.now()}-${process.pid}`;
-      const isolated = [];
-      try {
-        const primary = isolateCorruptFile(filePath, suffix);
-        if (primary) isolated.push(primary);
-      } catch (error) {
-        isolated.push(`隔离主配置失败：${error.message}`);
-      }
-      try {
-        const backup = isolateCorruptFile(backupPath, suffix);
-        if (backup) isolated.push(backup);
-      } catch (error) {
-        isolated.push(`隔离备份失败：${error.message}`);
-      }
-      return {
-        value: null,
-        source: 'corrupt',
-        warning: `主配置和备份均损坏，已停止自动覆盖。主文件：${primaryError.message}；备份：${backupError.message}`,
-        isolated,
-      };
+      fs.renameSync(file, target);
+      isolated.push(target);
+    } catch {
+      return unreadable();
     }
   }
+  return { value: null, source: 'corrupt', warning: '配置已损坏，没有可用备份', isolated };
 }
 
 module.exports = {

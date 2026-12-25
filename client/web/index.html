@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+  <title>Neko Next</title>
+  <link rel="stylesheet" href="./app.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div id="root">
+    <main id="surface" aria-label="Neko">
+      <div id="starting" role="status">正在读取本机状态…</div>
+    </main>
+    <div id="message" role="alert" hidden></div>
+  </div>
+  <div class="sr" id="announce" role="status"></div>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "target": "x86_64-pc-windows-gnu",
+  "fixture": "disposable-wine",
+  "bootstrap": "local-mingw-zlib",
+  "passed": [
+    "startup-registered",
+    "other-process-blocked",
+    "legacy-login-detected",
+    "startup-removed-and-mutex-reclaimed",
+    "hive-clean"
+  ]
+}

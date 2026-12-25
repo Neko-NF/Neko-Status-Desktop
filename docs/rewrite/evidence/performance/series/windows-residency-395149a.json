@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "revision": "83cee197684c29426caf25027d8ded4d54797259",
+  "headRevision": "395149a6875ef7ff6b5f3f9da8942f4ba942b09b",
+  "asarSha256": "07c628930a32416e084114e19d3d73be3aafd41e3f83a363460ed2cc1172cf01",
+  "windows": "10.0.26100",
+  "logical": 4,
+  "durationMs": 60000,
+  "periodMs": 1000,
+  "rendererTicks": 0,
+  "windowStillClosed": true,
+  "fixture": {
+    "reportIntervalMs": 5000,
+    "eventWindowMs": 60071,
+    "maxGapMs": 5079,
+    "expected": 12,
+    "reports": 12,
+    "confirmed": 12,
+    "images": 0,
+    "exits": 0
+  },
+  "checks": {
+    "coverage": true,
+    "windowRelease": true,
+    "workload": true
+  },
+  "sample": {
+    "qualified": true,
+    "used": 61,
+    "planned": 61,
+    "observed": 61,
+    "elapsedMs": 60014,
+    "maxGapMs": 1018,
+    "cpuCoverage": 0.9998683149054375,
+    "cpuMs": 59992.09889,
+    "cpuIntervals": 60,
+    "warnings": [],
+    "privateWsMedianPairBytes": [
+      54824960,
+      54824960
+    ],
+    "privateWsMiB": {
+      "median": 52.28516,
+      "p95": 53.61719,
+      "peak": 56.45703,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null
+    },
+    "privateBytesMiB": {
+      "median": 115.77344,
+      "p95": 117.19922,
+      "peak": 120.76563,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null
+    },
+    "threads": {
+      "median": 85,
+      "p95": 88,
+      "peak": 90,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null
+    },
+    "handles": {
+      "median": 1617,
+      "p95": 1629,
+      "peak": 1631,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null
+    },
+    "processes": {
+      "median": 3,
+      "p95": 3,
+      "peak": 3,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null
+    },
+    "cpuPct": {
+      "median": 0,
+      "p95": 0.39599,
+      "peak": 1.57363,
+      "first5m": null,
+      "last5m": null,
+      "delta5m": null,
+      "slopePerHour": null,
+      "mean": 0.12362
+    }
+  },
+  "limits": [
+    "One packaged Electron session with Playwright attached. No comparison or long-term trend.",
+    "PerfProc CPU is a percentage of total machine capacity. Short-lived children and peaks may be missed.",
+    "Loopback confirmations count server acceptance only. They do not establish client receipt."
+  ]
+}

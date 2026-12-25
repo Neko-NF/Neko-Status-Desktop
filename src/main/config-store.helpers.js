@@ -157,7 +157,15 @@ function mergeDefaults(data = {}) {
     merged.enableExperimentalCurveLoaders = false;
     merged.uiAppearanceProfile = 'classic';
   }
-  merged.enableIncognito = false;
+  // A restart must not re-enable an unprotected screen while restoring capture.
+  merged.enableIncognito = data.enableIncognito === true;
+  merged.enableScreenshot = data.enableScreenshot === true;
+  if ((data.enableIncognito !== undefined && typeof data.enableIncognito !== 'boolean')
+      || (merged.enableIncognito && !['both', 'title', 'screenshot'].includes(data.incognitoScope))) {
+    merged.enableIncognito = true;
+    merged.incognitoScope = 'both';
+    merged.enableScreenshot = false;
+  }
 
   const streamConfig = merged.streamConfig || {};
   const srsHost = String(streamConfig.srsHost || '').trim().toLowerCase();

@@ -1,0 +1,107 @@
+name: Windows Electron measurement
+
+on:
+  push:
+    branches: [rewrite-v2]
+    paths: ['scripts/performance/electron/plan.json']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      modes: ${{ steps.select.outputs.modes }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: select
+        name: Select fixed sessions
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync('scripts/performance/electron/plan.json', 'utf8'));
+          const modes = new Map([['Probe',['Probe']], ['Environment',['Environment']], ['Long',['Full','Soak']]]).get(plan.stage);
+          if (!modes || Object.keys(plan).length !== 2 || !Number.isSafeInteger(plan.attempt) || plan.attempt < 1) {
+            throw new Error('Invalid measurement plan');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'modes=' + JSON.stringify(modes) + '\n');
+          NODE
+  measure:
+    needs: plan
+    name: Windows · ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(needs.plan.outputs.modes) }}
+    runs-on: ${{ matrix.mode == 'Environment' && 'windows-2022' || 'windows-latest' }}
+    timeout-minutes: ${{ (matrix.mode == 'Full' || matrix.mode == 'Soak') && 260 || 20 }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NEKO_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: matrix.mode != 'Environment'
+        with:
+          persist-credentials: false
+          ref: 83349259253ccdaaab290e7cbca887b918c30f71
+          path: dist/reference
+      - uses: actions/setup-node@v6
+        id: node
+        with:
+          node-version: 22
+      - name: Verify pinned inputs and process counters
+        if: matrix.mode != 'Environment'
+        run: |
+          node scripts/performance/baseline/prepare.mjs --check dist/reference
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/performance/hosted/Test-Counters.ps1
+      - run: npm ci
+        if: matrix.mode != 'Environment'
+      - run: npm ci
+        if: matrix.mode != 'Environment'
+        working-directory: dist/reference
+      - name: Package the isolated reference
+        if: matrix.mode != 'Environment'
+        run: node scripts/performance/baseline/prepare.mjs dist/reference
+      - name: Build Electron ZIP
+        if: matrix.mode == 'Probe'
+        run: npm run build:next:zip
+      - name: Build the two window policies without test instrumentation
+        if: matrix.mode == 'Full' || matrix.mode == 'Soak'
+        run: npm run compare:next:windows
+      - name: Observe isolated sessions serially on this worker
+        id: measure
+        if: matrix.mode != 'Environment'
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/electron/Probe.ps1 -Mode $env:NEKO_MODE
+      - name: Check each session including unsuccessful runs
+        if: always() && steps.measure.outcome != 'skipped'
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'neko-electron-measure'
+          if ($env:NEKO_MODE -eq 'Probe') {
+            node scripts/performance/electron/summary.mjs $output
+          } else {
+            node scripts/performance/electron/long.mjs $output $env:NEKO_MODE
+          }
+      - name: Observe PowerShell command discovery separately
+        id: environment
+        if: "!cancelled() && steps.node.outcome == 'success' && (matrix.mode == 'Environment' || steps.measure.outcome != 'skipped')"
+        run: pwsh -NoProfile -NonInteractive -File scripts/performance/electron/Environment.ps1
+      - uses: actions/upload-artifact@v4
+        if: always() && (steps.measure.outcome != 'skipped' || steps.environment.outcome != 'skipped')
+        with:
+          name: ${{ (matrix.mode == 'Full' || matrix.mode == 'Soak') && format('electron-{0}', matrix.mode) || 'electron-probe' }}
+          path: |
+            ${{ runner.temp }}/neko-electron-measure/series.jsonl
+            ${{ runner.temp }}/neko-electron-measure/metadata.json
+            ${{ runner.temp }}/neko-electron-measure/summary.json
+            ${{ runner.temp }}/neko-electron-measure/summary.md
+            ${{ runner.temp }}/neko-electron-measure/environment.json
+          if-no-files-found: warn
+          retention-days: 14

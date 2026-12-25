@@ -1,0 +1,92 @@
+{
+  "accesskit 0.24.1": {
+    "ref": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+    "origin": "https://github.com/AccessKit/accesskit/blob/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/LICENSE-APACHE",
+    "file": "accesskit.txt"
+  },
+  "accesskit_consumer 0.35.0": {
+    "ref": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+    "origin": "https://github.com/AccessKit/accesskit/blob/1bbcf100942bac96c2c3a4a91cb67b0b20201a24/LICENSE-APACHE",
+    "file": "accesskit.txt"
+  },
+  "accesskit_windows 0.32.1": {
+    "ref": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+    "origin": "https://github.com/AccessKit/accesskit/blob/1bbcf100942bac96c2c3a4a91cb67b0b20201a24/LICENSE-APACHE",
+    "file": "accesskit.txt"
+  },
+  "accesskit_winit 0.32.2": {
+    "ref": "1bbcf100942bac96c2c3a4a91cb67b0b20201a24",
+    "origin": "https://github.com/AccessKit/accesskit/blob/1bbcf100942bac96c2c3a4a91cb67b0b20201a24/LICENSE-APACHE",
+    "file": "accesskit.txt"
+  },
+  "clipboard-win 5.5.1": {
+    "ref": "f5c82a7986ab40b61fc11969cdc10a243e73c175",
+    "origin": "https://github.com/DoumanAsh/clipboard-win/blob/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE",
+    "file": "clipboard-win.txt"
+  },
+  "constify 0.0.1": {
+    "ref": "d17cbcdb2bf4e853543c4c7db61c9d4e2f2233a4",
+    "origin": "https://github.com/DGriffin91/egui_software_backend/blob/d17cbcdb2bf4e853543c4c7db61c9d4e2f2233a4/LICENSE-MIT",
+    "file": "egui_software_backend.txt"
+  },
+  "ecolor 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "egui 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "egui-winit 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "emath 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "epaint 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "epaint_default_fonts 0.34.3": {
+    "ref": "65cb282a198d2dd72b6ca2346cc73eba45b7a830",
+    "origin": "https://github.com/emilk/egui/blob/65cb282a198d2dd72b6ca2346cc73eba45b7a830/LICENSE-MIT",
+    "file": "egui.txt"
+  },
+  "profiling 1.0.18": {
+    "ref": "8271551172eb6fa4cba47369aedd93790c623df9",
+    "origin": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+    "file": "profiling.txt"
+  },
+  "alloc-stdlib 0.3.0": {
+    "ref": "0a81fd6928ea3b33c8cd484aa4575d50ffb98012",
+    "origin": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
+    "file": "rust-alloc-no-stdlib.txt"
+  },
+  "selectors 0.41.0": {
+    "ref": "34d25f741765a0bdb894f8271852e633299352d8",
+    "origin": "https://www.mozilla.org/MPL/2.0/",
+    "file": "MPL-2.0.txt"
+  },
+  "webview2-com 0.39.1": {
+    "ref": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+    "origin": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+    "file": "webview2-rs.txt"
+  },
+  "webview2-com-sys 0.39.1": {
+    "ref": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+    "origin": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
+    "file": "webview2-rs.txt"
+  },
+  "webview2-com-macros 0.8.1": {
+    "ref": "dffa41a8a46d3f5565eefbff2de57d38d399f158",
+    "origin": "https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE",
+    "file": "webview2-rs.txt"
+  }
+}

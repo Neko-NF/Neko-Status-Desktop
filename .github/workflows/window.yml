@@ -1,0 +1,114 @@
+name: Desktop interaction
+
+on:
+  pull_request:
+    paths:
+      - 'client/**'
+      - 'tests/next/**'
+      - 'scripts/next.mjs'
+      - 'scripts/walkthrough/**'
+      - 'scripts/electron-*.mjs'
+      - 'build/electron-v2.nsh'
+      - 'scripts/performance/hosted/**'
+      - 'scripts/performance/series/metrics.mjs'
+      - 'scripts/performance/ProcessCounters.ps1'
+      - 'scripts/performance/ProcessTree.ps1'
+      - 'scripts/windows-ffi.mjs'
+      - 'package*.json'
+      - '.github/workflows/window.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check the interactive Chinese UI
+        env:
+          CHROMIUM: /usr/bin/google-chrome
+        run: |
+          if ! fc-list :lang=zh | grep -q 'Noto Sans CJK'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y fonts-noto-cjk
+          fi
+          npm run test:visual:next
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-ui
+          path: dist/next-evidence/review/
+          retention-days: 7
+      - name: Bundle the offline preview from the same renderer
+        run: node scripts/walkthrough/build.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neko-electron-walkthrough
+          path: dist/walkthrough/Neko-Walkthrough.html
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-portable:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build both Electron v2 packages without publishing
+        id: build
+        run: npm run build
+      - name: Check ZIP, one minute without a window and 100–200 percent Electron scaling
+        env:
+          NEKO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run test:windows -- --residency --scale
+      - name: Verify per-user setup, upgrade and removal in this temporary account
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File tests/next/installation.ps1
+      - name: Check login settings and second-instance activation at 150 percent
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node tests/next/windows-startup.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neko-electron-windows-x64
+          path: |
+            dist/electron-next/NekoNext-Electron-*-win-x64.exe
+            dist/electron-next/NekoNext-Electron-*-win-x64.zip
+            dist/electron-next/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neko-electron-residency
+          path: dist/next-evidence/residency.json
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neko-electron-scale
+          path: ${{ runner.temp }}/neko-electron-scale.json
+          if-no-files-found: warn
+          retention-days: 14
