@@ -86,6 +86,9 @@ jobs:
           rustup component add rust-docs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path native/desktop/tauri/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The read-only package test uses the separate core workspace offline.
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path native/desktop/Cargo.toml
       - name: Build unsigned Windows review packages
         if: runner.os == 'Windows'
         run: python -B scripts/desktop-package/build.py --runtime tauri --exe native/desktop/tauri/target/release/NekoNextTauri.exe --out dist/desktop-package

@@ -440,6 +440,42 @@ fn visual_states_use_the_real_rasterizer() {
 }
 
 #[test]
+fn portable_results_cannot_offer_an_install_or_rollback() {
+    for (size, name) in [([520, 716], "manual-update"), ([344, 401], "manual-short")] {
+        let mut v = Viewport::new();
+        v.ctx.enable_accesskit();
+        v.state.windows = true;
+        v.state.isolated = false;
+        v.size = size;
+        v.state.stage = Stage::Paused;
+        v.state.update = Update {
+            phase: Phase::Manual,
+            version: Some("2.0.1".into()),
+            // Stale metadata must never make another copy's rollback accessible.
+            rollback: true,
+            issue: None,
+        };
+        v.desk.enter(Updates, &v.state);
+        v.capture(name);
+        assert!(v.at("检查更新").1);
+        let labels = format!("{:?}", v.tree);
+        assert!(labels.contains("可手动更新至便携版 2.0.1"));
+        for key in ["下载并验证", "准备安装", "回退到已验证的上一版本"] {
+            assert!(!v.desk.hits.iter().any(|(label, _, _)| label == key));
+            assert!(!labels.contains(key));
+        }
+        v.state.update.version = None;
+        v.idle();
+        let labels = format!("{:?}", v.tree);
+        assert!(labels.contains("未找到较新的匹配便携包"));
+        assert!(!labels.contains("2.0.1"));
+        v.desk.enter(Rollback, &v.state);
+        v.idle();
+        assert!(!v.at("确认并退出").1);
+    }
+}
+
+#[test]
 fn click_stop_is_a_direct_safe_command() {
     let mut v = Viewport::new();
     assert!(matches!(

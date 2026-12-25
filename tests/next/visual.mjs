@@ -171,6 +171,42 @@ async function pathChecks() {
   } finally { await context.close(); }
 }
 
+async function verifyPortableUpdate() {
+  for (const runtime of ['electron','tauri']) {
+    const {page:p,context,errors} = await render('first',{width:344,height:401});
+    try {
+      await p.evaluate(runtime=>window.scene.replace({runtime}),runtime);
+      await p.click('#preferences');
+      await p.click('#updates');
+      const change = (phase,version,rollback=true) => p.evaluate(update=>window.scene.replace({update}),
+        {phase,version,rollback,issue:null});
+      for (const version of ['2.0.1',null]) {
+        await change('manual',version);
+        await p.waitForSelector('#manual-update');
+        assert.equal(await p.innerText('#update-status'),version ? '可手动更新至便携版 2.0.1' : '未找到较新的匹配便携包');
+        assert.match(await p.innerText('#update-method'),/不会下载、安装或回退/);
+        assert.match(await p.innerText('#manual-update'),/不要覆盖原目录/);
+        assert.ok(await p.isVisible('#check'));
+        for (const id of ['download','install','rollback','rollback-note']) assert.ok(await p.isHidden('#'+id));
+        if (version && runtime==='electron') await p.screenshot({path:resolve(dir,'manual-update-web.png')});
+      }
+      await change('available','2.0.1');
+      assert.equal(await p.isVisible('#download'),runtime==='tauri');
+      await change('verified','2.0.1');
+      for (const id of ['install','rollback']) assert.equal(await p.isVisible('#'+id),runtime==='tauri');
+      if (runtime==='tauri') {
+        await p.click('#install');
+        assert.ok(await p.isEnabled('#execute'));
+        await change('manual','2.0.1');
+        assert.ok(await p.isDisabled('#execute'));
+      }
+      const ops=await p.evaluate(()=>window.scene.commands);
+      assert.ok(!ops.some(c=>['install','rollback','download'].includes(c)));
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
+}
+
 async function verifyLoginItem() {
   const lab = await render('startup-other',{width:344,height:401});
   try {
@@ -542,6 +578,7 @@ try {
   await pathChecks();
   await pairingChecks(render);
   await latencyChecks(render);
+  await verifyPortableUpdate();
   await verifyLoginItem();
   await verifyRuleDraft();
   await verifyShortTrial();

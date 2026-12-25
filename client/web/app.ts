@@ -16,7 +16,7 @@ import {
 import { button, checked, disabled, el, setButton, show, text, value } from './dom';
 import { home, journal, paintHome, paintJournal } from './home';
 import {
-  confirmChange, handoff, historyIntro, paintPreferences, paintUpdate, pairingInfo,
+  confirmChange, handoff, historyIntro, installerAction, paintPreferences, paintUpdate, pairingInfo,
   panel, preferences, shortcuts, updatePage,
 } from './panels';
 import { migrationPage, migrationPlan } from './migration';
@@ -277,7 +277,7 @@ function paint() {
     show('stopping-at',clock < s.until);
   }
   if (page === 'install' || page === 'rollback') {
-    disabled('execute',live || handingOff);
+    disabled('execute',live || handingOff || !installerAction(s,page));
     disabled('cancel',handingOff);
     disabled('back',handingOff);
     setButton('execute',handingOff ? '正在交接…' : '确认并退出');
@@ -587,8 +587,10 @@ async function choose(action: string, sender: HTMLButtonElement) {
   switch (action) {
     case 'back': case 'cancel': case 'cancel-pair': back(); break;
     case 'history': case 'all-history': move('history'); break;
-    case 'preferences': case 'keys': case 'updates': case 'pair': case 'import': case 'forget':
-    case 'install': case 'rollback': move(action); break;
+    case 'preferences': case 'keys': case 'updates': case 'pair': case 'import': case 'forget': move(action); break;
+    case 'install': case 'rollback':
+      if (page === 'updates' && installerAction(s,action)) move(action);
+      break;
     case 'primary-action': if (active(s.stage)) pause(); else begin(); break;
     case 'secondary': secondary(); break;
     case 'origin': {
@@ -602,11 +604,14 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'quick-pause': pause(); break;
     case 'resolve': move(s.storageBlocked ? 'preferences' : s.lockedCredential ? 'forget' :
       s.previous !== 'clear' || s.legacy === 'available' || s.legacy === 'damaged' ? 'import' : 'preferences'); break;
-    case 'exit': case 'hide': case 'retry': case 'download': await dispatch({kind:action}); break;
+    case 'exit': case 'hide': case 'retry': await dispatch({kind:action}); break;
+    case 'download':
+      if (page === 'updates' && installerAction(s,action)) await dispatch({kind:action});
+      break;
     case 'check': await dispatch({kind:'checkUpdate'}); break;
     case 'cancel-update': await dispatch({kind:'cancel'}); break;
     case 'execute':
-      if (handingOff || active(s.stage)) break;
+      if (handingOff || active(s.stage) || (page !== 'install' && page !== 'rollback') || !installerAction(s,page)) break;
       // The installer might already own the operation when an IPC times out.
       // Only a definite refusal restores the option to submit again.
       handingOff = true;

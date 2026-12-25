@@ -37,7 +37,7 @@ vocabulary! {
     Title { Off, Shared, Excluded, Unavailable, Retry, Locked }
     ImageResult { None, Stored, Failed, Unknown }
     Outcome { Pending, Confirmed, Unknown, Rejected }
-    Phase { Idle, Checking, Current, Available, Downloading, Verified, Failed }
+    Phase { Idle, Checking, Current, Manual, Available, Downloading, Verified, Failed }
     Example { Regular, Notes, Untitled, Private, Unavailable }
     Method { Login, Key }
     Item { Title, Screen, All }

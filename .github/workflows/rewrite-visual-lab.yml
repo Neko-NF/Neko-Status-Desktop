@@ -45,12 +45,6 @@ jobs:
           node scripts/next.mjs web
       - name: Render every reference including changed views
         run: node scripts/visual-review/check.mjs
-      - name: Inspect repeated trial rendering at rest
-        if: always()
-        run: |
-          python3 -B scripts/visual-review/lab-output.py web
-          python3 -B scripts/visual-review/lab-output.py web-small
-          node scripts/visual-review/check.mjs
       - name: Exercise preview controls, accessibility and the offline walkthrough
         if: always()
         run: |
@@ -71,7 +65,8 @@ jobs:
       - name: Inspect synthetic RGBA differences
         if: always()
         run: |
-          sha256sum dist/visual-review/run-*/trial-focus-*.png dist/next-evidence/review/trial-focus-*.png
+          python3 -B scripts/visual-review/lab-output.py web
+          python3 -B scripts/visual-review/lab-output.py web-small
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -101,6 +96,34 @@ jobs:
           node scripts/walkthrough/build.mjs
       - name: Open the single local HTML with a temporary profile
         run: xvfb-run -a node scripts/walkthrough/file-test.mjs
+  win-core:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/desktop
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/desktop/target
+          key: update-msvc-v1-${{ runner.os }}-${{ hashFiles('native/desktop/Cargo.lock') }}
+          restore-keys: update-msvc-v1-${{ runner.os }}-
+      - run: cargo clippy --locked -p neko-core --all-targets --all-features -- -D warnings
+      - run: cargo test --locked -p neko-core --all-targets
+        if: always()
+      - name: Validate the package script without running system actions
+        run: |
+          $path = (Resolve-Path ../../scripts/desktop-package/verify.ps1)
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw $errors[0] }
   native:
     runs-on: ubuntu-latest
     timeout-minutes: 25
