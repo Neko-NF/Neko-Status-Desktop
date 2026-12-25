@@ -65,15 +65,19 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build both Electron v2 packages without publishing
+        id: build
         run: npm run build
       - name: Check ZIP contents, launch real client and observe one minute without a window
         env:
           NEKO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: npm run test:windows -- --residency
       - name: Verify per-user setup, upgrade and removal in this temporary account
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File tests/next/installation.ps1
       - name: Check login settings and second-instance activation at 150 percent
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node tests/next/windows-startup.mjs
       - uses: actions/upload-artifact@v4
         with:

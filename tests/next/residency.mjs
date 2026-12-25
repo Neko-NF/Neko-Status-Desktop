@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { release, tmpdir } from 'node:os';
+import { release } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -44,11 +44,17 @@ async function observe(pid, service) {
         after = {...service.counts};
       }
     }
-    assert.ok(await exit === 0 && ticks.length);
   } catch {
     child.kill();
     await exit;
-    throw new Error('Windows residency collector did not complete.');
+    throw new Error('Invalid Windows residency stream after ' + ticks.length + ' points.');
+  }
+  const code = await exit;
+  if (code !== 0 || !ticks.length) {
+    const steps = {20:'runner',21:'modules',22:'extraction root',23:'owner',24:'session',
+      25:'processor count',26:'counter warm-up',27:'projection',28:'sampling'};
+    throw new Error('Windows residency collector stopped at ' + (steps[code] ?? 'launch or exit') +
+      ' (code ' + code + ', points ' + ticks.length + ').');
   }
   const counts = Object.fromEntries(counters.map(k => [k, after[k] - before[k]]));
   assert.ok(counters.every(k => Number.isSafeInteger(counts[k]) && counts[k] >= 0));
@@ -63,7 +69,7 @@ export async function measureResidency(app, service) {
   assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(service.origin));
   assert.ok(zip && isAbsolute(zip) && /^neko-zip-[A-Za-z0-9]{6}$/.test(basename(zip)));
   const root = await realpath(zip);
-  assert.ok(relative(await realpath(tmpdir()), root) === basename(zip));
+  assert.ok(relative(await realpath(process.env.RUNNER_TEMP), root) === basename(zip));
   for (const file of ['NekoNextElectron.exe', join('resources','app.asar')]) {
     assert.ok(relative(root, await realpath(join(root, file))) === file);
   }

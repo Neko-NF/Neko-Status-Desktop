@@ -39,7 +39,10 @@ async function inventory(dir, prefix = '') {
   return files.sort(([a],[b]) => a.localeCompare(b,'en'));
 }
 
-const scratch = await mkdtemp(join(tmpdir(),'neko-zip-'));
+// Use the runner-owned path rather than the account TEMP alias. Node,
+// Process.Path, CIM and GetTempPath may disagree on Windows short names.
+const base = process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? process.env.RUNNER_TEMP : tmpdir();
+const scratch = await mkdtemp(join(base,'neko-zip-'));
 try {
   await extract(join(output, expected[0]), {dir: scratch});
   const zip = await inventory(scratch);
