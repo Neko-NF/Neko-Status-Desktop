@@ -103,7 +103,7 @@
       mode, page, stage:s.stage, screen:s.scope.screen, title:s.scope.title,
       trial:document.querySelector('[data-action="example"][aria-pressed="true"]')?.dataset.value,
       theme:document.documentElement.dataset.theme, sharing:active(s.stage),
-      hasRules:!!document.querySelector('#rules bdi'),
+      excludesNotes:Array.from(document.querySelectorAll('#rules bdi')).some(el=>el.textContent==='Notes.exe'),
       recovered:s.stage === 'confirmed' && s.receipts[0]?.screen === 'retry',
     };
     const state = JSON.stringify(data);

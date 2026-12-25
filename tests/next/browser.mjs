@@ -12,9 +12,14 @@ export async function demoCode() {
     define:{NEKO_VERSION:JSON.stringify(version)}, format:'iife', minify:true });
   return result.outputFiles[0].text;
 }
-export async function launch() {
+export async function launch({fullRaster=false} = {}) {
   const engine = process.env.CHROMIUM || (process.platform === 'linux' ? '/usr/bin/chromium' : '');
-  const browser = await chromium.launch(engine ? {executablePath:engine} : {channel:'chrome'});
+  // Pixel-exact comparisons need one consistent raster path for rounded edges.
+  // Production, interaction and accessibility runs keep the browser defaults.
+  const browser = await chromium.launch({
+    ...(engine ? {executablePath:engine} : {channel:'chrome'}),
+    args: fullRaster ? ['--disable-partial-raster'] : [],
+  });
   const fixture = await demoCode();
   await mkdir(artifacts,{recursive:true});
   async function render(name, options = {}) {

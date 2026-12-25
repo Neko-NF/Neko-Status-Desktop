@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "client/web/trial.ts", "diagnostics": "none", "reason": "只绘制固定合成的窗口、轮廓和保护色块，不采集或上传用户内容。" },
+    { "source": "native/desktop/window/src/desk/scene.rs", "diagnostics": "none", "reason": "仅对静态合成图案进行命中测试和着色，不读取真实桌面或记录操作。" },
     { "source": "client/shared/trial.ts", "diagnostics": "none", "reason": "仅定义本地试算的合成窗口身份和静态标题，不读取或记录真实桌面。" },
     { "source": "client/shared/mosaic.ts", "diagnostics": "none", "reason": "仅在内存计算保护图色块，不记录像素或生成诊断数据。" },
     { "source": "client/web/credentials.ts", "diagnostics": "none", "reason": "配对表单只在内存核对当前地址与账号，目标变更立即清空受影响输入和记住选择，不记录字段或交互。" },

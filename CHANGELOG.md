@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 在合成桌面点选编辑器、便笺和阅读器，区分无标题与未识别，明确排除名单的采用与放弃。
+
 - 为旧版启动项交接补上浅色与深色断网提示断言。
 
 - 把已发布旧版可能延迟上报的风险写入交接页、安装引导及包内说明，校准配对移除入口，开发验证分支排除镜像联动。

@@ -32,36 +32,71 @@ function cells(image: Buffer) {
   return rows.filter((_, index) => index % 49 !== 0);
 }
 
-test('the browser shows the exact synthetic desktop and all 160 production-protected cells', () => {
-  const d = draft(state, true);
-  const markup = simulator(d, false, false, state);
-  assert.doesNotMatch(markup, /class="mosaic"|<img|data:image/); // pending until the host decision
-  assert.match(markup, /class="fake-screen" viewBox="0 0 160 100"/);
-  const pattern = /<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="rgb\((\d+),(\d+),(\d+)\)"\/>/g;
-  const rects = (svg: string) => [...svg.matchAll(pattern)].map(match => match.slice(1).map(Number));
-  const rendered = rects(markup);
-  assert.deepEqual(rendered, layers);
-  const pixels = Buffer.alloc(160 * 100 * 4);
-  for (const layer of rendered) {
-    const [x,y,w,h,r,g,b] = layer as [number,number,number,number,number,number,number];
-    assert.ok(layer.every(n => n >= 0 && n <= 255) && w && h && x + w <= 160 && y + h <= 100);
-    for (let row = y; row < y + h; row++) {
-      for (let col = x; col < x + w; col++) pixels.set([b,g,r,255], (row * 160 + col) * 4);
+for (const [kind, order, raw, protectedHash] of [
+  ['regular',[0,1,2],0x6be3d3dc,0x89fb8f65],
+  ['notes',[0,2,1],0x1649e44f,0x31ef48e5],
+  ['untitled',[1,2,0],0xbbc86cdb,0x30b9e265],
+] as const) {
+  test(`${kind} uses the exact synthetic desktop and all 160 production-protected cells`, () => {
+    const d = draft(state, true);
+    d.scope = {screen:true, title:true, excluded:[]};
+    d.example = kind;
+    const markup = simulator(d, false, false, state);
+    assert.doesNotMatch(markup, /class="mosaic"|<img|data:image/); // pending until the host decision
+    assert.match(markup, /class="fake-screen" viewBox="0 0 160 100"/);
+    const pattern = /<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="rgb\((\d+),(\d+),(\d+)\)"\/>/g;
+    const rects = (svg: string) => [...svg.matchAll(pattern)].map(match => match.slice(1).map(Number));
+    const rendered = rects(markup);
+    const normal = layers.slice(0,3);
+    const windows = [layers.slice(3,18),layers.slice(18,25),layers.slice(25,37)];
+    assert.deepEqual(rendered,[...normal,...order.flatMap(i=>windows[i]!),...layers.slice(37)]);
+    assert.equal(rendered.length,layers.length);
+    assert.equal((markup.match(/data-window=/g) ?? []).length,3);
+    assert.match(markup,/vector-effect="non-scaling-stroke"/);
+    const pixels = Buffer.alloc(160 * 100 * 4);
+    for (const layer of rendered) {
+      const [x,y,w,h,r,g,b] = layer as [number,number,number,number,number,number,number];
+      assert.ok(layer.every(n => n >= 0 && n <= 255) && w && h && x + w <= 160 && y + h <= 100);
+      for (let row = y; row < y + h; row++) {
+        for (let col = x; col < x + w; col++) pixels.set([b,g,r,255], (row * 160 + col) * 4);
+      }
     }
-  }
-  assert.equal(checksum(pixels), 0x4545fb1e);
-  const output = trialResult(d, example(d.scope, d.example));
-  assert.ok(output.included);
-  assert.match(output.note, /16 × 10 色块仍可能透露/);
-  assert.match(output.picture, /class="mosaic" viewBox="0 0 16 10"/);
-  assert.doesNotMatch(output.picture + markup, /<style|style=|href=|src=/);
-  const actual = Buffer.from(rects(output.picture).flatMap((cell, index) => {
-    assert.deepEqual(cell.slice(0,4), [index % 16, Math.floor(index / 16), 1, 1]);
-    return cell.slice(4);
-  }));
-  assert.equal(actual.length, 480);
-  assert.deepEqual(actual, cells(protect({width:160,height:100,pixels})));
-  assert.equal(checksum(actual), 0x5a3d8b45);
+    assert.equal(checksum(pixels), raw);
+    const output = trialResult(d, example(d.scope, d.example));
+    assert.ok(output.included);
+    assert.match(output.note, /16 × 10 色块仍可能透露/);
+    assert.match(output.picture, /class="mosaic" viewBox="0 0 16 10"/);
+    assert.doesNotMatch(output.picture + markup, /<style|style=|href=|src=/);
+    const actual = Buffer.from(rects(output.picture).flatMap((cell, index) => {
+      assert.deepEqual(cell.slice(0,4), [index % 16, Math.floor(index / 16), 1, 1]);
+      return cell.slice(4);
+    }));
+    assert.equal(actual.length, 480);
+    assert.deepEqual(actual, cells(protect({width:160,height:100,pixels})));
+    assert.equal(checksum(actual), protectedHash);
+  });
+}
+
+test('fake titles appear only for a visible, authorized foreground with a title', () => {
+  const d = draft(state, true);
+  d.scope = {title:true,screen:true,excluded:['Other.exe']};
+  d.example = 'notes';
+  const result = () => trialResult(d, example(d.scope, d.example));
+  assert.match(result().note,/周末清单/);
+  d.scope.excluded.push('NOTES.EXE');
+  assert.match(result().note,/命中排除名单/);
+  assert.doesNotMatch(result().note,/周末清单/);
+  d.example = 'regular';
+  assert.match(result().note,/夜航计划/);
+  d.scope.title = false;
+  assert.doesNotMatch(result().note,/夜航计划/);
+  d.scope.title = true;
+  d.example = 'untitled';
+  assert.match(result().note,/Reader\.exe 没有窗口标题/);
+  assert.match(result().verdict,/标题保护性跳过.*仅保护图/);
+  d.example = 'unavailable';
+  assert.doesNotMatch(simulator(d,false,false,state),/vector-effect="non-scaling-stroke"/);
+  assert.match(result().verdict,/标题保护性跳过.*截图保护性跳过/);
 });
 
 test('no output image survives an exclusion, an unknown foreground or a disabled screen choice', () => {
@@ -114,7 +149,12 @@ test('the preview callback mounts only the current decision and clears the old i
     toggle: (name: string, on: boolean) => on ? classes.add(name) : classes.delete(name),
   } };
   const verdict = { textContent: '' };
-  const elements = { 'example-image':image, 'output-example':output, verdict, 'example-note':{ textContent:'' } };
+  let busy = 'true';
+  const simulation = { setAttribute(name: string, value: string) {
+    assert.equal(name,'aria-busy');
+    busy = value;
+  } };
+  const elements = { simulation, 'example-image':image, 'output-example':output, verdict, 'example-note':{ textContent:'' } };
   for (const id of Object.keys(elements)) assert.ok(markup.includes('id="' + id + '"'));
   const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => {
@@ -128,7 +168,9 @@ test('the preview callback mounts only the current decision and clears the old i
     paintExample(d, example(d.scope, d.example));
     assert.match(image.innerHTML, /class="mosaic"/);
     assert.deepEqual([...classes], ['included']);
+    assert.equal(busy,'false');
     resetExample(failed);
+    assert.equal(busy,String(!failed));
     assert.deepEqual([...classes], ['indeterminate']);
     assert.equal(image.innerHTML, '');
     assert.match(verdict.textContent, failed ? /未能试算/ : /正在试算/);

@@ -17,7 +17,7 @@ const compact = { width: 360, height: 440 };
 await mkdir('dist/visual-review', { recursive: true });
 const out = await mkdtemp('dist/visual-review/run-');
 console.log(out);
-const { browser, render } = await launch();
+const { browser, render } = await launch({ fullRaster: true });
 const report = { chromium: browser.version(), history: [], checks: [] };
 
 // Decode both images in the same isolated blank page. No masks, channel tolerance,
@@ -101,6 +101,7 @@ try {
     ['before-fix/data-stale-light', 'data-stale-light'],
     ['before-fix/migration-light', 'migration-light'],
     ['before-fix/migration-before-network', 'migration-light'],
+    ['before-fix/trial-example-light', 'trial-example-light'],
     ['before-fix/migration-other-dark-344', 'migration-other-dark-344'],
     ['before-fix/pause-by-key', 'pause-by-key-light-344'],
     ['before-fix/pause-at-breakpoint', 'pause-by-key-light-421'],
@@ -113,6 +114,16 @@ try {
   }
   for (const id of ['read-current', 'consent-default', 'consent-selected', 'trial-example',
     'authorization-rejected', 'time-ended', 'stopped', 'prior-ack', 'slow-consent']) await review(id, 'light');
+  for (const width of [344,610]) {
+    await run('first', {width,height:401}, async page => {
+      await page.click('#secondary');
+      await page.locator('[data-action=example][data-value=regular]').press('Space');
+      await page.locator('[data-action=example][data-value=notes]').press('Space');
+      await page.locator('#simulation[aria-busy=false]').waitFor();
+      assert.match(await page.innerText('#example-note'), /Notes\.exe/);
+      await capture(page, 'trial-focus-' + width);
+    });
+  }
   await review('data-stale', 'light');
   await review('migration', 'light');
   await review('migration-preview', 'light');

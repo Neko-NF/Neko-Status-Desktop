@@ -50,12 +50,17 @@ async function capture(id,scene,route,terms,opts={}) {
         noMotion:[...document.getAnimations()].every(a=>a.playState !== 'running'),
         scale:devicePixelRatio, stage:document.getElementById('scene')?.dataset.stage,
         contentScroll:n.scrollHeight-n.clientHeight,
+        ruleVisible: [...n.querySelectorAll('#app-rule,#append-rule')].every(control=>{
+          const r = control.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= top-1 && r.bottom <= bottom+1;
+        }),
       };
     });
     for (const value of terms) check(key,result.text.includes(value),'missing text ' + value);
     check(key,result.reach.length===0,'off-screen controls ' + result.reach.join(','));
     check(key,result.horizontal <= 1,'horizontal overflow ' + result.horizontal);
     check(key,result.controls,'primary action or receipt clipped');
+    if (id === 'trial-example') check(key,result.ruleVisible,'rule input clipped at normal size');
     check(key,result.statusVisible,'screenshot policy clipped');
     check(key,result.noMotion,'animation continued during reduced motion');
     check(key,result.scale === (opts.dpr ?? 1),'incorrect device scale');
@@ -106,7 +111,36 @@ async function pathChecks() {
     assert.notEqual(await p.locator('#start svg').innerHTML(),locked);
     await go('try-scope');
     await p.click('label[for="test-screen"]');
-    await p.click('[data-value="private"]');
+    if (!await p.isChecked('#test-title')) await p.click('label[for="test-title"]');
+    const chooseWindow = async (x,y,kind) => {
+      const svg = p.locator('#example-source svg');
+      await svg.scrollIntoViewIfNeeded();
+      const screen = await svg.boundingBox();
+      assert.ok(screen);
+      await p.mouse.click(screen.x+x*screen.width/160,screen.y+y*screen.height/100);
+      await settle(p);
+      assert.equal(await p.getAttribute('[data-action="example"][aria-pressed="true"]','data-value'),kind);
+    };
+    await chooseWindow(74,60,'regular');
+    assert.match(await p.innerText('#example-note'),/夜航计划/);
+    const mosaic = await p.innerHTML('#example-image');
+    await chooseWindow(33,36,'untitled');
+    await chooseWindow(74,60,'untitled');
+    assert.match(await p.innerText('#verdict'),/标题保护性跳过.*仅保护图/);
+    assert.notEqual(await p.innerHTML('#example-image'),mosaic);
+    await chooseWindow(78,93,'untitled');
+    await chooseWindow(152,24,'untitled');
+    await chooseWindow(123,27,'notes');
+    await chooseWindow(117,41,'notes');
+    assert.match(await p.innerText('#verdict'),/已排除/);
+    assert.equal(await p.locator('#example-image .mosaic').count(),0);
+    await chooseWindow(118,66,'regular');
+    await chooseWindow(117,41,'regular');
+    assert.equal(await p.innerHTML('#example-image'),mosaic);
+    await p.locator('[data-value="unavailable"]').press('Space');
+    assert.match(await p.innerText('#verdict'),/标题保护性跳过.*截图保护性跳过/);
+    assert.equal(await p.locator('#example-image .mosaic').count(),0);
+    await p.locator('[data-value="notes"]').press('Enter');
     assert.match(await p.innerText('#verdict'),/已排除/);
     await go('finish-trial');
     assert.equal(await focus(),'try-scope');
@@ -169,22 +203,104 @@ async function verifyLoginItem() {
   } finally { await lab.context.close(); }
 }
 
+async function verifyRuleDraft() {
+  const {page:p,context,errors} = await render('ready',{width:520,height:716});
+  try {
+    await p.click('#primary-action');
+    const phase = () => p.evaluate(()=>window.scene.current());
+    const add = async (rule,expected)=>{
+      await p.fill('#app-rule',rule);
+      await p.press('#app-rule','Enter');
+      await p.waitForSelector('#simulation[aria-busy=false]');
+      assert.equal(await p.evaluate(()=>document.activeElement.id),'app-rule');
+      assert.equal(await p.getAttribute('[data-action=example][aria-pressed=true]','data-value'),expected);
+      assert.match(await p.innerText('#finish-trial'),/采用名单并返回/);
+      assert.match(await p.innerText('#rule-change'),/Esc 会放弃本页名单改动/);
+      assert.deepEqual((await phase()).scope.excluded,[]);
+    };
+    for (const cancel of ['escape','back']) {
+      await p.click('#try-scope');
+      assert.equal(await p.locator('#rules li').count(),0);
+      assert.match(await p.innerText('#finish-trial'),/返回核对范围/);
+      await p.click('label[for="test-screen"]');
+      await add('nOTes.EXE','notes');
+      assert.match(await p.innerText('#verdict'),/截图已排除/);
+      await add('Other.exe','notes');
+      await add('Reader.exe','untitled');
+      assert.match(await p.innerText('#rule-count'),/待采用.*3 个/);
+      if (cancel==='escape') await p.keyboard.press('Escape');
+      else await p.click('#back');
+      assert.equal(await p.isChecked('#basic'),false);
+      assert.deepEqual((await phase()).scope.excluded,[]);
+    }
+    await p.click('#try-scope');
+    await add('Editor.exe','regular');
+    await p.click('#finish-trial');
+    assert.match(await p.innerText('#try-scope'),/待保存.*1 个应用/);
+    assert.equal(await p.isChecked('#allow-screen'),false);
+    await p.click('#try-scope');
+    assert.deepEqual(await p.locator('#rules bdi').allTextContents(),['Editor.exe']);
+    assert.match(await p.innerText('#finish-trial'),/返回核对范围/);
+    await p.click('#finish-trial');
+    await p.keyboard.press('Escape');
+    assert.deepEqual((await phase()).scope.excluded,[]);
+    assert.deepEqual(errors,[]);
+  } finally { await context.close(); }
+}
+
+async function verifyShortTrial() {
+  for (const [width,height] of [[344,401],[610,401],[360,440],[520,560],[520,561],[520,716]]) {
+    const {page:p,context,errors} = await render('first',{width,height});
+    try {
+      await p.click('#secondary');
+      const trial = p.locator('#simulation[aria-atomic=true][aria-busy=false]');
+      for (const [kind,subject] of [['regular','Editor.exe'],['notes','Notes.exe'],['untitled','Reader.exe'],['unavailable','无法识别前台']]) {
+        await p.locator('[data-action=example][data-value='+kind+']').press('Space');
+        await trial.waitFor();
+        assert.ok((await trial.innerText()).includes(subject));
+        const geometry = await p.evaluate(()=>{
+          const clip = document.querySelector('#content').getBoundingClientRect();
+          return ['.segments','#verdict','#example-source','#example-image'].map(selector=>{
+            const {top,bottom} = document.querySelector(selector).getBoundingClientRect();
+            return top >= clip.top-1 && bottom <= clip.bottom+1;
+          });
+        });
+        assert.ok(geometry.every(Boolean), JSON.stringify({width,height,kind,geometry}));
+        if (kind==='notes' && height===401) await p.screenshot({path:resolve(dir,'trial-focus-'+width+'.png')});
+      }
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
+}
+
 async function verifyFailureAndFocus() {
   const {page,context,errors} = await render('first',{width:360,height:440});
   try {
     await page.click('#secondary');
     assert.equal(await page.locator('#output-example').getAttribute('class'),'included');
+    const commands = await page.evaluate(()=>window.scene.commands.length);
+    await page.click('[data-value="regular"]');
+    assert.equal(await page.evaluate(()=>window.scene.commands.length),commands);
     await page.evaluate(()=>{
       const real=window.neko.request;
-      window.neko.request=cmd=>cmd.kind!=='preview'?real(cmd):new Promise((_,fail)=>{window.failPreview=fail;});
+      window.neko.request=cmd=>cmd.kind!=='preview'?real(cmd):new Promise((_,fail)=>{
+        window.failPreview=fail;
+        window.neko.request=real;
+      });
     });
     await page.click('label[for="test-screen"]');
     assert.equal(await page.innerText('#verdict'),'正在试算…');
     assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    assert.equal(await page.getAttribute('#simulation','aria-busy'),'true');
+    await page.click('[data-value="regular"]');
+    assert.equal(await page.innerText('#verdict'),'正在试算…');
     await page.evaluate(()=>window.failPreview(new Error('synthetic')));
     await page.waitForFunction(()=>document.getElementById('verdict').textContent.includes('未能试算'));
     assert.equal(await page.locator('#message').isVisible(),false);
     assert.equal(await page.locator('#output-example .mosaic').isVisible(),false);
+    assert.equal(await page.getAttribute('#simulation','aria-busy'),'false');
+    await page.click('[data-value="regular"]');
+    assert.match(await page.innerText('#verdict'),/截图关闭/);
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
   const run = await render('offline',{width:360,height:440});
@@ -427,6 +543,8 @@ try {
   await pairingChecks(render);
   await latencyChecks(render);
   await verifyLoginItem();
+  await verifyRuleDraft();
+  await verifyShortTrial();
   await verifyFailureAndFocus();
   console.log(captures.length + ' device and task captures. ' + scans + ' automated accessibility scans.');
 } finally {

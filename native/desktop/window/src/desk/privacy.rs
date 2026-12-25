@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
-use neko_core::privacy::example;
+use neko_core::privacy::{example, example_subject};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -706,71 +706,6 @@ impl View<'_> {
         )
     }
 
-    // This asset is an array expression in both JSON and Rust. Including
-    // the integer data at compile time avoids a file read or a JSON parser.
-    pub(super) fn trial_pixels() -> Option<neko_core::privacy::Thumbnail> {
-        const LAYERS: &[[u8; 7]] = &include!("../../../../../client/assets/trial.json");
-        let mut pixels = Zeroizing::new(vec![0; 160 * 100 * 4]);
-        for &[x, y, w, h, r, g, b] in LAYERS {
-            let [x, y, w, h] = [x, y, w, h].map(usize::from);
-            if w == 0 || h == 0 || x + w > 160 || y + h > 100 {
-                return None;
-            }
-            for row in y..y + h {
-                let start = (row * 160 + x) * 4;
-                pixels[start..start + w * 4]
-                    .as_chunks_mut::<4>()
-                    .0
-                    .fill([b, g, r, 255]);
-            }
-        }
-        Some(neko_core::privacy::Thumbnail {
-            width: 160,
-            height: 100,
-            pixels,
-        })
-    }
-
-    // Display the actual RGB cells from the production encoder. Any error
-    // suppresses the image. There is no fallback to the unprotected source.
-    pub(super) fn trial_mosaic(source: &neko_core::privacy::Thumbnail) -> Option<egui::ColorImage> {
-        let protected = neko_core::privacy::protect(source).ok()?;
-        let decoder = png::Decoder::new(std::io::Cursor::new(protected.bytes()));
-        let mut reader = decoder.read_info().ok()?;
-        let mut rgb = [0; 16 * 10 * 3];
-        let info = reader.next_frame(&mut rgb).ok()?;
-        if (info.width, info.height) != (16, 10)
-            || info.color_type != png::ColorType::Rgb
-            || info.bit_depth != png::BitDepth::Eight
-        {
-            return None;
-        }
-        Some(egui::ColorImage::from_rgb([16, 10], &rgb))
-    }
-
-    // Cache only the two fixed, synthetic textures. Never cache permissions,
-    // decisions, foreground names or any data from a user's desktop.
-    fn trial_texture(ui: &Ui, mosaic: bool) -> Option<egui::TextureHandle> {
-        let id = Id::new(("trial-art", mosaic));
-        if let Some(texture) = ui.data_mut(|data| data.get_temp(id)) {
-            return Some(texture);
-        }
-        let mut source = Self::trial_pixels()?;
-        let image = if mosaic {
-            Self::trial_mosaic(&source)?
-        } else {
-            for pixel in source.pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            egui::ColorImage::from_rgba_unmultiplied([160, 100], &source.pixels)
-        };
-        let texture = ui
-            .ctx()
-            .load_texture("trial", image, egui::TextureOptions::NEAREST);
-        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
-        Some(texture)
-    }
-
     fn sample(&self, ui: &mut Ui, frame: Rect, texture: Option<&egui::TextureHandle>, label: &str) {
         let p = self.p;
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(frame));
@@ -804,9 +739,19 @@ impl View<'_> {
         );
     }
 
+    pub(super) fn trial_rules_changed(&self, linked: bool) -> bool {
+        let baseline = if linked {
+            &self.d.grant.scope
+        } else {
+            &self.s.scope
+        };
+        self.d.trial.can_edit && self.d.trial.scope.excluded != baseline.excluded
+    }
+
     pub(super) fn trial(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = self.p;
         let mut y = area.top();
+        let short = area.height() < 430.;
         let status = if self.s.stage.active() {
             "分享任务照常继续，试算不改变授权。"
         } else {
@@ -819,7 +764,7 @@ impl View<'_> {
             "只用合成画面试算，示例不会上传。",
             regular(14.),
             p.ink,
-        ) + 12.;
+        ) + if short { 5. } else { 12. };
         let half = area.width() / 2.;
         for (i, (name, on)) in [
             ("模拟允许标题", self.d.trial.scope.title),
@@ -837,11 +782,21 @@ impl View<'_> {
                 }
             }
         }
-        y += 42.;
+        y += if short { 35. } else { 42. };
+        let image_top = y + if short { 78. } else { 59. };
+        let max_width = ((area.bottom() - image_top - 27.) * 1.6).clamp(120., 193.);
+        let w = (half - 18.).min(max_width);
+        let h = w * 10. / 16.;
+        let x = area.center().x;
+        let source_frame = rect(x - w - 18., image_top, w, h);
+        if let Some(chosen) = scene::activate(ui, source_frame, self.d.trial.example) {
+            self.d.trial.example = chosen;
+        }
         let values = [
             (Example::Regular, "编辑器"),
-            (Example::Private, "排除示例"),
-            (Example::Unavailable, "无法识别"),
+            (Example::Notes, "便笺"),
+            (Example::Untitled, "无标题"),
+            (Example::Unavailable, "未识别"),
         ];
         if let Some(chosen) = self.tabs(ui, lane(area, y, 42.), &values, self.d.trial.example, true)
         {
@@ -849,9 +804,11 @@ impl View<'_> {
         }
         let trial = &self.d.trial;
         let mut result = example(&trial.scope, trial.example);
-        let source = Self::trial_texture(ui, false);
+        let source = scene::texture(ui, trial.example, false);
         let output = if result.screen == Frame::Mosaic {
-            let image = source.as_ref().and_then(|_| Self::trial_texture(ui, true));
+            let image = source
+                .as_ref()
+                .and_then(|_| scene::texture(ui, trial.example, true));
             if image.is_none() {
                 result.screen = Frame::Unavailable;
             }
@@ -859,11 +816,12 @@ impl View<'_> {
         } else {
             None
         };
-        y += 59.;
-        let w = (half - 18.).min(193.);
-        let h = w * 10. / 16.;
-        let x = area.center().x;
-        self.sample(ui, rect(x - w - 18., y, w, h), source.as_ref(), "合成桌面");
+        let verdict_top = if short { y + 50. } else { image_top + h + 37. };
+        y = image_top;
+        self.sample(ui, source_frame, source.as_ref(), "点选合成窗口");
+        if source.is_some() {
+            scene::mark(ui, source_frame, trial.example);
+        }
         self.art
             .glyph(ui.painter(), pos2(x, y + h / 2.), 17., "arrow", p.quiet);
         self.sample(ui, rect(x + 18., y, w, h), output.as_ref(), "试算结果");
@@ -873,21 +831,40 @@ impl View<'_> {
             title(result.title),
             image(result.screen, ImageResult::None)
         );
-        y += paragraph(ui, lane(area, y, 48.), &verdict, bold(15.), p.ink) + 6.;
-        let mut note = match trial.example {
-            Example::Regular => "模拟前台为 Editor.exe。".into(),
-            Example::Notes => "模拟前台为 Notes.exe。".into(),
-            Example::Untitled => "Reader.exe 没有窗口标题。".into(),
-            Example::Unavailable => "无法识别前台，跳过标题和整张图。".into(),
-            Example::Private => match trial.scope.excluded.first() {
-                Some(name) => format!("模拟前台为 {name}。"),
-                None => "Notes.exe 未被排除，按上方勾选项试算。".into(),
-            },
+        let denied = result.title == Title::Excluded || result.screen == Frame::Excluded;
+        let mut note = match example_subject(&trial.scope, trial.example) {
+            None => "无法识别前台，跳过标题和整张图。".into(),
+            Some((name, _)) if denied => format!("{name} 命中排除名单。"),
+            Some((name, caption)) if result.title == Title::Shared => {
+                format!("{name} · {caption}。")
+            }
+            Some((name, "")) => format!("{name} 没有窗口标题。"),
+            Some((name, _)) => format!("模拟前台为 {name}。"),
         };
         if output.is_some() {
             note.push_str("16 × 10 色块仍可能透露配色和布局。");
         }
-        y += paragraph(ui, lane(area, y, 42.), &note, regular(13.), p.soft) + 16.;
+        // One stable polite announcement includes the subject even when
+        // switching examples leaves the category labels identical.
+        let heading = ui
+            .painter()
+            .layout(verdict.clone(), bold(15.), p.ink, area.width());
+        let bounds = Rect::from_min_size(pos2(area.left(), verdict_top), heading.size());
+        ui.painter().galley(bounds.min, heading, p.ink);
+        y = y.max(bounds.bottom() + 6.);
+        let detail = ui
+            .painter()
+            .layout(note.clone(), regular(13.), p.soft, area.width());
+        ui.painter()
+            .galley(pos2(area.left(), y), detail.clone(), p.soft);
+        let id = Id::new(("trial-decision", self.d.generation));
+        ui.interact(bounds, id, Sense::hover()).widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Label, true, format!("{verdict}。{note}"))
+        });
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+        y += detail.size().y + 16.;
         line(ui, lane(area, y, 0.), p.rule);
         y += 15.;
         text(
@@ -898,23 +875,30 @@ impl View<'_> {
             bold(16.),
             p.ink,
         );
+        let linked = self.d.stack.last().is_some_and(|v| v.page == Consent);
+        let changed = self.trial_rules_changed(linked);
+        let badge = match (changed, linked, self.d.busy) {
+            (_, _, true) => "正在保存 · ",
+            (true, true, _) => "待采用 · ",
+            (true, false, _) => "待保存 · ",
+            _ => "",
+        };
+        text(
+            ui,
+            pos2(area.right(), y + 2.),
+            Align2::RIGHT_TOP,
+            &format!("{badge}{} 个", trial.scope.excluded.len()),
+            regular(13.),
+            p.soft,
+        );
         y += 28.;
         y += paragraph(
             ui,
             lane(area, y, 50.),
-            "只检查前台程序。命中时跳过标题和整张保护图，设备状态仍可发送。无法遮挡后台或并排窗口。",
+            "按前台程序文件名排除，同名程序一起生效。命中时跳过标题和整张保护图，设备状态仍可发送。前台在副屏时也只取主屏，后台或并排窗口仍可能入图。",
             regular(13.),
             p.soft,
         ) + 11.;
-        if self.d.stack.last().is_some_and(|v| v.page == Consent) {
-            y += paragraph(
-                ui,
-                lane(area, y, 42.),
-                "名单改动将在确认开始时保存。试算勾选不会授权。",
-                regular(13.),
-                p.soft,
-            ) + 8.;
-        }
         let editable = self.d.trial.can_edit
             && !self.s.stage.active()
             && !self.d.busy
@@ -933,6 +917,14 @@ impl View<'_> {
                 ui.memory_mut(|m| m.request_focus(Field::Rule.id(self.d.generation)));
             }
             y += 81.;
+            if changed {
+                let hint = if linked {
+                    "采用后，确认开始时才会保存。返回箭头或 Esc 会放弃本页名单改动。"
+                } else {
+                    "返回箭头或 Esc 会放弃本页名单改动。"
+                };
+                y += paragraph(ui, lane(area, y, 42.), hint, regular(13.), p.soft) + 8.;
+            }
         } else {
             y += paragraph(
                 ui,
@@ -1003,6 +995,15 @@ impl View<'_> {
             self.d.warn("该程序已在排除名单。");
         } else {
             list.push(rule.into());
+            let scope = &self.d.trial.scope;
+            for kind in [Example::Regular, Example::Notes, Example::Untitled] {
+                let matched = example_subject(scope, kind)
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case(rule));
+                if matched {
+                    self.d.trial.example = kind;
+                    break;
+                }
+            }
             self.d.trial.rule.clear();
         }
     }

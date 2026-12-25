@@ -186,3 +186,13 @@ node scripts/visual-review/check-permission-rows.mjs
 本机采样与服务确认各有自己的时限。5 秒采样按实际时间定位，超过 15 秒、最后读数晚于快照或系统时钟回拨时，屏幕和可访问树不再提供旧的当前值。恢复后从最近一次时间顺序正常的区间绘制，只保留 5 分钟以内的读数。CPU 本次缺测就让线在该处断开。后台没有添加绘图定时器。
 
 Rust [常规窗](evidence/native/stale.png)与[最小窗](evidence/native/stale-small.png)另用跨天序列检查。小窗把日期与时刻分行，给数值留出空间。另验收了浏览器时钟回退且宿主重复旧状态的场景，以及原生辅助功能树不再朗读两条旧摘要。
+
+## 隐私试算的键盘路径
+
+|[原试算](evidence/window/before-fix/trial-example-light.png)|[可点击窗口](evidence/window/trial-example-light.png)|
+|---|---|
+|![旧示例](evidence/window/before-fix/trial-example-light.png)|![切换前台程序，查看实际色块](evidence/window/trial-example-light.png)|
+
+最小和矮宽窗口遇到的风险相同。焦点在便笺时，直接用键盘切换，原图、试算结果和应用身份都应该在滚动区内。[344 × 401](evidence/window/trial-focus-344.png) 与 [610 × 401](evidence/window/trial-focus-610.png) 各留一帧，覆盖两种排版。两种窗口都另有不依赖图片的可见性检查和独立的[规则回归](privacy-trial.md)。
+
+首次比对在 344 宽捕获到 28 个圆角像素不一致。[同版 Chromium 的重复试验](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51689835992)中，两种宽度在默认渲染下各跑 10 次，分别出现 6∶4 和 8∶2 的两种图，每次立刻再截一张也没有消除差异。关闭局部重绘后，两种宽度各自的 10 张图完全一致。只在逐像素工具使用整帧绘制，应用、综合交互和无障碍走查保持默认行为。[重新核对](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51690134292)时两次运行各通过 36 张当前帧和 16 组历史比较，像素阈值为零。

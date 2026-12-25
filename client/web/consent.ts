@@ -2,7 +2,8 @@ import { LIMITS, active, type Example, type Limit, type Scope, type Selection, t
 import { button, callout, disabled, el, escape, options, setButton, text } from './dom';
 import { icon } from './icons';
 import { endpoint } from '../shared/validate';
-import layers from '../assets/trial.json';
+import { subject } from '../shared/trial';
+import { deskImage } from './trial';
 import { imageResult, period, time, titleResult } from './status';
 
 export interface Draft {
@@ -117,32 +118,6 @@ export function accessPage(s: Snapshot) {
     <p class="fine">${s.until != null && on ? `<span id="stopping-at">分享将在 ${time(s.until)} 停止。</span><strong id="overdue" role="status" hidden>已到停止时间，停发尚未确认。请手动暂停。</strong>` : ''}暂停会停止后续发送，已发内容仍可能送达。撤回不会删除旧图，网页可能仍显示在线或沿用旧版开关。</p>`;
 }
 
-// Decoded offline from client/host/privacy.protect. Each triplet is one
-// cell's three channel levels (0..7). Tests compare every rendered color
-// to the production PNG without bundling Node, a decoder or a capture API.
-const protectedExample = [
-  '567567567567567567567567567567567567567567567567',
-  '567667666677677677677677677567664763763763566567',
-  '567566777667666666777777777456665753763763556567',
-  '456566777666666666777777777456655653653764456456',
-  '456567777777777777344334123123123123123234345456',
-  '456567777777777777233333123234123112112112234456',
-  '356667777566566777233123234233334334223112234356',
-  '356456556566566566223123123122122122112112234356',
-  '356356356356356356345234234234234234234234345356',
-  '123123123123123123345234333235123123123123123123',
-];
-
-// Rust consumes these same source rectangles as opaque BGRA. SVG geometry
-// and fill attributes require no external resource or inline style.
-function deskImage(mosaic = false) {
-  const data = mosaic ? protectedExample.flatMap((row,y) =>
-    (row.match(/[0-7]{3}/g) ?? []).map((rgb,x) => [x,y,1,1,...[...rgb].map(c => Number(c) * 32 + 16)])) : layers;
-  const tiles = data.map(([x,y,w,h,r,g,b]) =>
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="rgb(${r},${g},${b})"/>`);
-  return `<svg class="${mosaic ? 'mosaic' : 'fake-screen'}" viewBox="0 0 ${mosaic ? '16 10' : '160 100'}" shape-rendering="crispEdges" aria-hidden="true">${tiles.join('')}</svg>`;
-}
-
 export function simulator(d: Draft, editable: boolean, fromScope: boolean, state: Snapshot) {
   const unavailable = state.storageBlocked ? '设置读取受阻，排除名单暂时只读。'
     : state.sessionMonitorUnavailable ? '锁屏检测不可用，排除名单暂时只读。'
@@ -154,50 +129,55 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
       ${callout('test-screen','模拟允许截图','','check',d.scope.screen)}
     </div>
     <div class="segments" role="group" aria-label="模拟前台应用">
-      ${(['regular','private','unavailable'] as const).map((item,i) =>
-        `<button type="button" data-action="example" data-value="${item}" aria-pressed="${item === d.example}">${['编辑器','排除示例','无法识别'][i]}</button>`).join('')}
+      ${(['regular','notes','untitled','unavailable'] as const).map((item,i) =>
+        `<button type="button" data-action="example" data-value="${item}" aria-pressed="${item === d.example}">${['编辑器','便笺','无标题','未识别'][i]}</button>`).join('')}
     </div>
-    <div id="simulation">
-      <div class="sim-pair">
-        <figure><div class="mockdesk">${deskImage()}</div><figcaption>合成桌面</figcaption></figure>
+    <div id="simulation" role="status" aria-live="polite" aria-atomic="true" aria-busy="true">
+      <div class="sim-pair" aria-hidden="true">
+        <figure><div class="mockdesk" id="example-source">${deskImage(d.example)}</div><figcaption>点选合成窗口</figcaption></figure>
         <span>${icon('arrow',18)}</span>
         <figure id="output-example" class="indeterminate"><div class="mockdesk" id="example-image" aria-hidden="true"></div><figcaption>试算结果</figcaption></figure>
       </div>
-      <output id="verdict" aria-live="polite">正在试算…</output>
+      <span id="verdict">正在试算…</span>
       <p id="example-note" class="fine"></p>
     </div>
-    <h2 class="section-name">排除应用</h2>
-    <p class="fine">只检查当前前台程序。命中后跳过标题和整张保护图，设备状态仍可发送。不能遮挡后台或并排窗口。</p>
+    <h2 class="section-name">排除应用 <span id="rule-count" class="fine"></span></h2>
+    <p class="fine">按前台程序文件名排除，同名程序一起生效。命中时跳过标题和整张保护图，设备状态仍可发送。前台在副屏时也只取主屏，后台或并排窗口仍可能入图。</p>
     ${editable ? `<form id="rule-form" class="rule-edit" novalidate>
       <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
       ${button('append-rule','添加','secondary','plus',16)}</form>` : `<p class="fine">${unavailable}</p>`}
-    <ul id="rules" class="rules"></ul>
-    <p class="fine">${fromScope ? '名单改动将在确认开始时保存。试算勾选不会授权。' : '试算勾选仅在这里有效，不会更改分享范围。'}</p>`;
+    <p class="fine" id="rule-change" hidden>${fromScope ? '采用后，确认开始时才会保存。' : ''}返回箭头或 Esc 会放弃本页名单改动。</p>
+    <ul id="rules" class="rules"></ul>`;
 }
 
 export function paintRules(scope: Scope, editable: boolean) {
-  el('rules').innerHTML = scope.excluded.length === 0 ? '<li>尚未排除应用</li>' : scope.excluded.map((name,i) =>
+  el('rules').innerHTML = scope.excluded.map((name,i) =>
     `<li><bdi dir="ltr">${escape(name)}</bdi>${editable ? `<button type="button" class="tool" data-action="remove-rule" data-index="${i}" aria-label="移除 ${escape(name)}">${icon('close',16)}</button>` : ''}</li>`).join('');
 }
 
 export function resetExample(failed = false) {
+  el('simulation').setAttribute('aria-busy','true');
   const output = el('output-example');
   output.classList.remove('included');
   output.classList.add('indeterminate');
   el('example-image').replaceChildren();
-  text('verdict',failed ? '未能试算，请切换示例重试。' : '正在试算…');
+  text('verdict',failed ? '未能试算，请重新选择示例。' : '正在试算…');
   text('example-note','');
+  if (failed) el('simulation').setAttribute('aria-busy','false');
 }
 
 export function trialResult(d: Draft, result: Selection) {
-  const name = d.example === 'regular' ? 'Editor.exe' : (d.scope.excluded[0] ?? 'Notes.exe');
+  const app = subject(d.scope, d.example);
   const included = result.screen === 'mosaic';
   const picture = included
-    ? deskImage(true)
+    ? deskImage(d.example, true)
     : `<div class="omitted">${icon('shield',22)}<b>不附图</b></div>`;
-  const detail = d.example === 'unavailable' ? '无法识别前台，跳过标题和整张图。'
+  const detail = !app ? '无法识别前台，跳过标题和整张图。'
+    : result.title === 'excluded' || result.screen === 'excluded' ? `${app.name} 命中排除名单。`
     : d.example === 'private' && !d.scope.excluded.length ? 'Notes.exe 未被排除，按上方勾选项试算。'
-    : `模拟前台为 ${name}。`;
+    : result.title === 'shared' ? `${app.name} · ${app.title}。`
+    : !app.title ? 'Reader.exe 没有窗口标题。'
+    : `模拟前台为 ${app.name}。`;
   const note = detail + (included ? '16 × 10 色块仍可能透露配色和布局。' : '');
   return { included, picture, note, verdict: `${titleResult(result)} · ${imageResult(result)}` };
 }
@@ -209,4 +189,5 @@ export function paintExample(d: Draft, result: Selection) {
   el('output-example').classList.toggle('included',view.included);
   text('verdict',view.verdict);
   text('example-note',view.note);
+  el('simulation').setAttribute('aria-busy','false');
 }

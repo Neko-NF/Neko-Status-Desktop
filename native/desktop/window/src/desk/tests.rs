@@ -190,7 +190,9 @@ impl Viewport {
         self.idle();
         let (rect, enabled) = self.at(label);
         assert!(enabled, "{label} disabled");
-        let pos = rect.center();
+        self.point(rect.center())
+    }
+    fn point(&mut self, pos: Pos2) -> Option<Effect> {
         let press = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -352,8 +354,12 @@ fn visual_states_use_the_real_rasterizer() {
     v.capture("withdraw");
     v.desk.enter(Trial, &v.state);
     v.capture("trial");
-    v.desk.trial.example = Example::Private;
+    v.desk.trial.example = Example::Notes;
     v.capture("excluded");
+    v.desk.trial.example = Example::Untitled;
+    v.capture("untitled");
+    v.desk.trial.example = Example::Unavailable;
+    v.capture("unknown-foreground");
     v.desk.reset();
     v.state.stage = Stage::Local;
     v.state.paired = false;
@@ -779,14 +785,163 @@ fn hidden_windows_drop_sensitive_routes_and_keep_only_safe_positions() {
 }
 
 #[test]
+fn trial_radio_selection_is_visible_to_the_keyboard_and_accesskit() {
+    use egui::accesskit::{Action, ActionRequest, Role, Toggled, TreeId};
+    let labels = ["编辑器", "便笺", "无标题", "未识别"];
+    let radio = |v: &Viewport, label: &str| {
+        let tree = v.tree.as_ref().unwrap();
+        let mut matches = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton && n.label() == Some(label));
+        let (id, node) = matches.next().unwrap();
+        assert!(matches.next().is_none() && !node.is_disabled());
+        assert!(node.supports_action(Action::Click) && node.supports_action(Action::Focus));
+        (*id, node.toggled(), tree.focus == *id)
+    };
+    let event = |target_node, action| {
+        Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
+    for size in [[344, 401], [520, 681], [520, 716]] {
+        let mut v = Viewport::layout();
+        v.size = size;
+        v.state.stage = Stage::Local;
+        v.state.paired = false;
+        v.state.scope = Scope::default();
+        v.ctx.enable_accesskit();
+        v.desk.enter(Trial, &v.state);
+        v.idle();
+        for label in labels {
+            let cell = v.at(label).0;
+            assert!(cell.top() >= v.at("返回").0.bottom());
+            assert!(cell.bottom() <= v.at("完成").0.top());
+        }
+        assert_eq!(radio(&v, labels[0]).1, Some(Toggled::True));
+        for (i, key) in [
+            (1, None),
+            (2, Some(Key::Space)),
+            (3, Some(Key::Enter)),
+            (0, None),
+        ] {
+            let target = radio(&v, labels[i]).0;
+            if let Some(key) = key {
+                assert!(v.run(vec![event(target, Action::Focus)]).is_none());
+                v.idle();
+                assert!(radio(&v, labels[i]).2);
+                assert!(v.key(key, Modifiers::NONE).is_none());
+            } else {
+                assert!(v.run(vec![event(target, Action::Click)]).is_none());
+            }
+            assert!(v.run(vec![]).is_none());
+            for (j, label) in labels.iter().enumerate() {
+                let expected = if i == j {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                };
+                assert_eq!(radio(&v, label).1, Some(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_trial_keeps_one_polite_result_visible_with_the_four_controls() {
+    use egui::accesskit::Live;
+    for size in [[344, 401], [610, 401], [360, 440], [520, 716]] {
+        let mut v = Viewport::new();
+        v.size = size;
+        v.ctx.enable_accesskit();
+        v.state.stage = Stage::Local;
+        v.state.paired = false;
+        v.state.scope = Scope::default();
+        v.desk.enter(Trial, &v.state);
+        let mut previous = None;
+        for (label, subject) in [
+            ("编辑器", "Editor.exe"),
+            ("便笺", "Notes.exe"),
+            ("无标题", "Reader.exe"),
+            ("未识别", "无法识别前台"),
+        ] {
+            assert!(v.click(label).is_none());
+            v.idle();
+            let tree = v.tree.as_ref().unwrap();
+            let mut updates = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.live() == Some(Live::Polite));
+            let (id, result) = updates.next().unwrap();
+            assert!(updates.next().is_none());
+            assert_eq!(previous.get_or_insert(*id), id);
+            let note = result.label().or_else(|| result.value()).unwrap_or("");
+            assert!(note.contains(subject), "{label}: {note}");
+            let bounds = result.bounds().unwrap();
+            assert!(bounds.y0 >= f64::from(v.at(label).0.bottom()));
+            assert!(bounds.y1 <= f64::from(v.at("完成").0.top() - 10.));
+            if label == "便笺" {
+                match size {
+                    [344, 401] => v.capture("trial-small"),
+                    [610, 401] => v.capture("trial-short"),
+                    [520, 716] => v.capture("trial-local"),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn synthetic_foregrounds_obey_stacking_order_and_do_not_mutate_the_grant() {
+    let mut v = Viewport::layout();
+    v.state.scope.screen = true;
+    let grant = v.state.scope.clone();
+    v.desk.enter(Trial, &v.state);
+    v.idle();
+    let left = v.at("编辑器").0;
+    let right = v.at("未识别").0;
+    let center = left.left().midpoint(right.right());
+    let width = (center - left.left() + 4. - 18.).min(193.);
+    let point = |x: f32, y: f32| {
+        pos2(
+            center - 18. - width + x * width / 160.,
+            left.top() + 55. + y * width / 160.,
+        )
+    };
+    for (x, y, expected) in [
+        (73., 52., Example::Regular),
+        (30., 35., Example::Untitled),
+        (73., 52., Example::Untitled),
+        (153., 72., Example::Untitled),
+        (70., 94., Example::Untitled),
+        (120., 62., Example::Regular),
+        (123., 24., Example::Notes),
+        (116., 41., Example::Notes),
+        (142., 17., Example::Notes),
+        (115., 70., Example::Regular),
+        (116., 41., Example::Regular),
+    ] {
+        assert!(v.point(point(x, y)).is_none());
+        v.idle();
+        assert_eq!(v.desk.trial.example, expected);
+        assert!(v.state.scope == grant);
+    }
+}
+
+#[test]
 fn privacy_preview_never_changes_an_existing_grant() {
     let mut v = Viewport::layout();
     v.state.scope.screen = true;
     let original = v.state.scope.clone();
     v.desk.enter(Trial, &v.state);
     for label in [
-        "排除示例",
-        "无法识别",
+        "便笺",
+        "无标题",
+        "未识别",
         "编辑器",
         "模拟允许截图",
         "模拟允许标题",
@@ -1167,16 +1322,22 @@ fn privacy_trial_matches_the_shared_bgra_and_all_160_protected_cells() {
     fn checksum(bytes: impl Iterator<Item = u8>) -> u32 {
         bytes.fold(2166136261, |h, n| (h ^ u32::from(n)).wrapping_mul(16777619))
     }
-    let mut source = View::trial_pixels().unwrap();
-    assert_eq!((source.width, source.height), (160, 100));
-    assert!(source.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-    assert_eq!(checksum(source.pixels.iter().copied()), 0x4545fb1e);
-    let output = View::trial_mosaic(&source).unwrap();
-    assert_eq!(output.size, [16, 10]);
-    let rgb = output.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]);
-    assert_eq!(checksum(rgb), 0x5a3d8b45);
-    source.pixels[3] = 127;
-    assert!(View::trial_mosaic(&source).is_none());
+    for (kind, raw, protected) in [
+        (Example::Regular, 0x6be3d3dc, 0x89fb8f65),
+        (Example::Notes, 0x1649e44f, 0x31ef48e5),
+        (Example::Untitled, 0xbbc86cdb, 0x30b9e265),
+    ] {
+        let mut source = scene::pixels(kind).unwrap();
+        assert_eq!((source.width, source.height), (160, 100));
+        assert!(source.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert_eq!(checksum(source.pixels.iter().copied()), raw);
+        let output = scene::mosaic(&source).unwrap();
+        assert_eq!(output.size, [16, 10]);
+        let rgb = output.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]);
+        assert_eq!(checksum(rgb), protected);
+        source.pixels[3] = 127;
+        assert!(scene::mosaic(&source).is_none());
+    }
 }
 
 #[test]
@@ -1192,6 +1353,8 @@ fn privacy_trial_never_paints_cached_cells_when_the_example_withholds_the_image(
     for (mode, screen, include, reason) in [
         (Example::Regular, true, true, "仅保护图"),
         (Example::Private, true, false, "截图已排除"),
+        (Example::Notes, true, false, "截图已排除"),
+        (Example::Untitled, true, true, "仅保护图"),
         (Example::Unavailable, true, false, "截图保护性跳过"),
         (Example::Regular, false, false, "截图关闭"),
         (Example::Regular, true, true, "仅保护图"),
@@ -1502,7 +1665,7 @@ fn editing_a_linked_trial_never_writes_until_confirmation_and_its_changes_are_la
     assert!(v.click("排除应用与试算").is_none());
     v.desk.trial.rule = "Draft.exe".into();
     assert!(v.click("添加").is_none());
-    assert!(v.click("返回核对范围").is_none());
+    assert!(v.click("采用名单并返回").is_none());
     v.idle();
     assert_eq!(v.desk.place.page, Consent);
     assert!(format!("{:?}", v.tree).contains("待保存 · 排除 1 个应用"));
@@ -1516,10 +1679,41 @@ fn editing_a_linked_trial_never_writes_until_confirmation_and_its_changes_are_la
     v.desk.begin(&v.state);
     assert!(v.click("排除应用与试算").is_none());
     assert!(v.click("移除 Draft.exe").is_none());
-    assert!(v.click("返回核对范围").is_none());
+    assert!(v.click("采用名单并返回").is_none());
     v.idle();
     assert!(format!("{:?}", v.tree).contains("待保存 · 清空排除名单"));
     assert_eq!(v.state.scope.excluded, ["Draft.exe"]);
+}
+
+#[test]
+fn linked_rules_follow_fixed_examples_and_back_discards_pending_edits() {
+    let mut v = Viewport::layout();
+    v.size = [520, 1010];
+    v.ctx.enable_accesskit();
+    v.state.stage = Stage::Ready;
+    v.state.scope = Scope::default();
+    v.desk.begin(&v.state);
+    assert!(v.click("排除应用与试算").is_none());
+    v.idle();
+    assert!(v.at("返回核对范围").1);
+    for (name, kind) in [
+        ("NOTES.exe", Example::Notes),
+        ("READER.exe", Example::Untitled),
+        ("DRAFT.exe", Example::Untitled),
+        ("Editor.exe", Example::Regular),
+    ] {
+        v.desk.trial.rule = name.into();
+        assert!(v.click("添加").is_none());
+        v.idle();
+        assert_eq!(v.desk.trial.example, kind);
+        assert!(v.at("采用名单并返回").1);
+        assert!(format!("{:?}", v.tree).contains("Esc 会放弃本页名单改动"));
+        assert!(v.desk.grant.scope.excluded.is_empty());
+    }
+    assert!(v.key(Key::Escape, Modifiers::NONE).is_none());
+    assert_eq!(v.desk.place.page, Consent);
+    assert!(v.desk.grant.scope.excluded.is_empty());
+    assert!(v.state.scope.excluded.is_empty());
 }
 
 #[test]

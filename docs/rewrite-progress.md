@@ -464,3 +464,9 @@
 
 - `fee6178` 的交互检查在两个主题下仍查找旧句。按失败项 [old-login-item](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51685065087/job/159769498279) 更新夹具，保留启动项标题和重查按钮，分别断言自动上报风险、断网操作和旧版单独停止。逐条核对文案与受影响配置，完整交互复跑见后续托管结果。
 - 回退点 `fee6178`。部署端未结问题检查未完成。
+
+## 可直接操作的隐私试算
+
+- [试算规则和小窗](rewrite/privacy-trial.md)在 Rust、Web 和[离线演示](rewrite/walkthrough.md)同步。用同一桌面走生产色块算法并核对每个颜色通道，前台窗口换层、同名排除、名单放弃、慢响应和失败恢复分别有测试。合成图不带真实内容，不改变分享授权。
+- [浏览器、Rust 与真实文件](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51688096869)通过类型、逻辑、构建、孤立离线交互和 143 个场景、88 次 axe 检查。首次逐像素检查捕获 28 个圆角像素波动，查明局部重绘影响后，[两次逐帧复查](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51690134292)各 36 张当前图和 16 组历史比较通过。可依次用 `node scripts/next.mjs web` 和 `node scripts/visual-review/check.mjs` 复查。仍需真实读屏与缩放核对。
+- 下一步在 Windows 分离静止与持续切换试算的成本。回退点 `c06dde5`。部署端未结问题检查未完成。

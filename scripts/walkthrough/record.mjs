@@ -87,7 +87,9 @@ try {
   await chapter('protected'); await hold(1250);
   await inner('#secondary'); await hold(950);
   await inner('#simulate'); await hold(1500); mark('mosaic');
-  await inner('[data-value=private]'); await hold(1750); mark('exclude');
+  await inner('#example-source [data-window=notes]');
+  await view.locator('[data-value=notes][aria-pressed=true]').waitFor();
+  await hold(1750); mark('exclude');
   await inner('#finish-trial'); await hold(550);
   await inner('#revoke-screen'); await hold(1300); mark('revoke');
   await inner('#withdraw'); await stage('paused'); await hold(1250);

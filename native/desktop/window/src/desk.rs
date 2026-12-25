@@ -4,6 +4,7 @@ mod home;
 mod migration;
 mod panels;
 mod privacy;
+mod scene;
 #[cfg(test)]
 mod tests;
 mod widgets;

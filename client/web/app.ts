@@ -6,6 +6,8 @@ import {
 import { endpoint, parse, validRule } from '../shared/validate';
 import { place, type Place, type WindowControls } from '../shared/view';
 import { desktop } from './bridge';
+import { subject } from '../shared/trial';
+import { deskImage } from './trial';
 import { PairingInput } from './credentials';
 import {
   accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
@@ -27,6 +29,7 @@ interface Back { page: Page; offset: number; focus: string }
 let bridge: Bridge, shell: WindowControls | undefined, s: Snapshot;
 let page: Page = 'home', stack: Back[] = [];
 let grant: Draft, simulation: Draft;
+let previewFailed = false;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
 let credentials: PairingInput | undefined;
@@ -280,8 +283,15 @@ function paint() {
     setButton('execute',handingOff ? '正在交接…' : '确认并退出');
   }
   if (page === 'simulate') {
-    const changed = JSON.stringify(simulation.scope.excluded) !== JSON.stringify(s.scope.excluded);
-    setButton('finish-trial',savingRules ? '正在保存…' : linkedTrial() ? '返回核对范围' : changed && editing() ? '保存排除名单' : '完成');
+    const linked = linkedTrial();
+    const rules = simulation.scope.excluded;
+    const changed = editing() && JSON.stringify(rules) !== JSON.stringify(linked ? grant.scope.excluded : s.scope.excluded);
+    const badge = savingRules ? '正在保存' : changed ? (linked ? '待采用' : '待保存') : '';
+    text('rule-count',(badge ? badge + ' · ' : '') + rules.length + ' 个');
+    show('rule-change',changed && !savingRules);
+    setButton('finish-trial', savingRules ? '正在保存…'
+      : linked ? (changed ? '采用名单并返回' : '返回核对范围')
+      : changed ? '保存排除名单' : '完成');
   }
   if ((lastFocus === 'quick-pause' && !live) || (lastFocus === 'retry' && s.stage !== 'waiting')) {
     syncReadingStops();
@@ -419,9 +429,11 @@ async function dispatch(command: Command, rejected?: () => void): Promise<Reply 
 
 async function preview() {
   const id = ++exampleId;
+  previewFailed = false;
   resetExample();
   const reply = await dispatch({kind:'preview', example:simulation.example,scope:structuredClone(simulation.scope)});
   if (page !== 'simulate' || id !== exampleId) return;
+  previewFailed = !reply?.preview;
   if (!reply?.preview) resetExample(true);
   else paintExample(simulation,reply.preview);
 }
@@ -492,6 +504,14 @@ function freezeRules(busy: boolean) {
   paint();
 }
 
+function selectExample(kind: Example) {
+  simulation.example = kind;
+  el('example-source').innerHTML = deskImage(kind);
+  for (const button of sheet.querySelectorAll<HTMLButtonElement>('[data-action="example"]')) {
+    button.setAttribute('aria-pressed',String(button.dataset.value === kind));
+  }
+}
+
 function addRule() {
   if (savingRules || !editing()) return;
   if (value('app-rule').length > inputLimit.rule) return validation('app-rule','程序文件名过长，请核对后重试。');
@@ -501,6 +521,9 @@ function addRule() {
   if (rules.some(x => x.toLowerCase() === name.toLowerCase())) return validation('app-rule','该程序已在排除名单。');
   if (rules.length >= 64) return validation('app-rule','最多可排除 64 个程序，请先移除不需要的项目。');
   rules.push(name);
+  const matching = (['regular','notes','untitled'] as const)
+    .find(kind => subject(simulation.scope,kind)?.name.toLowerCase() === name.toLowerCase());
+  if (matching) selectExample(matching);
   el<HTMLInputElement>('app-rule').value = '';
   paintRules(simulation.scope,editing());
   el('app-rule').focus();
@@ -641,8 +664,8 @@ async function choose(action: string, sender: HTMLButtonElement) {
     }
     case 'simulate': case 'try-scope': move('simulate'); break;
     case 'example':
-      simulation.example = sender.dataset.value as Example;
-      for (const b of document.querySelectorAll('[data-action="example"]')) b.setAttribute('aria-pressed',String(b === sender));
+      if (simulation.example === sender.dataset.value && !previewFailed) break;
+      selectExample(sender.dataset.value as Example);
       await preview();
       break;
     case 'append-rule': addRule(); break;
@@ -717,7 +740,13 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
 
 function bindings() {
   sheet.addEventListener('click',e => {
-    const sender = (e.target as Element).closest<HTMLButtonElement>('button[data-action]');
+    const target = e.target as Element;
+    const windowId = page === 'simulate' && target.closest<SVGElement>('#example-source [data-window]')?.dataset.window;
+    // The image is an alternate pointer target for the keyboard-accessible
+    // group. Do not steal focus or scroll a short window to the top.
+    const sender = windowId
+      ? [...sheet.querySelectorAll<HTMLButtonElement>('button[data-action="example"]')].find(b => b.dataset.value === windowId)
+      : target.closest<HTMLButtonElement>('button[data-action]');
     if (!sender || sender.disabled || (e.detail > 1 && ['apply','dismiss'].includes(sender.id))) return;
     void choose(sender.dataset.action!,sender).catch(disconnected);
   });
