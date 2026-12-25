@@ -529,3 +529,9 @@
 
 - 部署端未结问题检查未完成。[首轮 Windows 执行](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51781463210/job/160081683387) 的两份摘要与 78 个 ZIP 成员、启动、配对、暂停和重试均通过。窗口释放后采样器在首个观测点前退出。没有有效驻留数据，无法确认原始失败原因。
 - 解压和采样改用托管机的专用临时目录，防止 Windows 账号 TEMP 的长短路径差异。保留进程路径、创建时间、会话与数据覆盖要求。失败只报告预设阶段码，后续独立安装任务仍可执行。以固定源码重建 920e25f 的程序复核两份摘要和全部成员，PowerShell 解析和非托管主机拒绝通过。
+
+## Windows 便携包、Linux 托盘证据与同机预检
+
+部署端未结问题检查未完成。当前只有 server-import 源码，未接触线上环境。回退点 `395149a`。该版 PR 的九项检查通过，Windows 便携版、安装、同版本覆盖、中断保护、卸载、登录项及 150% 唤回通过。[60 秒汇总](rewrite/performance-electron.md)只用于验证收窗与上报。另从 [Linux 历史运行](rewrite/performance-electron-linux.md) 复核 32 轮，归档和清单摘要一致。收窗一小时主进程私有驻留增长约 11 MiB，继续单独排查。
+
+新增 [Windows 双版本预检](../scripts/performance/electron/README.md)，只在 rewrite-v2 推送其计划文件时运行。保持原五组流程和产品行为不变。旧版配置 10 秒而实际约 18 秒的原因仍待查，单独测量 PowerShell 命令解析与输入关闭行为。已通过历史四轮回放、原 Node 44 项测试和 PowerShell 检查。推送后复核 `electron-probe` 的四轮原始记录与环境摘要，不能据此宣称同负载下的改善率。

@@ -1,0 +1,57 @@
+name: Windows Electron measurement
+
+on:
+  push:
+    branches: [rewrite-v2]
+    paths: ['scripts/performance/electron/plan.json']
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 83349259253ccdaaab290e7cbca887b918c30f71
+          path: dist/reference
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Verify pinned inputs and process counters
+        run: |
+          node scripts/performance/baseline/prepare.mjs --check dist/reference
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/performance/hosted/Test-Counters.ps1
+      - run: npm ci
+      - run: npm ci
+        working-directory: dist/reference
+      - name: Package the isolated reference
+        run: node scripts/performance/baseline/prepare.mjs dist/reference
+      - name: Build Electron ZIP
+        run: npm run build:next:zip
+      - name: Observe four isolated sessions on this worker
+        id: measure
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/electron/Probe.ps1
+      - name: Check each session including unsuccessful runs
+        if: always() && steps.measure.outcome != 'skipped'
+        run: node scripts/performance/electron/summary.mjs "$env:RUNNER_TEMP/neko-electron-measure"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.measure.outcome != 'skipped'
+        with:
+          name: electron-probe
+          path: |
+            ${{ runner.temp }}/neko-electron-measure/series.jsonl
+            ${{ runner.temp }}/neko-electron-measure/metadata.json
+            ${{ runner.temp }}/neko-electron-measure/summary.json
+            ${{ runner.temp }}/neko-electron-measure/environment.json
+          if-no-files-found: warn
+          retention-days: 14

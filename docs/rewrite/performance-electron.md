@@ -1,5 +1,20 @@
 # Electron 在 Windows 上的常驻成本与唤回时间
 
+## Windows 便携包冒烟
+
+[安装与驻留检查 51782301260](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51782301260) 在 Windows 10.0.26100、4 个逻辑核的临时主机上，解压了开发分支 `395149a` 对应的 PR 合并构建。窗口释放后连续 60.014 秒，61/61 次观测均无渲染进程，窗口没有自行重开。隔离服务按每 5 秒一次收到了 12/12 份报告，没有图片。确认指服务端接受。
+
+| 全进程树 | 中位数 | P95 | 峰值 |
+| --- | ---: | ---: | ---: |
+| 专用工作集 MiB | 52.285 | 53.617 | 56.457 |
+| Private Bytes MiB | 115.773 | 117.199 | 120.766 |
+| 线程 | 85 | 88 | 90 |
+| 句柄 | 1617 | 1629 | 1631 |
+
+平均 CPU 占整机 0.124%。[原始汇总](evidence/performance/series/windows-residency-395149a.json)包含构建和 ASAR 摘要。该冒烟由 [Playwright 驱动](../../tests/next/windows-package.mjs)，[PerfProc 采样](../../tests/next/residency.ps1)可能漏掉短命进程。调试连接、预热、时长及负载均与下方历史实验不同，不能相减，也不能据此推断一小时趋势。另有 [Linux 托盘历史测量](performance-electron-linux.md)和[独立双版本预检](../../scripts/performance/electron/README.md)。
+
+## 历史同机比较
+
 [Windows 运行 51665214788](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51665214788) 测量的是 [39cc6ea 的历史比较包](https://github.com/Neko-NF/Neko-Status-Desktop/tree/39cc6ea793fa51df533e0b441f90ee176f2128bf)。**Full 和 Soak 均未通过整套实验。** 分别有 29/30、4/5 个会话满足流程和覆盖要求。两次失败都出现在旧版共同任务组，无法据此给出等量工作下相对旧版的改善率，也无法判定后续 Electron 版本的表现。
 
 历史 Electron 比较包仅改变窗口策略，服务端在各自的 15 分钟托盘阶段都确认了 90 次上报。与保留窗口相比，隐藏约 20 秒后销毁窗口的方案将专用工作集中位数从 **36.348 降至 22.879 MiB**。重建窗口需要更多时间。4 次长隐藏后的唤回中位数从 **250.5 增至 422 ms**，26 次短隐藏后的中位数相差 3 ms。
