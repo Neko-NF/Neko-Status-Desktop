@@ -487,7 +487,10 @@ export class Engine {
     Object.assign(this.s, { stage: 'local', paired: false, lastAck: null, priorAck: false, beforeReport: false, receipts: [],
       scope: { title: false, screen: false, excluded: this.profile.excluded } });
     try {
-      this.save({ key: null }, true);
+      // A credential we could not open cannot attest its public destination.
+      // Ordinary removal of a previously verified pairing keeps its origin.
+      this.save({ key: null, endpoint: this.s.lockedCredential ? '' : this.profile.endpoint }, true);
+      this.s.endpoint = this.profile.endpoint;
       this.s.lockedCredential = this.s.saved = false;
     } catch (error) {
       this.s.storageWarning = true;

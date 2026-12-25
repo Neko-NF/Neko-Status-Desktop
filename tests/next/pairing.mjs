@@ -2,6 +2,26 @@ import { strict as assert } from 'node:assert';
 
 // All commands terminate at the local fixture. Inspect names only.
 export async function pairingChecks(render) {
+  for (const storageWarning of [true,false]) {
+    const {page:p,context,errors} = await render('first',{width:344,height:401});
+    try {
+      // Opening a recovered profile and saving unrelated settings both
+      // require a fresh destination, even after the write warning is gone.
+      await p.evaluate(warning=>window.scene.replace({storageWarning:warning,endpoint:warning?'https://old.example':''}),storageWarning);
+      await p.click('#primary-action');
+      assert.equal(await p.inputValue('#endpoint'),'');
+      assert.match(await p.innerText('#pair-form'),/重新填写.*信任的服务地址/);
+      await p.fill('#secret','synthetic-key');
+      await p.click('#connect');
+      assert.equal(await p.getAttribute('#endpoint','aria-invalid'),'true');
+      assert.doesNotMatch(await p.innerText('body'),/old\.example/);
+      assert.deepEqual(await p.evaluate(()=>window.scene.commands),['read']);
+      await p.fill('#endpoint','https://chosen.example');
+      assert.equal(await p.inputValue('#secret'),'');
+      assert.equal(await p.innerText('#pair-target'),'https://chosen.example');
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  }
   for (const [width,height] of [[344,401],[520,716]]) {
     const {page:p,context,errors} = await render('first',{width,height});
     try {

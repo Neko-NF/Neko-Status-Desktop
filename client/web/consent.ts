@@ -21,7 +21,7 @@ export function draft(s: Snapshot, demo = false): Draft {
 }
 
 export function endpointLabel(s: Snapshot) {
-  return `<div class="target">${icon('link',17)}<bdi dir="ltr">${escape(s.endpoint)}</bdi></div>`;
+  return `<div class="target">${icon('link',17)}<bdi dir="ltr">${escape(s.endpoint || '服务地址待确认')}</bdi></div>`;
 }
 
 // Keep two extra UTF-16 units in the editor so the first overflowing
@@ -30,7 +30,7 @@ export const inputLimit = {endpoint:255, user:128, secret:2048, rule:128} as con
 
 export function pairing(s: Snapshot, login: boolean) {
   let initial = '';
-  if (!s.storageWarning) {
+  if (!s.storageWarning && s.endpoint) {
     try { initial = endpoint(s.endpoint,s.isolated); } catch { /* never prefill an ineligible origin */ }
   }
   return `<p class="lead">${login
@@ -38,7 +38,8 @@ export function pairing(s: Snapshot, login: boolean) {
     : s.isolated ? '隔离试用。只向本机发送测试密钥和合成指纹，验证后仍需确认。'
     : '将向下方服务发送设备密钥和指纹。验证后，仍需你确认才会开始分享。'}</p>
     <form id="pair-form" autocomplete="off" novalidate>
-      ${s.storageWarning ? '<p class="fine">设置有异常，请重新填写信任的服务地址，分享前核对排除名单。</p>' : ''}
+      ${s.storageWarning ? '<p class="fine">设置有异常，请重新填写信任的服务地址，分享前核对排除名单。</p>'
+        : !s.endpoint ? '<p class="fine">请重新填写你信任的服务地址。排除名单可在分享前核对。</p>' : ''}
       <label class="field" for="endpoint">服务地址
         <input id="endpoint" dir="ltr" type="text" inputmode="url" required maxlength="${inputLimit.endpoint+2}" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escape(initial)}" ${s.isolated ? 'placeholder="http://127.0.0.1:端口"' : ''}>
       </label>

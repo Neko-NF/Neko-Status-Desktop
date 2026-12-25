@@ -448,7 +448,7 @@ test('non-UTF-8 profile bytes block replacement while a truncated UTF-8 file per
     assert.throws(() => store.write(initial()), issue('storage'));
     const reopened = new Store(folder, [], vault);
     assert.equal(reopened.read().storageBlocked, false);
-    assert.deepEqual(migrate(reopened, false), { ...paired, key: null, migration: 'dismissed' });
+    assert.deepEqual(migrate(reopened, false), { ...paired, endpoint:'', key:null, migration:'dismissed' });
     assert.equal(JSON.parse(readFileSync(backup, 'utf8')).protectedKey, null);
   }
 });
@@ -688,7 +688,7 @@ test('forgetting an unusable key preserves independent v1 exclusions without tru
     const reader = new Store(folder, [], null);
     const view = reader.read();
     assert.ok(view.warning && view.locked && !view.storageBlocked);
-    assert.deepEqual(view.profile, { ...initial(), excluded: paired.excluded });
+    assert.deepEqual(view.profile, { ...initial(), endpoint:'', excluded: paired.excluded });
     assert.throws(() => migrate(reader, false), issue('secret'));
     assert.throws(() => reader.checkPairing(view.profile), issue('storage'));
     assert.throws(() => reader.write(initial()), issue('storage'));
@@ -913,4 +913,45 @@ test('cancellation before either file replacement never commits credentials or n
   const { store, folder } = setup(t);
   assert.throws(() => store.write(paired, () => { throw new Fault('stale'); }), issue('stale'));
   assert.deepEqual(readdirSync(folder), []);
+});
+
+test('recover preferences and filters without promoting a backup destination on import', t => {
+  const { folder,store,primary,backup,legacy,vault } = setup(t);
+  store.write(paired);
+  // Older backups can contain an earlier service, and even a copied key.
+  writeFileSync(backup,readFileSync(primary));
+  writeFileSync(primary,'{');
+  writeFileSync(legacy,JSON.stringify({ themeMode:'light', privacyRules:['Second.exe'] }));
+  const recovered = new Store(folder,[legacy],vault);
+  assert.equal(recovered.read().profile.endpoint,'');
+  const imported = migrate(recovered,true);
+  assert.equal(imported.endpoint,'');
+  assert.equal(imported.prefs.theme,'light');
+  assert.deepEqual(imported.excluded,['Private.exe','Second.exe']);
+  for (const file of [primary,backup]) {
+    const saved = JSON.parse(readFileSync(file,'utf8'));
+    assert.equal(saved.endpoint,'');
+    assert.equal(saved.protectedKey,null);
+    assert.deepEqual(saved.excluded,imported.excluded);
+  }
+  const reopened = new Store(folder,[legacy],vault);
+  assert.deepEqual(reopened.read().profile,imported);
+  reopened.checkPairing(imported);
+});
+
+test('blank destinations are valid only without credentials', t => {
+  const { folder,store,primary,vault } = setup(t);
+  assert.throws(() => store.write({ ...paired, endpoint:'' }), issue('storage'));
+  store.write(paired);
+  const changed = JSON.parse(readFileSync(primary,'utf8'));
+  changed.endpoint = '';
+  writeFileSync(primary,JSON.stringify(changed));
+  const before = readFileSync(primary);
+  const reopened = new Store(folder,[],vault);
+  const view = reopened.read();
+  assert.ok(view.locked && view.warning && !view.profile.key);
+  assert.deepEqual(view.profile.excluded,paired.excluded);
+  assert.throws(() => reopened.checkPairing(view.profile), issue('storage'));
+  assert.throws(() => migrate(reopened,true), issue('secret'));
+  assert.deepEqual(readFileSync(primary),before);
 });

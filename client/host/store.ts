@@ -152,7 +152,7 @@ function exact(input: unknown, keys: string[]): asserts input is Record<string, 
   }
 }
 
-function settings(input: Record<string, unknown>): Settings {
+function settings(input: Record<string, unknown>, unpaired: boolean): Settings {
   validatePreferences(input.prefs);
   const scope = { title: false, screen: false, excluded: input.excluded };
   validateScope(scope);
@@ -160,7 +160,10 @@ function settings(input: Record<string, unknown>): Settings {
     throw new Fault('storage');
   }
   return {
-    prefs: { ...input.prefs }, endpoint: endpoint(input.endpoint),
+    prefs: { ...input.prefs },
+    // Empty is the only destination-free representation. It is confined to
+    // local profiles with no key. IPC and network origins remain mandatory.
+    endpoint: unpaired && input.endpoint === '' ? '' : endpoint(input.endpoint),
     excluded: [...scope.excluded], migration: input.migration,
   };
 }
@@ -194,7 +197,7 @@ function load(file: string): Copy {
       throw new Fault('storage');
     }
     try {
-      copy.stored = { version: 1, ...settings(data), protectedKey: data.protectedKey };
+      copy.stored = { version: 1, ...settings(data, data.protectedKey === null), protectedKey: data.protectedKey };
       copy.locked = false;
     } catch {
       // An invalid preference or endpoint cannot authorize a credential.
@@ -233,6 +236,12 @@ function resolveCopies(primary: Copy, backup: Copy) {
       const excluded = combineRules(primary.rules ?? [], backup.rules ?? safe.excluded);
       result.source = { ...safe, excluded };
     } catch { result.blocked = true; }
+  }
+  // A recovered destination is not a user choice. Even a default origin
+  // would become a trusted prefill after an unrelated preferences write.
+  // A genuine first launch is the only empty store that gets the default.
+  if (!result.blocked && (primary.present || backup.present)) {
+    result.source = { ...(result.source ?? defaults()), endpoint:'', protectedKey:null };
   }
   return result;
 }
@@ -319,7 +328,7 @@ function atomicWrite(file: string, next: Stored, previous: Stored | undefined,
       // Never copy raw bytes or a credential. If the primary is locked,
       // restore its previous rules even when we loaded them from the backup.
       const backup = file + '.bak';
-      const safe = { ...previous, protectedKey: null };
+      const safe = { ...previous, endpoint: '', protectedKey: null };
       if (JSON.stringify(previous.excluded) !== JSON.stringify(next.excluded)) recovery = stage(backup, safe);
       fallback = stage(backup, { ...safe, excluded: next.excluded });
     }
@@ -559,7 +568,7 @@ export class Store {
     try {
       if (this.incomplete) throw new Fault('storage');
       exact(profile, [...fields, 'key']);
-      const clean = settings(profile);
+      const clean = settings(profile, profile.key === null);
       const protectedKey = protect(this.vault, clean.endpoint, profile.key);
       const next: Stored = { version: 1, ...clean, protectedKey };
       this.checkTargets();

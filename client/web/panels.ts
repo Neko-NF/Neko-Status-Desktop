@@ -52,14 +52,14 @@ export function preferences(s: Snapshot) {
     ${s.runtime === 'electron' ? '<p class="fine">请检查程序是否完整。便携版需解压整个文件夹，安装版可重新安装。原有配对不会自动移除。</p>' : ''}
     <p class="fine">设置暂时只读，仍可移除配对。收起窗口不会重新检测。</p>
     <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
-    ${s.paired || s.lockedCredential ? row('forget','link','管理配对',escape(s.endpoint)) : ''}
+    ${s.paired || s.lockedCredential ? row('forget','link','管理配对',escape(s.endpoint || '服务地址待确认')) : ''}
   </section>`;
   const migration = ['available','damaged','dismissed'].includes(s.legacy);
   return `<section>
     ${s.storageWarning ? '<h2 class="section-name">本机设置未能读取或保存</h2><p>请检查磁盘空间和配置目录的读写权限。保留原文件，修复后重试。</p>' : ''}
     <h2 class="section-name">连接与隐私</h2>
     ${s.paired || s.lockedCredential
-      ? row('forget','link',s.lockedCredential ? '处理受锁凭据' : '管理配对', `${escape(s.endpoint)} · ${s.lockedCredential ? '密钥暂不可用' : s.saved ? '已在本机加密保存' : '仅本次运行'}`)
+      ? row('forget','link',s.lockedCredential ? '处理受锁凭据' : '管理配对', `${escape(s.endpoint || '服务地址待确认')} · ${s.lockedCredential ? '密钥暂不可用' : s.saved ? '已在本机加密保存' : '仅本次运行'}`)
       : s.previous === 'clear' ? row('pair','link','连接服务','用设备密钥或账号配对') : ''}
     ${row('simulate','shield', '排除应用与隐私试算',s.scope.excluded.length ? `已排除 ${s.scope.excluded.length} 个应用` : '用合成桌面验证规则')}
     ${migration || s.previous !== 'clear' ? row('import','archive','旧版交接',s.previous !== 'clear' ? '请先检查旧版进程与自启项' : '可选择导入旧偏好') : ''}

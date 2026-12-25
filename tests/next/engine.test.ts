@@ -1311,3 +1311,54 @@ test('migration is reviewed by one visible editor, never via a snapshot, and nev
   assert.deepEqual(f.logs,['hide']);
   assert.equal(readFileSync(legacy,'utf8'),input.replace('Ideas.exe','Other.exe'));
 });
+
+test('unrelated edits cannot make a fallback or default address eligible for pairing', async t => {
+  for (const damage of ['old-backup','no-backup','missing-primary'] as const) {
+    const { primary,backup,profile,open,launch,folder } = localProfile(t);
+    open().write(profile);
+    if (damage !== 'no-backup') {
+      const old = JSON.parse(readFileSync(primary,'utf8'));
+      old.endpoint = 'https://retired.example';
+      writeFileSync(backup,JSON.stringify(old));
+    }
+    if (damage === 'missing-primary') renameSync(primary,join(folder,'preserved'));
+    else writeFileSync(primary,'{"version":1,');
+    const f = launch();
+    assert.ok(f.state().storageWarning && !f.state().storageBlocked);
+    assert.equal(f.state().endpoint,'');
+    assert.equal((await f.edit('settings',{ prefs:{ ...DEFAULTS,theme:'dark' } })).issue,undefined);
+    assert.equal(f.state().endpoint,'');
+    const more = [...f.state().scope.excluded,'New.exe'];
+    assert.equal((await f.edit('rules',{ excluded:more })).issue,undefined);
+    const g = launch();
+    assert.equal(g.state().endpoint,'');
+    assert.equal(g.state().prefs.theme,'dark');
+    assert.deepEqual(g.state().scope.excluded,damage==='no-backup' ? ['New.exe'] : ['Private.exe','New.exe']);
+    assert.equal((await g.edit('pair',{ endpoint:'',method:'key',secret:'sample',user:'',remember:false })).issue,'invalid');
+    assert.deepEqual(g.logs,[]);
+    assert.equal((await g.pair(true)).issue,undefined);
+    assert.equal(g.state().endpoint,'https://demo.example');
+    const remembered = launch();
+    assert.ok(remembered.state().paired && remembered.state().saved);
+    assert.equal((await remembered.edit('forget')).issue,undefined);
+    assert.equal(launch().state().endpoint,'https://demo.example');
+    assert.equal(JSON.parse(readFileSync(backup,'utf8')).endpoint,'');
+  }
+});
+
+test('removing a locked credential never promotes its unverified service', async t => {
+  const { folder,primary,profile,open,launch } = localProfile(t);
+  open().write({ ...profile,key:'protected' });
+  const bytes = readFileSync(primary);
+  const f = fixture({store:new Store(folder,[],null)});
+  assert.ok(f.state().lockedCredential && !f.state().paired);
+  assert.equal((await f.edit('settings',{prefs:DEFAULTS})).issue,'secret');
+  assert.deepEqual(readFileSync(primary),bytes);
+  assert.ok(launch().state().paired);
+  assert.equal((await f.edit('forget')).issue,undefined);
+  assert.equal(f.state().endpoint,'');
+  const after = launch().state();
+  assert.ok(!after.paired && !after.lockedCredential && !after.saved);
+  assert.equal(after.endpoint,'');
+  assert.deepEqual(after.scope.excluded,profile.excluded);
+});
