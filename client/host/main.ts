@@ -15,6 +15,7 @@ import { Store, availableVault } from './store';
 import { loginItem } from './startup';
 import { Updater } from './update';
 import { windows, type Win } from './windows';
+import silhouettes from '../assets/tray.json';
 
 const isolated = process.env.NEKO_NEXT_HOME;
 if (isolated !== undefined && !isAbsolute(isolated)) throw new Error('NEKO_NEXT_HOME requires an absolute directory');
@@ -42,6 +43,20 @@ let lastBounds: Rectangle | undefined, restore: Place | undefined;
 let closing = false, asleep = false, ready = false, requested = false, visible = false;
 let pairWindow = false, locked = false;
 let trayText = '';
+let traySharing = false;
+
+// The eyes and the amber disc mean that a grant exists. Waiting for a
+// server still counts. A successful report is a separate, textual signal.
+function trayPicture(sharing: boolean) {
+  const frames = sharing ? silhouettes.awake : silhouettes.resting;
+  const image = nativeImage.createEmpty();
+  for (const [width, png] of Object.entries(frames)) {
+    image.addRepresentation({ scaleFactor: Number(width) / 16, buffer: Buffer.from(png,'base64') });
+  }
+  if (image.isEmpty()) throw new Fault('unavailable');
+  return image;
+}
+let pictures: { resting: Electron.NativeImage; awake: Electron.NativeImage } | undefined;
 
 // A research-only build uses a parent-owned pipe. There are no paths, device
 // names or sample values in this instrumentation. Omitted from normal builds.
@@ -58,6 +73,8 @@ function discardTray() {
   const lost = tray;
   tray = undefined;
   trayText = '';
+  pictures = undefined;
+  traySharing = false;
   try { lost?.destroy(); } catch { /* the shell can already be gone */ }
 }
 
@@ -219,10 +236,16 @@ function reflect(state: Snapshot) {
   // Cache the complete line, including prior-client and retry/expiry changes.
   const line = trayLine(state);
   try {
-    if (tray.isDestroyed()) return false;
-    if (trayText === line) return true;
+    if (tray.isDestroyed() || !pictures) return false;
+    if (trayText === line && traySharing === sharing) return true;
   } catch { return false; }
   let complete = true;
+  if (traySharing !== sharing) {
+    try {
+      tray.setImage(sharing ? pictures.awake : pictures.resting);
+      traySharing = sharing;
+    } catch { complete = false; }
+  }
   try { tray.setToolTip('Neko · ' + line); } catch { complete = false; }
   try {
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -352,9 +375,8 @@ function start() {
     notify, hide, quit,
   });
   try {
-    const picture = nativeImage.createFromPath(icon);
-    if (picture.isEmpty()) throw new Fault('unavailable');
-    tray = new Tray(process.platform === 'win32' ? picture : picture.resize({ width: 32, height: 32 }));
+    pictures = { resting: trayPicture(false), awake: trayPicture(true) };
+    tray = new Tray(pictures.resting);
     tray.on('click', show);
     tray.on('double-click', show);
     if (!reflect(engine.snapshot())) discardTray();

@@ -317,6 +317,16 @@ try {
   assert.equal(service.counts.reports,0);
   await w.keyboard.press('Control+Enter');
   assert.equal(service.counts.reports,0);
+  // Observe actual tray bitmaps. A retry must not make an active grant
+  // appear paused, and individual reports should not repaint the tray.
+  await app.evaluate(({Tray}) => {
+    globalThis.trayFrames = [];
+    const update = Tray.prototype.setImage;
+    Tray.prototype.setImage = function(image) {
+      globalThis.trayFrames.push({pixels:image.toDataURL(), scales:image.getScaleFactors()});
+      return update.call(this,image);
+    };
+  });
   await begin(w);
   await stage(w,'confirmed');
   assert.equal(service.counts.confirmed,1);
@@ -332,6 +342,11 @@ try {
   await stage(w,'confirmed');
   assert.equal(service.counts.confirmed,2);
   assert.equal(service.counts.reports,3);
+  const frames = await app.evaluate(() => globalThis.trayFrames);
+  assert.equal(frames.length,3,'start, pause, start again');
+  assert.notEqual(frames[0].pixels,frames[1].pixels);
+  assert.deepEqual(frames[0],frames[2]);
+  for (const frame of frames) assert.deepEqual(frame.scales,[1,1.25,1.5,1.75,2,2.5,3,4]);
   assert.equal(service.counts.images,0);
   await click(w,'last');
   assert.equal(await w.locator('#full-rows li').count(),3);
@@ -436,9 +451,9 @@ try {
   assert.deepEqual(errors,[]);
   console.log('Session end on a recalled sharing window exits without lifecycle traffic');
 
-  // Exercise both partial tray failures without touching the OS notification
+  // Exercise partial tray failures without touching the OS notification
   // area or adding an exception path to production code.
-  for (const broken of ['setToolTip', 'setContextMenu']) {
+  for (const broken of ['setToolTip', 'setContextMenu', 'setImage']) {
     const isolated = await launch();
     w = await isolated.firstWindow();
     await ready(w);
@@ -454,7 +469,7 @@ try {
     }
     await isolated.evaluate(({Tray},fail) => {
       globalThis.attempted = [];
-      for (const name of ['setToolTip','setContextMenu']) {
+      for (const name of ['setToolTip','setContextMenu','setImage']) {
         const original = Tray.prototype[name];
         Tray.prototype[name] = function (...args) {
           globalThis.attempted.push(name);
@@ -463,9 +478,11 @@ try {
         };
       }
     }, broken);
+    if (broken === 'setImage') await command(w,{kind:'pause'});
     await w.waitForSelector('#scene[data-stage="paused"]',{timeout:12000});
     await shown(w);
-    assert.deepEqual(await isolated.evaluate(() => globalThis.attempted),['setToolTip','setContextMenu']);
+    assert.deepEqual(await isolated.evaluate(() => globalThis.attempted),
+      broken === 'setImage' ? ['setImage','setToolTip','setContextMenu'] : ['setToolTip','setContextMenu']);
     assert.equal((await command(w,{kind:'read'})).state.trayUnavailable,true);
     assert.equal(await w.locator('#hide').getAttribute('aria-label'),'最小化 (Esc)');
     assert.match(await w.innerText('#message'),/系统托盘不可用/);
@@ -480,7 +497,7 @@ try {
     assert.equal(service.counts.exits,1);
     assert.deepEqual(errors,[]);
   }
-  console.log('Losing either tray surface pauses a hidden grant, recovers the window, and leaves no orphan');
+  console.log('Tray image, tooltip and menu failures recover a paused window without an orphan');
 
   // An external restore cannot leave the prior credentials or exclusions in
   // charge. Use the next report deadline, not a separate filesystem watcher.
