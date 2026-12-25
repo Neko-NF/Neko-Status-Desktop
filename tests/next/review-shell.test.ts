@@ -28,7 +28,7 @@ function local() {
     },
     store: {
       storageBlocked: false,
-      checkPairing: () => {},
+      checkPairing: () => {}, grantCurrent: () => true,
       read: () => ({ legacy: 'none', priorFeatures: [], warning: false, storageBlocked: false, locked: false,
         profile: { prefs: { ...DEFAULTS }, migration: null, key: 'synthetic', endpoint: 'https://a.example', excluded: [] } }),
       write: () => {}, reviewMigration: () => assert.fail('unexpected preview'), migration: () => assert.fail('unexpected migration'),

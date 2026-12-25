@@ -41,7 +41,7 @@ export function preferences(s: Snapshot) {
   if (s.storageBlocked) return `<section>
     <h2 class="section-name">原设置未完整读取</h2>
     <p>为避免连错服务或覆盖原设置，已停用配对与分享。仍可查看本机读数和试算示例。</p>
-    <p class="fine">请保留原文件，检查配置目录的读写权限。若曾用较新版打开，改用原来的版本。修复后退出并重新打开 Neko。</p>
+    <p class="fine">请保留原文件，检查配置目录的读写权限。若文件被替换或由同步软件更新，请重开 Neko，核对配对和排除名单。若曾用较新版打开，改用原来的版本。</p>
     ${s.sessionMonitorUnavailable ? '<p>还需要恢复 Windows 锁屏检测。</p>' : ''}
     ${s.paired || s.lockedCredential ? row('forget','link','管理配对','若无法写入磁盘，移除只在本次运行生效') : ''}
     <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>

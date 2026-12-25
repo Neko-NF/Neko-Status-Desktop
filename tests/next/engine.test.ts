@@ -33,7 +33,7 @@ function fixture(o: { saved?: boolean; windows?: boolean; monitorUnavailable?: b
       thumbnail: async () => { logs.push('thumbnail'); return { width: 64, height: 40, pixels: Buffer.alloc(64 * 40 * 4, 166) }; },
     },
     store: o.store ?? {
-      storageBlocked: false, checkPairing: () => {},
+      storageBlocked: false, checkPairing: () => {}, grantCurrent: () => true,
       read: () => ({ profile: structuredClone(profile), legacy: 'none', priorFeatures: [], warning: false,
         storageBlocked: false, locked: !!o.locked }),
       write: data => { logs.push('write'); Object.assign(profile, structuredClone(data)); },
@@ -176,6 +176,86 @@ function localProfile(t: TestContext) {
     endpoint: 'https://initial.example', key: null };
   return { folder, primary, backup, profile, open, launch };
 }
+
+test('a replaced, missing or unreadable profile cannot start sharing with an old key or list', async t => {
+  for (const operation of ['replace', 'remove', 'truncate', 'change settings'] as const) {
+    const { folder, primary, profile, open, launch } = localProfile(t);
+    open().write({ ...profile, key:'synthetic' });
+    const f = launch();
+    if (operation === 'remove') renameSync(primary, join(folder,'moved'));
+    else if (operation === 'truncate') writeFileSync(primary,'{');
+    else open().write({ ...profile, excluded:['secret-editor.exe'] });
+    if (operation === 'change settings') {
+      assert.equal((await f.edit('settings',{prefs:{...DEFAULTS,theme:'dark'}})).issue,'storage');
+      assert.equal(f.state().storageBlocked,true);
+    }
+    assert.equal((await f.start(0,{...grant,excluded:profile.excluded})).issue,'storage',operation);
+    assert.equal((await f.step()).storageBlocked,true);
+    assert.deepEqual(f.logs,['sample']);
+    if (operation === 'replace') {
+      const restored = launch().state();
+      assert.deepEqual(restored.scope.excluded,['secret-editor.exe']);
+      assert.equal(restored.paired,false);
+    }
+  }
+});
+
+test('the profile is checked across preflight, capture, retry and an explicit exit', async t => {
+  for (const at of ['before preflight','during preflight','during capture','retry','exit'] as const) {
+    const { primary, profile, open, launch } = localProfile(t);
+    open().write({ ...profile,key: 'synthetic' });
+    const f = launch();
+    const replace = () => open().write({ ...profile,excluded:['secret-editor.exe'] });
+    await f.start(0,{...grant,excluded:profile.excluded});
+    if (at === 'before preflight' || at === 'exit') replace();
+    if (at === 'during preflight') f.env.api.authorize = async () => { replace(); };
+    if (at === 'during capture') f.env.source.thumbnail = async () => {
+      replace(); return { width:96,height:60,pixels:Buffer.alloc(96*60*4,200) };
+    };
+    if (at === 'retry') {
+      f.env.api.authorize = async () => { throw new Fault('offline'); };
+      assert.equal((await f.step()).stage,'waiting');
+      replace();
+      f.env.api.authorize = async () => { f.logs.push('validate'); };
+    }
+    if (at === 'exit') await f.engine.shutdown('tray');
+    else {
+      const stopped = await f.step(10_000);
+      assert.equal(stopped.stage,'paused',at);
+      assert.equal(stopped.storageBlocked,true);
+      assert.equal(stopped.receipts.length,0);
+      await f.step(90_000);
+    }
+    assert.ok(!f.logs.some(e => e.startsWith('sent-') || e.startsWith('exit-')),at);
+    if (at !== 'during capture') assert.ok(!f.logs.includes('foreground') && !f.logs.includes('validate'),at);
+    assert.equal(JSON.parse(readFileSync(primary,'utf8')).protectedKey,null);
+  }
+});
+
+test('a failed settings write cancels a pending report if another copy changed the profile', async t => {
+  const { profile, open, launch } = localProfile(t);
+  open().write(profile);
+  const f = launch();
+  await f.pair(false);
+  const result = Promise.withResolvers<ImageResult>();
+  let cancelled = false;
+  f.env.api.send = async (_auth, _data, _power, signal) => {
+    signal.addEventListener('abort', () => { cancelled = true; });
+    return result.promise;
+  };
+  await f.start();
+  assert.equal((await f.step()).receipts[0]?.outcome,'pending');
+  open().write({...profile,excluded:['secret-editor.exe']});
+  assert.equal((await f.edit('settings',{prefs:{...DEFAULTS,theme:'dark'}})).issue,'storage');
+  assert.ok(cancelled);
+  result.resolve('stored');
+  const last = await f.step(40_000);
+  assert.equal(last.receipts[0]?.outcome,'unknown');
+  assert.equal(last.stage,'paused');
+  assert.equal(last.lastAck,null);
+  assert.equal(last.storageBlocked,true);
+  assert.deepEqual(open().read().profile.excluded,['secret-editor.exe']);
+});
 
 test('incomplete startup never sends a password or key, even after the original file becomes readable', async t => {
   for (const kind of ['directory', 'oversized', 'encoding', 'future', 'backup']) {

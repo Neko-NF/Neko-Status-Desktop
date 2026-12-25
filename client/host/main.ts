@@ -19,7 +19,9 @@ import { windows, type Win } from './windows';
 const isolated = process.env.NEKO_NEXT_HOME;
 if (isolated !== undefined && !isAbsolute(isolated)) throw new Error('NEKO_NEXT_HOME requires an absolute directory');
 const base = app.getPath('appData');
-const folder = isolated ?? join(base, 'Neko Next Electron');
+// Development windows have developer tools and can run unreviewed code. Never
+// open the installed application's profile or Chromium session from a checkout.
+const folder = isolated ?? join(base, app.isPackaged ? 'Neko Next Electron' : 'Neko Next Electron Dev');
 const cache = join(folder, 'runtime');
 mkdirSync(cache, { recursive: true, mode: 0o700 });
 app.setPath('userData', cache);
@@ -315,7 +317,7 @@ function start() {
   const identity = isolated ? deviceIdentity({
     name: 'Fixture', os: process.platform, arch: process.arch, cores: 8, bytes: 17179869184,
   }) : deviceIdentity();
-  const legacy = isolated ? [join(folder, 'legacy', 'neko-config.json')]
+  const legacy = isolated || !app.isPackaged ? [join(folder, 'legacy', 'neko-config.json')]
     : ['neko-status-desktop', 'NekoStatus', 'Neko Status', 'neko_status'].map(name => join(base, name, 'neko-config.json'));
   const sampler = new Sampler(system(power));
   const updater = new Updater(folder, !!win && !isolated, state => engine.update(state));

@@ -480,6 +480,17 @@ export class Store {
 
   get storageBlocked() { return this.incomplete; }
 
+  // Pairing always commits an authoritative primary, even for a session-only
+  // key. Verify only its bytes, never decrypt again or adopt a replacement
+  // while a window still has the old identity and exclusion list.
+  grantCurrent(): boolean {
+    if (this.incomplete) return false;
+    const file = readFile(this.file, MAX_PROFILE, true);
+    if (file.state === 'ok' && file.revision && file.revision === this.observed) return true;
+    this.incomplete = true;
+    return false;
+  }
+
   private checkTargets() {
     // Resolve parent aliases too, even before the target file exists.
     const identity = (file: string) => {

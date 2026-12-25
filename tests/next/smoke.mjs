@@ -481,6 +481,30 @@ try {
     assert.deepEqual(errors,[]);
   }
   console.log('Losing either tray surface pauses a hidden grant, recovers the window, and leaves no orphan');
+
+  // An external restore cannot leave the prior credentials or exclusions in
+  // charge. Use the next report deadline, not a separate filesystem watcher.
+  const restored = await launch();
+  w = await restored.firstWindow();
+  await ready(w);
+  await pair(w,false);
+  await begin(w);
+  await stage(w,'confirmed');
+  const delivered = requests.length;
+  const replacement = JSON.stringify({...JSON.parse(await profile()), excluded:['Restored.exe'], protectedKey:null});
+  await writeFile(join(home,'profile.v1.json'),replacement);
+  await w.waitForSelector('#scene[data-stage="paused"]',{timeout:12000});
+  const blocked = (await command(w,{kind:'read'})).state;
+  assert.ok(blocked.storageBlocked && blocked.storageWarning);
+  assert.equal(await w.innerText('#title'),'设置读取受阻');
+  await click(w,'primary-action');
+  await panel(w,'preferences');
+  assert.match(await w.innerText('#content'), /同步软件/);
+  await quit(restored,w);
+  assert.equal(requests.length,delivered,'no more auth, report or lifecycle');
+  assert.equal(await profile(),replacement);
+  assert.deepEqual(errors,[]);
+  console.log('An externally restored profile stops the next attempt and is preserved across exit');
 } finally {
   if (current) {
     const proc = current.process();

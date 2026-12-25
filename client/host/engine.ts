@@ -28,7 +28,7 @@ export interface Environment {
   notify(state: Snapshot): void;
   hide(): void;
   quit(): void;
-  store: Pick<Store, 'read' | 'write' | 'reviewMigration' | 'migration' | 'storageBlocked' | 'checkPairing'>;
+  store: Pick<Store, 'read' | 'write' | 'reviewMigration' | 'migration' | 'storageBlocked' | 'checkPairing' | 'grantCurrent'>;
   api: Pick<Protocol, 'pair' | 'authorize' | 'send' | 'exit'>;
   updater: Pick<Updater, 'run' | 'clear' | 'stop'>;
 }
@@ -235,6 +235,14 @@ export class Engine {
     return false;
   }
 
+  private grantCurrent() {
+    if (this.host.store.grantCurrent()) return true;
+    this.s.storageWarning = this.s.storageBlocked = true;
+    if (active(this.s.stage)) this.halt('paused');
+    this.notify();
+    return false;
+  }
+
   private async attempt(auth: Auth) {
     this.due = Infinity;
     if (!this.alone()) return;
@@ -245,9 +253,9 @@ export class Engine {
     this.s.beforeReport = true;
     try {
       this.notify();
-      if (!this.current(op)) return;
+      if (!this.current(op) || !this.grantCurrent()) return;
       await this.host.api.authorize(auth, signal);
-      if (!this.current(op) || !this.alone()) return;
+      if (!this.current(op) || !this.alone() || !this.grantCurrent()) return;
       const data = await collect(this.s.scope, this.host.source, this.failures > 0, signal);
       if (!this.current(op)) return;
       const power = this.host.power();
@@ -262,7 +270,7 @@ export class Engine {
           return;
         }
       }
-      if (!this.current(op)) return;
+      if (!this.current(op) || !this.grantCurrent()) return;
       const receipt: Receipt = {
         id: ++this.serial, at: this.host.now(), acknowledgedAt: null, outcome: 'pending',
         title: data.title, screen: data.screen, imageResult: data.screen === 'mosaic' ? 'unknown' : 'none',
@@ -274,7 +282,7 @@ export class Engine {
       const result = this.host.api.send(auth, data, power, signal);
       this.notify();
       const imageResult = await result;
-      if (!this.current(op)) return;
+      if (!this.current(op) || !this.grantCurrent()) return;
       receipt.imageResult = imageResult;
       receipt.acknowledgedAt = this.s.lastAck = this.host.now();
       this.s.priorAck = false;
@@ -284,7 +292,7 @@ export class Engine {
       this.s.stage = 'confirmed';
       this.queue(this.s.prefs.interval * 1000);
     } catch (error) {
-      if (!this.current(op)) return;
+      if (!this.current(op) || !this.grantCurrent()) return;
       const issue = issueOf(error);
       // A binding conflict in a report reply can follow a successful write.
       const rejected = issue === 'limited' || (issue === 'denied' && !(error instanceof ReportTakeover));
@@ -465,6 +473,7 @@ export class Engine {
     requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
     const verify = () => this.requireGrantOwner(cmd.context);
     verify();
+    if (!this.grantCurrent()) throw new Fault('storage');
     this.s.previous = this.previous();
     if (this.s.previous !== 'clear') {
       this.s.issue = 'legacy';
@@ -645,7 +654,8 @@ export class Engine {
         // Run registration errors say nothing about local profile integrity.
         if (!loginEdit) {
           this.s.storageWarning = true;
-          this.s.storageBlocked = this.host.store.storageBlocked;
+          this.s.storageBlocked = this.host.store.storageBlocked || (!!this.auth && !this.host.store.grantCurrent());
+          if (this.s.storageBlocked && active(this.s.stage)) this.halt('paused');
         }
         this.notify();
       }
@@ -655,7 +665,7 @@ export class Engine {
 
   shutdown(source?: ExitSource): Promise<void> {
     if (this.quitting) return this.quitting;
-    const auth = source && !this.expired() && active(this.s.stage) ? this.auth : null;
+    const auth = source && !this.expired() && active(this.s.stage) && this.host.store.grantCurrent() ? this.auth : null;
     this.stopped = true;
     this.dropPair();
     this.halt('paused');

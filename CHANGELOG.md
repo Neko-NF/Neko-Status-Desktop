@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 外部恢复或同步配置时停止使用旧密钥与排除名单。开发环境和用户安装目录分别保存设置。
+
 - Electron 在读取标题前保守匹配等价程序名，跳过与服务端元数据和隐身占位重复的标题。Windows 组件不完整时仍能看本机读数并移除配对。
 
 - 隔离便携副本与安装版的更新权限。便携版仅手动检查匹配的 ZIP，安装版需核对位置、收据和签名。
