@@ -10,7 +10,7 @@ import { subject } from '../shared/trial';
 import { deskImage } from './trial';
 import { PairingInput } from './credentials';
 import {
-  accessPage, draft, pairing, paintExample, paintPair, paintRules, paintScope, resetExample,
+  accessPage, draft, pairing, paintDestination, paintExample, paintPair, paintRules, paintScope, resetExample,
   scopePage, simulator, inputLimit, type Draft,
 } from './consent';
 import { button, checked, disabled, el, setButton, show, text, value } from './dom';
@@ -173,6 +173,7 @@ function markup(): string {
     case 'home': return home();
     case 'history': return panel('分享记录',historyIntro(s) + journal('full'), '', 'history');
     case 'pair': return panel('连接服务', pairing(s,login),
+      '<div class="pair-target"><span id="pair-label">发送至</span><bdi id="pair-target" dir="ltr"></bdi></div>' +
       button('cancel-pair','取消','secondary') + button('connect','验证并配对','primary'));
     case 'scope': return panel('核对分享范围',scopePage(s,grant),cancel + button('start','确认并开始','primary','play'));
     case 'access': return panel('查看与撤回',accessPage(s),button('withdraw','撤回全部并停发','secondary danger','shield'));
@@ -213,6 +214,7 @@ function mount(last?: Back, origin?: string) {
   sheet.innerHTML = markup();
   if (page === 'pair') {
     if (origin !== undefined) el<HTMLInputElement>('endpoint').value = origin;
+    el('connect').setAttribute('aria-describedby','pair-target');
     credentials = new PairingInput(login);
   }
   if (page === 'simulate') {
@@ -449,6 +451,7 @@ function validation(id: string, reason: string) {
 async function connect() {
   if (s.connecting || pendingPair !== undefined || !credentials) return;
   const changed = credentials.check();
+  paintDestination(s);
   if (changed) return validation(login && !value('user') ? 'user' : 'secret',changed);
   const id = ++pairingId;
   if (value('endpoint').length > inputLimit.endpoint) {
@@ -717,6 +720,7 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
   // Do not resize the form by removing its notice during that transition.
   if (credentials) {
     const changed = credentials.check();
+    paintDestination(s);
     if (changed) message(changed,true);
     return;
   }
@@ -773,6 +777,7 @@ function bindings() {
       e.preventDefault();
       e.target.value = '';
       credentials?.check(e.target,true);
+      if (credentials) paintDestination(s);
       validation(e.target.id,'请只粘贴一行完整内容。');
     }
   });
@@ -782,6 +787,7 @@ function bindings() {
     e.target.removeAttribute('aria-invalid');
     e.target.removeAttribute('aria-describedby');
     const changed = credentials?.check(e.target);
+    if (credentials) paintDestination(s);
     if (changed) message(changed,true);
   });
   document.addEventListener('keydown',e => {

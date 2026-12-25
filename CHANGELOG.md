@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 配对前持续显示校验后的服务地址，在首页显示标题回执，明确前台排除规则的适用范围。
+
 - 修复慢速读盘期间分享已到期或锁屏后仍可能继续处理的情况。
 
 - 外部恢复或同步配置时停止使用旧密钥与排除名单。开发环境和用户安装目录分别保存设置。

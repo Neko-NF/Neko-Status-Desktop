@@ -114,6 +114,17 @@ try {
   }
   for (const id of ['read-current', 'consent-default', 'consent-selected', 'trial-example',
     'authorization-rejected', 'time-ended', 'stopped', 'prior-ack', 'slow-consent']) await review(id, 'light');
+  for (const [theme, size] of [['light', { width: 520, height: 716 }], ['dark', small]]) {
+    await run('first', { theme, ...size }, async page => {
+      await page.click('#primary-action');
+      await page.click('#by-login');
+      await page.fill('#user', 'demo');
+      await page.fill('#secret', 'local-sample');
+      await page.locator('#secret').evaluate(n => n.scrollIntoView({ block: 'center' }));
+      assert.equal(await page.innerText('#pair-target'), 'https://status.example');
+      await capture(page, 'pair-login-' + theme + '-' + size.width);
+    });
+  }
   for (const width of [344,610]) {
     await run('first', {width,height:401}, async page => {
       await page.click('#secondary');

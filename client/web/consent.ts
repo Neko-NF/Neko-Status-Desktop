@@ -56,10 +56,24 @@ export function pairing(s: Snapshot, login: boolean) {
       ${s.canSave ? callout('remember','在本机记住设备密钥','仅当前 Windows 账户可用，重启后分享仍关闭。')
         : '<p class="fine">此环境不保存密钥，退出后需重新配对。</p>'}
     </form>
-    <p class="trust">${icon('lock',16)}<span>${s.isolated ? '隔离试用只允许本机地址，请使用测试账号和密钥。' : '只连接你信任的服务。服务可能记录访问地址。'}</span></p>`;
+    <p class="trust">${icon('lock',16)}<span>${s.isolated ? '隔离试用只允许本机地址，请使用测试账号和密钥。' : '只连接你信任的服务。验证时，设备指纹可能留在访问日志中。'}</span></p>`;
+}
+
+export function paintDestination(s: Snapshot) {
+  const raw = el<HTMLInputElement>('endpoint').value;
+  const target = el('pair-target');
+  const label = el('pair-label');
+  let origin = '';
+  if (raw.length <= inputLimit.endpoint) {
+    try { origin = endpoint(raw.trim(), s.isolated); } catch { /* never echo paths, embedded secrets or malformed input */ }
+  }
+  label.hidden = !origin;
+  target.classList.toggle('warning', !origin);
+  text('pair-target',origin || (raw ? '请核对服务地址' : '请填写服务地址'));
 }
 export function paintPair(s: Snapshot, login: boolean, waiting = false, accepting = false) {
   const busy = waiting || s.connecting;
+  paintDestination(s);
   text('disclosure', login ? '配对后仍需确认分享范围。服务可能会在你的账号下创建或绑定设备。'
     : '可在该服务的设备管理中找到密钥。已绑定其他设备的密钥不会被接管。');
   for (const key of ['user','secret','by-key','by-login','endpoint',...(s.canSave ? ['remember'] : [])]) disabled(key, busy);
@@ -78,7 +92,7 @@ export function scopePage(s: Snapshot, d: Draft) {
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}
       ${callout('allow-title','应用与窗口标题','包括程序名、文档名等私密文字。服务可能记录使用时段。','check',d.scope.title,!s.windows || s.isolated || !d.basic)}
-      ${callout('allow-screen','屏幕截图','仅主屏 16 × 10 色块保护图，仍可能透露配色和布局。','check',d.scope.screen,!s.windows || s.isolated || !d.basic)}
+      ${callout('allow-screen','屏幕截图','仅主屏 16 × 10 色块，仍可能透露配色和布局。排除名单只检查前台，后台或并排窗口仍可能入图。','check',d.scope.screen,!s.windows || s.isolated || !d.basic)}
     </div>
     ${s.isolated ? '<p class="fine">隔离试用不读取应用标题和屏幕，可使用合成桌面试算。</p>'
       : !s.windows ? '<p class="fine">仅 Windows 版能分享应用与保护图。可先使用合成桌面试算。</p>' : ''}

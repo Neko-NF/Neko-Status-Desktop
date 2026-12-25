@@ -2,6 +2,31 @@ import { strict as assert } from 'node:assert';
 
 // All commands terminate at the local fixture. Inspect names only.
 export async function pairingChecks(render) {
+  for (const [width,height] of [[344,401],[520,716]]) {
+    const {page:p,context,errors} = await render('first',{width,height});
+    try {
+      await p.click('#primary-action');
+      await p.click('#by-login');
+      for (const address of ['https://status.example', 'https://' + ('w'.repeat(58)+'.').repeat(4)+'example',
+        'https://not.example/?secret=do-not-repeat']) {
+        await p.fill('#endpoint',address);
+        await p.fill('#user','demo');
+        await p.fill('#secret','local-sample');
+        await p.locator('#content').evaluate(n=>{n.scrollTop=n.scrollHeight;});
+        const shown = await p.innerText('#pair-target');
+        if (!address.includes('?')) assert.equal(shown,address);
+        else assert.doesNotMatch(shown,/do-not-repeat|not\.example/);
+        assert.equal(await p.getAttribute('#connect','aria-describedby'),'pair-target');
+        const visible = await p.evaluate(()=>['pair-target','connect','cancel-pair'].every(id=>{
+          const el=document.getElementById(id),r=el.getBoundingClientRect();
+          return r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
+            el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1;
+        }) && document.getElementById('content').clientHeight>=78);
+        assert.ok(visible,'destination and submit controls must remain visible together');
+      }
+      assert.deepEqual(errors,[]);
+    } finally {await context.close();}
+  }
   for (const login of [false,true]) {
     const {page:p,context,errors} = await render('first',{width:344,height:401});
     try {

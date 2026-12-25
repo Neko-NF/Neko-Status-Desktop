@@ -307,8 +307,16 @@ option { background: var(--field); }
   border-radius: 2px;
 }
 #basic-share { flex-shrink: 0; margin: 0 8px; }
-#pair-form .segments { margin: 23px 0 14px; }
+#pair-form .segments { margin: 17px 0 13px; }
 #pair-form .fine { margin: 10px 0; }
+[data-page="pair"] #panel .inner { padding-block: 15px 18px; }
+#pair-form .option { padding-block: 9px; }
+#pair-form + .trust { padding-top: 11px; margin: 11px 0 0; }
+[data-page="pair"] .actions { flex-wrap: wrap; row-gap: 9px; }
+.pair-target { display: flex; flex: 0 0 100%; min-width: 0; gap: 8px; align-items: baseline; line-height: 1.4; }
+#pair-label { font-size: 12px; color: var(--soft); flex: none; }
+#pair-target { min-width: 0; user-select: text; font: 13px/1.4 Consolas, "Liberation Mono", monospace; overflow-wrap: anywhere; }
+[data-page="pair"] #content { scroll-padding-block: 10px; }
 .trust { color: var(--soft); border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 16px; align-items: flex-start; }
 .trust svg { margin-top: 3px; }
 .option { display: flex; align-items: flex-start; position: relative; gap: 12px; padding-block: 12px; cursor: pointer; }

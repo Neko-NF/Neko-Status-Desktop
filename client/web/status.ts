@@ -117,7 +117,9 @@ export function heading(s: Snapshot, now: number) {
     sent?.outcome === 'unknown' ? (s.stage === 'denied' ? '内容可能已送达' : live ? '本次结果未知' : '上次发送结果未知') :
     sent?.outcome === 'rejected' ? (live ? '本次被拒绝' : '上次发送被拒绝') :
     sent?.screen === 'mosaic' ? imageResult(sent, sent.imageResult) :
-    sent && sent.screen !== 'off' ? imageResult(sent) : '';
+    sent && sent.screen !== 'off' ? imageResult(sent) :
+    sent?.outcome === 'confirmed' && sent.title !== 'off'
+      ? sent.title === 'shared' ? '已发送应用和标题' : titleResult(sent) : '';
   return { live, offline, title, line, ack, signal, expiredAck, overdue, attention: !!s.storageBlocked || !!s.sessionMonitorUnavailable || overdue || offline || expiredAck || s.stage === 'denied',
     uncertain: !!sent && (sent.outcome === 'unknown' || sent.outcome === 'rejected' || sent.imageResult === 'failed' ||
       (sent.imageResult === 'unknown' && sent.outcome !== 'pending')) };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { age, heading, imageResult, readings, time, trend } from '../../client/web/status';
-import type { Sample, Snapshot } from '../../client/shared/model';
+import type { Receipt, Sample, Snapshot } from '../../client/shared/model';
 
 function reading(at:number,cpu:number|null): Sample {
   return {at,cpu,used:cpu,total:100,battery:null,ac:null};
@@ -109,6 +109,24 @@ test('receipt is distinct from permission, routine preflight and current sample 
   assert.equal(age(9,10,5000),true);
   assert.equal(age(10,10,5000),false);
   assert.equal(age(15002,1,15000),true);
+});
+
+test('confirmed title classifications appear without overstating permission or hiding delivery failures', () => {
+  const s = {stage:'confirmed',previous:'clear',prefs:{interval:30},now:1000,lastAck:1000} as Snapshot;
+  const view = (changes:Partial<Receipt>) => {
+    const row:Receipt = {id:1, at:950, acknowledgedAt:1000, outcome:'confirmed', title:'shared', screen:'off',
+      imageResult:'none', ...changes};
+    return heading({...s,receipts:[row]},s.now);
+  };
+  assert.equal(view({}).signal,'已发送应用和标题');
+  assert.equal(view({title:'off'}).signal,'');
+  assert.equal(view({title:'excluded'}).signal,'标题已排除');
+  assert.equal(view({title:'unavailable'}).signal,'标题保护性跳过');
+  assert.equal(view({title:'locked'}).signal,'标题锁定跳过');
+  assert.equal(view({title:'retry'}).signal,'标题重连跳过');
+  assert.equal(view({outcome:'unknown'}).signal,'本次结果未知');
+  assert.equal(view({outcome:'rejected'}).signal,'本次被拒绝');
+  assert.equal(view({screen:'mosaic',imageResult:'failed'}).signal,'保护图处理异常');
 });
 
 test('a response to an earlier grant is historical, even at identical wall times', () => {
