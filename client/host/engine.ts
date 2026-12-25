@@ -243,6 +243,12 @@ export class Engine {
     return false;
   }
 
+  // Reading a profile or checking other processes can block the event loop.
+  // Check the clocks again afterwards, before touching the next resource.
+  private granted(op: Attempt, checkOwner = false) {
+    return this.current(op) && (!checkOwner || this.alone()) && this.grantCurrent() && this.current(op);
+  }
+
   private async attempt(auth: Auth) {
     this.due = Infinity;
     if (!this.alone()) return;
@@ -253,15 +259,15 @@ export class Engine {
     this.s.beforeReport = true;
     try {
       this.notify();
-      if (!this.current(op) || !this.grantCurrent()) return;
+      if (!this.granted(op)) return;
       await this.host.api.authorize(auth, signal);
-      if (!this.current(op) || !this.alone() || !this.grantCurrent()) return;
+      if (!this.granted(op, true)) return;
       const data = await collect(this.s.scope, this.host.source, this.failures > 0, signal);
       if (!this.current(op)) return;
       const power = this.host.power();
       // Even a title-only or device-only report may now compete with a
       // newly started legacy agent. No receipt exists before dispatch.
-      if (!this.current(op) || !this.alone()) return;
+      if (!this.granted(op, true)) return;
       if (data.app || data.png) {
         let locked = true;
         try { locked = this.host.source.locked(); } catch { /* drop this snapshot */ }
@@ -270,7 +276,7 @@ export class Engine {
           return;
         }
       }
-      if (!this.current(op) || !this.grantCurrent()) return;
+      if (!this.current(op)) return;
       const receipt: Receipt = {
         id: ++this.serial, at: this.host.now(), acknowledgedAt: null, outcome: 'pending',
         title: data.title, screen: data.screen, imageResult: data.screen === 'mosaic' ? 'unknown' : 'none',
@@ -282,7 +288,7 @@ export class Engine {
       const result = this.host.api.send(auth, data, power, signal);
       this.notify();
       const imageResult = await result;
-      if (!this.current(op) || !this.grantCurrent()) return;
+      if (!this.granted(op)) return;
       receipt.imageResult = imageResult;
       receipt.acknowledgedAt = this.s.lastAck = this.host.now();
       this.s.priorAck = false;
@@ -292,7 +298,7 @@ export class Engine {
       this.s.stage = 'confirmed';
       this.queue(this.s.prefs.interval * 1000);
     } catch (error) {
-      if (!this.current(op) || !this.grantCurrent()) return;
+      if (!this.granted(op)) return;
       const issue = issueOf(error);
       // A binding conflict in a report reply can follow a successful write.
       const rejected = issue === 'limited' || (issue === 'denied' && !(error instanceof ReportTakeover));
@@ -665,7 +671,8 @@ export class Engine {
 
   shutdown(source?: ExitSource): Promise<void> {
     if (this.quitting) return this.quitting;
-    const auth = source && !this.expired() && active(this.s.stage) && this.host.store.grantCurrent() ? this.auth : null;
+    const auth = source && !this.expired() && active(this.s.stage) ? this.auth : null;
+    const { until } = this.s, deadline = this.deadline;
     this.stopped = true;
     this.dropPair();
     this.halt('paused');
@@ -673,9 +680,12 @@ export class Engine {
     this.grantedAt = undefined;
     this.auth = null;
     this.quitting = Promise.resolve().then(async () => {
-      if (auth && source) {
-        try { await this.host.api.exit(auth, source); } catch { /* Never replay on a different session. */ }
-      }
+      if (!auth || !source) return;
+      try {
+        if (!this.host.store.grantCurrent()) return;
+        if (until != null && (this.host.now() >= until || this.host.elapsed() >= deadline)) return;
+        await this.host.api.exit(auth, source);
+      } catch { /* Never replay on a different session. */ }
     }).finally(() => this.host.quit());
     return this.quitting;
   }

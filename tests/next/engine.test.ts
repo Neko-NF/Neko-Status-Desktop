@@ -452,6 +452,53 @@ test('expiry is checked at every async boundary on either clock, even before a t
   }
 });
 
+test('slow profile checks cannot carry work or a late reply across the grant deadline', async () => {
+  for (const clock of ['wall', 'mono'] as const) {
+    for (const phase of ['preflight','capture','dispatch','ack','error','exit'] as const) {
+      const f = fixture({ saved: true });
+      await f.start(15);
+      const stopOn = { preflight:1, capture:2, dispatch:3, ack:4, error:4, exit:1 }[phase];
+      let checks = 0;
+      f.env.store.grantCurrent = () => {
+        if (++checks === stopOn) f.clock[clock] += 900_000;
+        return true;
+      };
+      if (phase === 'exit') {
+        await f.engine.shutdown('tray');
+        assert.ok(!f.logs.includes('exit-tray'),clock);
+      } else {
+        if (phase === 'error') f.env.api.send = async () => { throw new Fault('denied'); };
+        const stopped = await f.step();
+        assert.equal(stopped.stage,'expired',phase);
+        assert.equal(stopped.lastAck,null,phase);
+        assert.equal(stopped.nextAt,null,phase);
+        if (phase === 'ack' || phase === 'error') {
+          assert.equal(stopped.receipts[0]?.outcome,'unknown',phase);
+        } else {
+          assert.equal(stopped.receipts.length,0,phase);
+          assert.ok(!f.logs.some(e=>e.startsWith('sent-')),phase);
+          if (phase !== 'dispatch') assert.ok(!f.logs.includes('foreground'),phase);
+          if (phase === 'preflight') assert.ok(!f.logs.includes('validate'),phase);
+        }
+      }
+      assert.equal(checks,stopOn,phase);
+    }
+  }
+});
+
+test('a desktop locked during the final disk read drops the already collected content', async () => {
+  const f = fixture({saved:true});
+  await f.start(15);
+  let reads = 0;
+  f.env.store.grantCurrent = () => { reads++; return true; };
+  f.env.source.locked = () => reads >= 3;
+  const next = await f.step();
+  assert.ok(f.logs.includes('thumbnail'));
+  assert.ok(!f.logs.some(e=>e.startsWith('sent-')));
+  assert.equal(next.receipts.length,0);
+  assert.equal(next.stage,'queued');
+});
+
 test('a takeover reply stops sharing but cannot mark the sent image rejected or acknowledged', async () => {
   for (const conflict of [true, false]) {
     const f = fixture({ saved: true });
