@@ -6,6 +6,7 @@ on:
       - 'client/**'
       - 'tests/next/**'
       - 'scripts/next.mjs'
+      - 'scripts/walkthrough/**'
       - 'scripts/electron-*.mjs'
       - 'build/electron-v2.nsh'
       - 'scripts/performance/hosted/**'
@@ -51,6 +52,14 @@ jobs:
           name: isolated-ui
           path: dist/next-evidence/review/
           retention-days: 7
+      - name: Bundle the offline preview from the same renderer
+        run: node scripts/walkthrough/build.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neko-electron-walkthrough
+          path: dist/walkthrough/Neko-Walkthrough.html
+          if-no-files-found: error
+          retention-days: 14
 
   windows-portable:
     runs-on: windows-latest

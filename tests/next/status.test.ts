@@ -99,6 +99,11 @@ test('receipt is distinct from permission, routine preflight and current sample 
   assert.equal(offline.title,'连接中断');
   assert.ok(offline.ack.includes(time(10000)));
   assert.ok(offline.line.includes(time(80000)));
+  const now = new Date(2026, 11, 31, 23, 59, 55).getTime();
+  const delayed = { ...test, stage:'limited' as const, nextAt: now + 86_400_000 };
+  assert.equal(heading(delayed,now).line,'明天 23:59:55 再试');
+  assert.equal(heading(delayed,now + 10000).line,'23:59:55 再试');
+  assert.equal(heading({...delayed,until:now + 10000},now).line,'明天 00:00:05 到时停止');
   for (const stage of ['limited','waiting'] as const) {
     const ending = heading({...test,stage,nextAt:80000,until:50000},42000);
     assert.ok(!ending.line.includes('再试'));

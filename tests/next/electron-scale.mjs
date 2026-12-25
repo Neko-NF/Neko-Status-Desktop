@@ -87,15 +87,22 @@ async function measure(row) {
     row.scroll[section] = span;
     if (span > 1) {
       await tab('content'); await reach('End');
-      await page.waitForFunction(() => {
-        const el = document.getElementById('content');
-        return el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
-      });
     }
     await visible(...bottom);
     if (span > 1) {
+      // At 125%, scrollHeight and clientHeight round independently while
+      // scrollTop can be fractional. Validate the keyboard position and hit
+      // targets first. A request for the native limit must not move the pane.
+      row.stage = section + '-end';
+      check(await page.evaluate(() => {
+        const el = document.getElementById('content');
+        const keyboard = el.scrollTop;
+        el.scrollTo({top:el.scrollHeight,behavior:'instant'});
+        return keyboard > 0 && keyboard === el.scrollTop;
+      }));
+      row.stage = section + '-home';
       await reach('Home');
-      await page.waitForFunction(() => document.getElementById('content').scrollTop <= 1);
+      check(await page.evaluate(() => document.getElementById('content').scrollTop === 0));
     }
   }
   async function shown(visible) {

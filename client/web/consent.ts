@@ -89,7 +89,7 @@ export function paintPair(s: Snapshot, login: boolean, waiting = false, acceptin
 
 export function scopePage(s: Snapshot, d: Draft) {
   return `${endpointLabel(s)}
-    <p class="lead">每 ${period(s.prefs.interval)} 发送一次。CPU 和内存读数始终留在本机。</p>
+    <p class="lead">发送间隔 ${period(s.prefs.interval)}，可能延后。CPU 和内存读数始终留在本机。</p>
     ${s.prefs.interval === 300 ? '<p class="fine warning">间隔 5 分钟时，网页可能短暂显示离线。</p>' : ''}
     <div class="choices">
       ${callout('basic','设备状态','在线或离开、电源、版本和会话标识。验证时会发送设备指纹。','check',d.basic)}

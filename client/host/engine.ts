@@ -58,7 +58,7 @@ export function trayLine(state: Pick<Snapshot, 'stage' | 'previous' | 'scope' | 
   const sharing = active(state.stage);
   const plan = state.until != null && state.nextAt != null && state.until <= state.nextAt ? '到时停止' : '将重试';
   const label = state.stage === 'waiting' ? '连接中断，' + plan
-    : state.stage === 'limited' ? '服务限流，' + plan
+    : state.stage === 'limited' ? '服务要求等待，' + plan
     : state.stage === 'denied' ? '设备验证异常，已停发'
     : state.stage === 'paused' ? '分享已暂停'
     : state.stage === 'expired' ? '分享已到期'

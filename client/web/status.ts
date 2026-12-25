@@ -8,6 +8,12 @@ export function stamp(ms: number, now: number) {
   const day = new Date(ms);
   return (day.toDateString() === new Date(now).toDateString() ? '' : `${day.getFullYear()}/${day.getMonth()+1}/${day.getDate()} `) + time(ms);
 }
+function scheduled(ms: number, now: number) {
+  // A 24-hour Retry-After need not end on the next local day at a DST boundary.
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  return new Date(ms).toDateString() === tomorrow.toDateString() ? '明天 ' + time(ms) : stamp(ms, now);
+}
 export function age(now: number, at: number, limit: number): boolean {
   return now < at || now - at > limit;
 }
@@ -21,7 +27,7 @@ export const issueText: Record<Issue, string> = {
   timeout: '等待服务回应超时。请稍后再试。',
   unconfirmed: '没有收到有效确认。请检查服务版本和地址。',
   denied: '验证未通过。请核对凭据和设备绑定。',
-  limited: '请求过于频繁。请等服务端允许后再试。',
+  limited: '服务要求稍后再试。',
   invalid: '内容不符合要求，请检查后重试。',
   storage: '无法保存。请检查目录权限、可用空间和配置版本，再退出并重开 Neko。',
   secret: '无法读写加密凭据。请使用原 Windows 账户，或先移除本机凭据。',
@@ -67,7 +73,7 @@ export function heading(s: Snapshot, now: number) {
   const sent = s.beforeReport && !renewing ? undefined : recent;
   const expiredAck = live && !s.priorAck && s.lastAck != null && age(now, s.lastAck, confirmationLimit(s.prefs.interval));
   const next = s.until != null && s.nextAt != null && s.until <= s.nextAt
-    ? `${time(s.until)} 到时停止` : `${time(s.nextAt ?? s.now)} 再试`;
+    ? `${scheduled(s.until, now)} 到时停止` : `${scheduled(s.nextAt ?? s.now, now)} 再试`;
   const rule = s.until ? `至 ${time(s.until, false)}` : '直到暂停或退出';
   const idle = !live || s.stage === 'queued' || s.stage === 'sending';
   // A valid receipt remains the most recent confirmation across routine renewals.
@@ -79,7 +85,7 @@ export function heading(s: Snapshot, now: number) {
     case 'paused': title = '已暂停'; line = '不会自动恢复分享'; break;
     case 'expired': title = '时间到了'; line = '分享已按时停止'; break;
     case 'denied': title = '设备验证异常'; line = '已停发，请核对绑定后重新配对'; break;
-    case 'limited': title = '服务限流'; line = next; break;
+    case 'limited': title = '服务要求等待'; line = next; break;
     case 'waiting':
       title = s.issue === 'timeout' ? '回应超时' : s.issue === 'unconfirmed' ? '未获确认' : '连接中断';
       line = next;

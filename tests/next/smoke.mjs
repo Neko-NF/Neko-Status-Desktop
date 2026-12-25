@@ -66,8 +66,28 @@ async function quit(app,w) {
   await stopped;
   current = undefined;
 }
-async function hideAndRestore(app,w,release = false,whileHidden) {
-  await w.keyboard.press('Control+w');
+// Exercise the real Electron objects in this instance only. These synthetic
+// events do not certify Windows Explorer, the overflow area or mouse hit testing.
+async function trayAction(app, action) {
+  await app.evaluate(({BrowserWindow}, action) => {
+    if (BrowserWindow.getAllWindows().some(win => win.isVisible())) throw new Error('window no longer hidden');
+    const { tray, menu } = globalThis.installedTray ?? {};
+    if (!tray || tray.isDestroyed() || !menu) throw new Error('tray or menu unavailable');
+    if (action === 'click') {
+      if (!tray.emit('click', {})) throw new Error('tray click not handled');
+      return;
+    }
+    const items = menu.items.filter(item => item.label === action);
+    if (items.length !== 1 || !items[0].visible || !items[0].enabled) throw new Error('tray action unavailable');
+    items[0].click({}, null, null);
+  }, action);
+}
+async function hideAndRestore(app,w,release = false,whileHidden,viaTray) {
+  if (viaTray) {
+    const window = await app.browserWindow(w);
+    try { await window.evaluate(win => win.close()); }
+    finally { await window.dispose(); }
+  } else await w.keyboard.press('Control+w');
   const limit = Date.now() + 3000;
   while (await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(x=>x.isVisible()))) {
     assert.ok(Date.now() < limit, 'native window stayed open');
@@ -84,10 +104,11 @@ async function hideAndRestore(app,w,release = false,whileHidden) {
       await measureResidency(app, service);
     }
   }
-  const onOpen = release ? app.waitForEvent('window') : null;
-  await app.evaluate(({app}) => {app.emit('second-instance');});
-  if (release) { w = await onOpen; await ready(w); }
-  else await shown(w);
+  const open = () => viaTray ? trayAction(app,viaTray) : app.evaluate(({app}) => { app.emit('second-instance'); });
+  if (release) {
+    [w] = await Promise.all([app.waitForEvent('window',{timeout:9000}),open()]);
+    await ready(w);
+  } else { await open(); await shown(w); }
   return w;
 }
 
@@ -334,13 +355,15 @@ try {
     const seen = new Map();
     const setMenu = Tray.prototype.setContextMenu;
     Tray.prototype.setContextMenu = function(menu) {
+      const result = setMenu.call(this,menu);
+      globalThis.installedTray = {tray:this, menu};
       if (menu) {
         const labels = menu.items.map(item=>item.label);
         globalThis.menus.shown.push(labels);
         if (seen.has(labels[0]) && seen.get(labels[0]) !== menu) globalThis.menus.replaced.push(labels[0]);
         seen.set(labels[0],menu);
       }
-      return setMenu.call(this,menu);
+      return result;
     };
     const update = Tray.prototype.setImage;
     Tray.prototype.setImage = function(image) {
@@ -400,6 +423,29 @@ try {
     '/api/auth/login','/api/auth/device-key','/api/auth/logout',
   ]);
   assert.equal(service.counts.confirmed,3);
+  await hideAndRestore(app,w,false,async () => {
+    assert.equal((await command(w,{kind:'read'})).state.stage,'confirmed');
+    const before = requests.length;
+    await trayAction(app,'暂停分享');
+    const {state} = await command(w,{kind:'read'});
+    assert.equal(state.stage,'paused');
+    assert.equal(state.nextAt,null);
+    assert.ok(await app.evaluate(() => {
+      const {items} = globalThis.installedTray.menu;
+      return items[0].label === '分享已暂停' && !items.some(item => item.label === '暂停分享');
+    }));
+    assert.equal(state.prefs.interval,5);
+    await wait(state.prefs.interval * 1000 + 500);
+    assert.equal(requests.length,before,'the next report must stay cancelled while hidden');
+  },'打开 Neko');
+  await stage(w,'paused');
+  assert.equal(service.counts.exits,0);
+  console.log('Native close, hidden tray Pause and Open menu callbacks passed');
+  await click(w,'primary-action');
+  await panel(w,'scope');
+  assert.equal(await w.locator('#basic').isChecked(),false);
+  await begin(w);
+  await stage(w,'confirmed');
   const memory = await command(w,{kind:'read'});
   assert.equal(memory.state.saved,false);
   assert.equal(memory.state.prefs.interval,5);
@@ -412,10 +458,11 @@ try {
   assert.equal((await command(w,{kind:'startup',enabled:true})).issue,'unavailable');
   await w.keyboard.press('Control+,');
   const release = !process.argv.includes('--quick');
-  w = await hideAndRestore(app,w,release);
+  const beforeRelease = service.counts.confirmed;
+  w = await hideAndRestore(app,w,release,undefined,'click');
   await panel(w,'preferences');
   if (release) {
-    assert.ok(service.counts.confirmed >= 6,'background reporting survives a released renderer');
+    assert.ok(service.counts.confirmed >= beforeRelease + 3,'background reporting survives a released renderer');
     // A scheduled 5 s report may coincide with reopening. Take the first
     // confirmed snapshot, including its receipt, rather than a racing read.
     const confirmed = await w.waitForFunction(async () => {
@@ -430,7 +477,7 @@ try {
   }
   await quit(app,w);
   assert.equal(service.counts.exits,1);
-  console.log('Login exchange, forget, serialization boundaries, tray restoration and intentional exit passed');
+  console.log('Login exchange, forget, serialization boundaries, Electron tray click binding and intentional exit passed');
   const previousCount = service.counts.reports;
   const relaunched = await launch(['--background']);
   await relaunched.evaluate(async ({app})=>app.whenReady());
