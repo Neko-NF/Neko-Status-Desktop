@@ -31,6 +31,18 @@ export interface Vault {
   decrypt(bytes: Buffer): string;
 }
 
+// A credential backend may be temporarily inaccessible. Never substitute a
+// plaintext store. Existing ciphertext remains locked until access returns.
+export function availableVault(storage: Pick<Electron.SafeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString'>): Vault | null {
+  try {
+    if (storage.isEncryptionAvailable()) return {
+      encrypt: secret => storage.encryptString(secret),
+      decrypt: bytes => storage.decryptString(bytes),
+    };
+  } catch { /* permit local use without saving credentials */ }
+  return null;
+}
+
 type Settings = Omit<Profile, 'key'>;
 type Stored = Settings & { version: 1; protectedKey: string | null };
 type LegacySource = Pick<Readout, 'legacy' | 'priorFeatures'> & {

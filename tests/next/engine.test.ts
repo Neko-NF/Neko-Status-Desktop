@@ -13,7 +13,7 @@ import { Store, type Profile, type Vault } from '../../client/host/store';
 
 const seconds = 1000;
 const grant = { title: true, screen: true, excluded: ['PRIVATE.exe'] };
-function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean; store?: Store } = {}) {
+function fixture(o: { saved?: boolean; windows?: boolean; monitorUnavailable?: boolean; locked?: boolean; store?: Store } = {}) {
   const logs: string[] = [], shots: Snapshot[] = [];
   const clock = { wall: 1000 * 1000, mono: 2000, previous: 'clear' as Snapshot['previous'], open: true };
   const profile: Profile = { endpoint: 'https://demo.example', key: o.saved ? 'private-key' : null,
@@ -21,6 +21,7 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean; stor
   const env: Environment = {
     now: () => clock.wall, elapsed: () => clock.mono, random: () => 0.5,
     device: '工作电脑', windows: o.windows ?? true, canSave: true, canPair: () => clock.open,
+    sessionMonitorUnavailable: o.monitorUnavailable,
     sample: at => { logs.push('sample'); return { at, cpu: 20, used: 300, total: 400, ac: true, battery: 92 }; },
     power: () => ({ away: false, ac: true, battery: 91 }),
     previous: () => clock.previous,
@@ -70,6 +71,23 @@ function fixture(o: { saved?: boolean; windows?: boolean; locked?: boolean; stor
   };
   return { env, engine, logs, shots, state, clock, send, edit, pair, verify, start, step, profile };
 }
+
+test('missing Windows bindings leave local readings and removal usable without transmitting credentials', async () => {
+  const f = fixture({ windows:false, monitorUnavailable:true });
+  assert.equal(f.state().sessionMonitorUnavailable,true);
+  assert.equal((await f.pair()).issue,'sessionMonitor');
+  assert.equal((await f.edit('pair', {method:'login',endpoint:'https://demo.example',user:'synthetic',
+    secret:'dummy',remember:false})).issue,'sessionMonitor');
+  assert.equal((await f.edit('settings',{prefs:DEFAULTS})).issue,'sessionMonitor');
+  assert.equal((await f.step()).samples.length,1);
+  assert.deepEqual(f.logs,['sample']);
+  const g = fixture({saved:true, windows:false, monitorUnavailable:true});
+  assert.equal((await g.start(0,emptyScope())).issue,'sessionMonitor');
+  await g.step();
+  assert.deepEqual(g.logs,['sample']);
+  assert.equal((await g.edit('forget')).state.paired,false);
+  assert.equal(g.profile.key,null);
+});
 
 test('local first. Closed histories are bounded, no remote tasks or fake zero when a sensor fails', async () => {
   const { env, state, logs, step, engine } = fixture();

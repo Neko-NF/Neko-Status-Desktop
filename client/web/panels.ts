@@ -49,6 +49,7 @@ export function preferences(s: Snapshot) {
   if (s.sessionMonitorUnavailable) return `<section>
     <h2 class="section-name">无法检测锁屏</h2>
     <p>无法确认 Windows 锁屏状态，已阻止配对和分享。请退出 Neko 后重新打开。</p>
+    ${s.runtime === 'electron' ? '<p class="fine">请检查程序是否完整。便携版需解压整个文件夹，安装版可重新安装。原有配对不会自动移除。</p>' : ''}
     <p class="fine">设置暂时只读，仍可移除配对。收起窗口不会重新检测。</p>
     <button type="button" id="exit" data-action="exit" class="row-link danger">${icon('exit')}<b>退出 Neko</b></button>
     ${s.paired || s.lockedCredential ? row('forget','link','管理配对',escape(s.endpoint)) : ''}

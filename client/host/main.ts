@@ -11,7 +11,7 @@ import { Fault } from '../shared/validate';
 import { Engine, trayLine } from './engine';
 import { deviceIdentity, Sampler, system, viewport } from './platform';
 import { Protocol } from './protocol';
-import { Store } from './store';
+import { Store, availableVault } from './store';
 import { loginItem } from './startup';
 import { Updater } from './update';
 import { windows, type Win } from './windows';
@@ -309,10 +309,7 @@ function start() {
     }
   }
   bind();
-  const vault = win && safeStorage.isEncryptionAvailable() ? {
-    encrypt: (text: string) => safeStorage.encryptString(text),
-    decrypt: (bytes: Buffer) => safeStorage.decryptString(bytes),
-  } : null;
+  const vault = win ? availableVault(safeStorage) : null;
   const previous = () => win ? win.previous() : process.platform === 'win32' ? 'unknown' as const : 'clear' as const;
   const power = () => win?.power() ?? { ac: null, battery: null };
   const identity = isolated ? deviceIdentity({
@@ -325,6 +322,7 @@ function start() {
   engine = new Engine({
     now: Date.now, elapsed: () => performance.now(), random: Math.random,
     windows: !!win, canSave: !!vault, canPair, device: identity.device,
+    sessionMonitorUnavailable: process.platform === 'win32' && !win,
     isolated: !!isolated,
     trayUnavailable: () => !tray,
     sample(at) {

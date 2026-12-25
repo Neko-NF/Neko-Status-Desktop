@@ -44,6 +44,12 @@ export function validRule(value: unknown): value is string {
     /^[^\\/<>:"|?*]+\.exe$/iu.test(value);
 }
 
+// Compare conservatively for exclusion only. Keep the original rule and the
+// existing profile format, even when two old entries now protect the same app.
+export function exclusionKey(name: string): string {
+  return name.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
+}
+
 export function validRules(rules: unknown): rules is string[] {
   return Array.isArray(rules) && rules.length <= 64 && rules.every(validRule)
     && new Set(rules.map(name => name.toLowerCase())).size === rules.length;

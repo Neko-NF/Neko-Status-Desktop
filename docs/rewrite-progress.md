@@ -484,3 +484,10 @@
 - 验证分支 `rewrite-v2-lab` 保留 Linux 托盘测试与截图复核工具。`38fe8f9` 的第二父提交 `5c410b6` 单独存放工作区中断前的原始草稿，验证分支文件树与 `596d2cb` 一致。中断的本地驻留测量未计入完成结果。
 - 暂停时，[Windows 五版长测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51665214788)、[隐私试算成本](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51690651566)和 [Linux 托盘长测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51691395122)已启动，未归档完整结果。Linux 四轮预检已通过。若恢复，先用 `git status -sb`、`gh pr checks 5` 和 `gh run view <运行号>` 核对现场，再复核长测归档工具与固定版本的报告格式。首页标题回执、短窗地址复核和托盘轮廓仍在评审阶段。
 - 部署端未结问题检查未完成。
+
+## 2026-12-25 UTC · Electron 接续
+
+- 自封存点 `4057b52` 恢复。当前用户指定 Electron 优先，Rust 仅在[独立交接仓库](https://github.com/Neko-NF/Neko-Status-Desktop-Rust)整理迁移手册，不推进 Rust 实现。原分支保留封存的实验以供查阅，禁止将其混入 Electron 发行目录。
+- 部署端未结问题检查未完成。可访问 server-import 源码与本地合成服务，无法读取部署机器的本地问题库。相关、延期、无关 ID 均未知，未标记解决。保持诊断 schema v1，未增加采集。
+- 原 SHA 的 PR 检查 9 项成功，当前 Linux 复跑本机 Electron 冒烟、36 张逐像素基线与 16 组历史比较通过。先复现 3 处失败。修复 Windows 适配器缺失后仍能配对、Unicode 等价程序名漏排除、标题与服务端保留字段碰撞。密钥库探测异常时保留密文，不启用明文回退。
+- `npm run check:next`、`npm run test:next`（198 通过，Windows 限定 1 项）、Xvfb 下 `npm run test:smoke:next`、诊断契约与差异检查通过。下一步核对配置并发替换和分享回执，独立打包 Electron。

@@ -2,7 +2,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import type { Example, Scope, Selection } from '../shared/model';
 import { HEIGHT, mosaicRows, ROW_BYTES, WIDTH } from '../shared/mosaic';
 import { subject } from '../shared/trial';
-import { Fault, validRule, validRules } from '../shared/validate';
+import { exclusionKey, Fault, validRule, validRules } from '../shared/validate';
 
 export interface Foreground { name: string; id: string; title: string }
 type Identity = Pick<Foreground, 'id' | 'name'>;
@@ -23,8 +23,8 @@ function block(scope: Scope, reason: 'excluded' | 'unavailable' | 'locked' | 're
 
 function restriction(scope: Scope, focus: Identity) {
   if (!focus.id || !validRule(focus.name) || !validRules(scope.excluded)) return 'unavailable';
-  const name = focus.name.toLowerCase();
-  return scope.excluded.some(rule => rule.toLowerCase() === name) ? 'excluded' : null;
+  const name = exclusionKey(focus.name);
+  return scope.excluded.some(rule => exclusionKey(rule) === name) ? 'excluded' : null;
 }
 
 // Both caption APIs are observations. Authorize even the length query only
@@ -38,11 +38,19 @@ export function observe(scope: Scope, focus: Identity, first: Identity | undefin
   return title === null ? null : { ...focus, title };
 }
 
+// server-import stores metadata as a special application and groups consecutive
+// updates by title. Do not alias a real caption to metadata or to private mode.
+function shareableTitle(title: string) {
+  if (!title || title.length > 191 || /[\p{Cc}\p{Cs}]/u.test(title)) return false;
+  const key = title.normalize('NFKD').replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, '').trim().toLowerCase();
+  return key !== '' && key !== '__neko_meta__' && key !== '隐身模式';
+}
+
 export function choose(scope: Scope, focus: Foreground | null): Selection {
   if (!focus) return block(scope, 'unavailable');
   const blocked = restriction(scope, focus);
   if (blocked) return block(scope, blocked);
-  return { title: scope.title ? (focus.title && focus.title.length <= 191 && focus.name.length <= 128 ? 'shared' : 'unavailable') : 'off',
+  return { title: scope.title ? (shareableTitle(focus.title) ? 'shared' : 'unavailable') : 'off',
     screen: scope.screen ? 'mosaic' : 'off' };
 }
 

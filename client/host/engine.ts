@@ -13,6 +13,7 @@ export interface Environment {
   elapsed(): number;
   random(): number;
   windows: boolean;
+  sessionMonitorUnavailable?: boolean;
   isolated?: boolean;
   device: string;
   canSave: boolean;
@@ -106,6 +107,7 @@ export class Engine {
     this.s = {
       protocol: 1, version: NEKO_VERSION, runtime: 'electron', revision: 0, context: 0, now: host.now(),
       windows: host.windows, device: host.device, previous: this.previous(),
+      ...(host.sessionMonitorUnavailable ? { sessionMonitorUnavailable:true } : {}),
       ...(host.isolated ? {isolated:true} : {}),
       prefs: profile.prefs, startup: false, legacy, priorFeatures, storageWarning: warning, storageBlocked,
       paired: !!this.auth, saved: !!this.auth || locked, canSave: host.canSave, connecting: false,
@@ -514,6 +516,8 @@ export class Engine {
     try {
       const c = parse(value);
       if (this.stopped) throw new Fault('cancelled');
+      if (this.s.sessionMonitorUnavailable && !['read','recheck','preview','pause','cancel','cancelPair','withdraw',
+        'forget','hide','exit'].includes(c.kind)) throw new Fault('sessionMonitor');
       this.expirePair();
       this.expired();
       if ('context' in c) {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { inflateSync } from 'node:zlib';
 import { emptyScope } from '../../client/shared/model';
-import { choose, example, protect, collect, type CaptureSource, type Foreground } from '../../client/host/privacy';
+import { choose, example, protect, collect, observe, type CaptureSource, type Foreground } from '../../client/host/privacy';
 
 const focus = { name: 'Editor.exe', id: 'front', title: 'Only this caption' };
 const grant = { screen: true, title: true, excluded: ['Secret.exe'] };
@@ -18,6 +18,31 @@ test('examples run the same classifier as the real foreground', () => {
   assert.deepEqual(example(grant, 'unavailable'), choose(grant, null));
   assert.deepEqual(example({ ...grant, excluded: [] }, 'private'), { screen: 'mosaic', title: 'shared' });
   assert.deepEqual(choose(grant, { ...focus, name: 'C:\\secret.exe' }), { screen: 'unavailable', title: 'unavailable' });
+});
+
+test('Windows name variants are excluded before reading a caption or touching the screen', async () => {
+  let observed = 0;
+  for (const [rule, name] of [['Σ.exe','ς.exe'], ['ſ.exe','S.EXE'], ['É.exe','E\u0301.exe'], ['ᲀ.exe','В.exe'],
+    ['İ.exe','i\u0307.exe'], ['ẞ.exe','SS.exe']] as const) {
+    const scope = { ...grant, excluded: [rule] };
+    const item = await collect(scope, source({
+      foreground: (s, initial) => observe(s, { name, id: focus.id }, initial, () => { observed++; return 'must not read'; }),
+      thumbnail: async () => { observed++; return thumbnail(); },
+    }), false, signal());
+    assert.deepEqual(item, { title:'excluded', screen:'excluded' }, name);
+  }
+  assert.equal(observed, 0);
+  assert.equal(choose({ ...grant, excluded: ['Notes.exe'] }, { ...focus, name:'Notepad.exe' }).title,'shared');
+});
+
+test('service metadata and privacy placeholders cannot be submitted as application names', async () => {
+  for (const title of ['__neko_meta__', '__NEKO_Meta__ ', '隐身模式', ' 隐身模式 ', '＿_neko_meta__', '   ']) {
+    const data = await collect(grant, source({ foreground: () => ({...focus, title}) }), false, signal());
+    assert.equal(data.title,'unavailable',title);
+    assert.equal(data.app,undefined);
+    assert.equal(data.screen,'mosaic','independent screen grant');
+  }
+  assert.equal(choose(grant, { ...focus, title:'隐身模式说明.txt' }).title, 'shared');
 });
 
 test('empty captions and rule order are independent of the active example', () => {

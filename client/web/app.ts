@@ -3,7 +3,7 @@ import {
   active, type Bridge, type Channel, type Command, type Example, type Interval, type Limit, type MigrationReview,
   type Preferences, type Reply, type Snapshot, type Theme,
 } from '../shared/model';
-import { endpoint, parse, validRule } from '../shared/validate';
+import { endpoint, exclusionKey, parse, validRule } from '../shared/validate';
 import { place, type Place, type WindowControls } from '../shared/view';
 import { desktop } from './bridge';
 import { subject } from '../shared/trial';
@@ -518,11 +518,12 @@ function addRule() {
   const name = value('app-rule');
   const rules = simulation.scope.excluded;
   if (!validRule(name)) return validation('app-rule','请填完整文件名，如 Notes.exe。不要包含路径或隐藏字符。');
-  if (rules.some(x => x.toLowerCase() === name.toLowerCase())) return validation('app-rule','该程序已在排除名单。');
+  const key = exclusionKey(name);
+  if (rules.some(x => exclusionKey(x) === key)) return validation('app-rule','该程序已在排除名单。');
   if (rules.length >= 64) return validation('app-rule','最多可排除 64 个程序，请先移除不需要的项目。');
   rules.push(name);
   const matching = (['regular','notes','untitled'] as const)
-    .find(kind => subject(simulation.scope,kind)?.name.toLowerCase() === name.toLowerCase());
+    .find(kind => exclusionKey(subject(simulation.scope,kind)?.name ?? '') === key);
   if (matching) selectExample(matching);
   el<HTMLInputElement>('app-rule').value = '';
   paintRules(simulation.scope,editing());

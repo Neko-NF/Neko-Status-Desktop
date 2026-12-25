@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULTS, DEFAULT_ENDPOINT, type Preferences, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
-import { Store, type Profile, type Vault } from '../../client/host/store';
+import { availableVault, Store, type Profile, type Vault } from '../../client/host/store';
 
 const initial = (): Profile => ({
   prefs: { ...DEFAULTS }, endpoint: DEFAULT_ENDPOINT, excluded: [], key: null, migration: null,
@@ -15,6 +15,23 @@ const paired: Profile = {
   excluded: ['Private.exe'], key: 'synthetic-device-key', migration: null,
 };
 const issue = (code: string) => (error: unknown) => error instanceof Fault && error.issue === code;
+
+test('failed vault discovery preserves a locked profile and cannot save or expose plaintext', t => {
+  const { store, folder, primary, vault } = setup(t);
+  store.read();
+  store.write(paired);
+  const before = readFileSync(primary);
+  const adapter = { isEncryptionAvailable: () => true, encryptString:vault.encrypt, decryptString:vault.decrypt };
+  for (const probe of [() => false, () => { throw new Error('synthetic failure'); }]) {
+    const current = availableVault({...adapter,isEncryptionAvailable:probe});
+    assert.equal(current,null);
+    const loaded = new Store(folder, [], current).read();
+    assert.equal(loaded.locked,true);
+    assert.equal(loaded.profile.key,null);
+    assert.deepEqual(readFileSync(primary),before);
+  }
+  assert.deepEqual(new Store(folder, [], availableVault(adapter)).read().profile,paired);
+});
 
 function migrate(store: Store, apply: boolean) {
   const review = store.reviewMigration(4);
