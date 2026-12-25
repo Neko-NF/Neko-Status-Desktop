@@ -470,3 +470,9 @@
 - [试算规则和小窗](rewrite/privacy-trial.md)在 Rust、Web 和[离线演示](rewrite/walkthrough.md)同步。用同一桌面走生产色块算法并核对每个颜色通道，前台窗口换层、同名排除、名单放弃、慢响应和失败恢复分别有测试。合成图不带真实内容，不改变分享授权。
 - [浏览器、Rust 与真实文件](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51688096869)通过类型、逻辑、构建、孤立离线交互和 143 个场景、88 次 axe 检查。首次逐像素检查捕获 28 个圆角像素波动，查明局部重绘影响后，[两次逐帧复查](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51690134292)各 36 张当前图和 16 组历史比较通过。可依次用 `node scripts/next.mjs web` 和 `node scripts/visual-review/check.mjs` 复查。仍需真实读屏与缩放核对。
 - 下一步在 Windows 分离静止与持续切换试算的成本。回退点 `c06dde5`。部署端未结问题检查未完成。
+
+## 新增能力单独测量
+
+- [测量方法](../scripts/performance/trial/README.md)固定 3 组顺序和每段 180 秒。首页、静止试算与持续切换各用新进程，Windows UI 自动化逐次检查单选结果。未启用真实分享，不访问用户屏幕。该实验不更改先前五版长测。
+- [Windows 合成自检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51688266324)已通过报告、布局、时间线、拒绝不完整样本等检查。当前提交触发正式测量，结果以实测为准。下载后可执行 `node scripts/performance/trial/report.mjs dist/trial` 复核。下一步保留并审查原始数据与观测范围。
+- 回退点 `c58c7ea`。部署端未结问题检查未完成。

@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 为 Windows 原生版新增同机试算成本测量，分开报告首页、静止试算与连续切换的 CPU、内存和响应时间。
+
 - 在合成桌面点选编辑器、便笺和阅读器，区分无标题与未识别，明确排除名单的采用与放弃。
 
 - 为旧版启动项交接补上浅色与深色断网提示断言。
