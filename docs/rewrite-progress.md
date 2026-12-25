@@ -1,5 +1,7 @@
 # Neko 下一代桌面端 · 工作记录
 
+**当前试用版本为 [Electron v2](rewrite/electron.md)。** [安装与迁移](rewrite/electron.md#旧版交接与回退) · [离线体验](rewrite/walkthrough.md) · [资源实测](rewrite/performance-electron.md) · [Rust 交接手册](https://github.com/Neko-NF/Neko-Status-Desktop-Rust)。下文按时间保留各次实验的记录及当时的计划。原仓库里的 Rust 试验已封存，独立新仓库仅含手册。
+
 唯一进度入口。开发分支 [rewrite-v2](https://github.com/Neko-NF/Neko-Status-Desktop/tree/rewrite-v2) 从当时最新稳定版 `v1.4.1` / `588560c` 创建，首个远端提交 `7a063f6`。整合点 `5efbeca` 沿用初始调查的 `v1.5.0-beta.3` / `83349259253ccdaaab290e7cbca887b918c30f71` 协议与校验基础。仅提交推送开发分支，无主线写入、发版或部署。回退可在独立目录执行 `git worktree add --detach ../neko-baseline 8334925`，避免覆盖本地改动。旧版仅供对照，历史目录 `_archive_electron_v1` 不参与运行。
 
 ## 2026-12-24 UTC · 入口核查
@@ -602,3 +604,11 @@
 - `ad4ef17` 的 [Windows ZIP](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51788939320) 在 125% 配对页按 End 后超时，其余三档、登录项和安装流程通过。改为先验证键盘操作后的实际可见性与命中，再核对滚动位置已精确到达浏览器原生极值，避开两个整数几何量之差与小数滚动量的混用。Linux Electron 四档通过，Windows 另见后续运行。
 - 托盘冒烟现在还会关闭真实窗口、在隐藏状态点菜单暂停、跨越下一个发送周期再打开，窗口销毁后触发托盘单击。独立 Linux 验证通过，逐一去掉三处绑定都能检出。未实测 Explorer 图标位置和物理点击。PR 的窗口任务额外打包同源离线演示，用户可直接解压查看。
 - 类型与新版单元检查通过 220 项，Linux 跳过仅 Windows 的一项。三张授权图的变动只在首行说明，已复核。38 张当前画面逐像素一致，20 组历史差异符合预期。按交付要求不增加长测轮次。部署端未结问题检查未完成，未取得部署机本地访问。
+
+## 2026-12-25 UTC · Electron 预览版交接
+
+- 当前 [使用与维护](rewrite/electron.md)集中列出安装、范围确认、回执、旧版停发、手动更新与回退。根目录介绍对应 `rewrite-v2` 的 Electron 入口，保留旧版说明固定链接。独立 [Rust 手册](https://github.com/Neko-NF/Neko-Status-Desktop-Rust/tree/7fbaa493b05c0af2d7a805f31d6490e6e3ec9cfa)为 9 个 Markdown 文件，已复核 170 条引用，没有源代码、项目约束或测试门槛。
+- `6bfd67c` 的 PR 9 项检查通过。[Windows 构建](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51790254841)通过 408 项旧版、221 项新版单元测试，无跳过。另有 16 项夹具及旧版冒烟、视觉和打包。[窗口任务](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51790254823)验证了 145 张场景、90 次无障碍扫描、原生关窗与托盘回调、四档缩放、安装中断恢复、卸载及登录项。独立长测另计。归档首轮 125% 超时和四档通过的[原始记录](rewrite/performance-electron.md)，运行结果没有覆盖原失败记录。
+- Windows 预览包与本地交叉构建分别核对同批摘要和 ZIP 内 78 个文件。未签名，未发布。下载的 GitHub 演示与本地 HTML 字节一致。静音录屏 1280 × 840、30 fps、41.50 秒。PR 保持草稿。部署端未结问题检查未完成，未取得部署机本地访问。
+- 依照缩短要求，停止 [Windows Full 与 Soak](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51788931881)，均保留约 19 分钟旧版部分样本及未通过完整性检查的摘要。[短场景与资料](rewrite/performance-electron.md)分别标明来源，不能用旧版部分记录得出新版降幅。
+- [Linux 两版各 15 分钟](rewrite/tray-retention.md)均为 181 个观测点，零渲染进程，90/90 次接收确认。全树私有驻留中位数从 131.039 到 130.910 MiB。仅一轮，差异很小。提前停止的记录保留中断标志。已检查归档文件清单、脱敏范围、摘要和文档相对链接。本次收尾仅提交说明和证据，未更改运行代码，不重复触发整套 CI。

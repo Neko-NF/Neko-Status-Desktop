@@ -2,7 +2,7 @@
 
 在 [PR #5 的检查](https://github.com/Neko-NF/Neko-Status-Desktop/pull/5/checks)中打开最新通过的 **Desktop interaction**。下载 `neko-electron-walkthrough` 并解压，打开 `Neko-Walkthrough.html`。构建产物保留 14 天。若已过期，可按下文从源码生成。
 
-双击 `dist/walkthrough/Neko-Walkthrough.html`，用支持本地 JavaScript 的现代浏览器打开。只需这一个文件。无需安装、登录、联网或输入密钥。另有静音短片 `dist/walkthrough/Neko-Walkthrough.mp4`。
+演示只需这一个文件。用支持本地 JavaScript 的现代浏览器打开，无需安装、登录、联网或输入密钥。本地生成的文件位于 `dist/walkthrough/Neko-Walkthrough.html`。运行录制脚本还会生成静音短片 `dist/walkthrough/Neko-Walkthrough.mp4`。
 
 窗口里的读数、前台应用、连接、上报、托盘和更新都是模拟的。切换场景会重置设备和本次操作。切换至深色或浅色会在当前页保留外观。重载页面不会恢复试用记录。
 
