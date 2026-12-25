@@ -14,6 +14,8 @@ use crate::model::{Channel, Issue, Phase, Runtime, Update, VERSION};
 mod cache;
 mod catalog;
 mod feed;
+#[cfg(any(windows, test))]
+mod installation;
 #[cfg(windows)]
 mod windows;
 
@@ -42,8 +44,14 @@ impl Product {
         }
     }
 
+    #[cfg(any(windows, test))]
+    fn key(self) -> String {
+        format!("NekoNext{}", self.label())
+    }
+
+    #[cfg(any(windows, test))]
     fn executable(self) -> String {
-        format!("NekoNext{}.exe", self.label())
+        format!("{}.exe", self.key())
     }
 
     #[cfg(any(windows, test))]
@@ -112,48 +120,55 @@ fn same_product(
 }
 
 trait Platform: feed::Feed {
+    // Never retain installation handles or authority in a plan or idle updater.
+    type Installation;
+    async fn installed(&self, product: Product, version: &str)
+    -> Result<Self::Installation, Issue>;
+    async fn recheck(&self, installed: &Self::Installation) -> Result<(), Issue>;
     // A verifier can do blocking work off-thread. It never owns launch rights.
-    async fn verify(&self, image: Locked, product: Product, version: &str)
-    -> Result<Locked, Issue>;
-    fn launch(&self, image: &Locked) -> Result<(), Issue>;
+    async fn verify(
+        &self,
+        image: Locked,
+        installed: &Self::Installation,
+        version: &str,
+    ) -> Result<Locked, Issue>;
+    fn launch(&self, image: &Locked, installed: &Self::Installation) -> Result<(), Issue>;
 }
 
 struct Live {
     client: reqwest::Client,
-    #[cfg(windows)]
-    running: PathBuf,
 }
 
 impl Live {
-    fn new(product: Product) -> Result<Self, Issue> {
+    fn new() -> Result<Self, Issue> {
         if !cfg!(all(windows, target_arch = "x86_64"))
             || cfg!(test)
             || std::env::var_os("NEKO_NEXT_HOME").is_some()
         {
             return Err(Issue::Unavailable);
         }
-        let running = std::env::current_exe().map_err(|_| Issue::Unavailable)?;
-        if !running
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(product.executable().as_str()))
-        {
-            return Err(Issue::Unavailable);
-        }
         Ok(Self {
             client: feed::client()?,
-            #[cfg(windows)]
-            running,
         })
     }
 }
 
 #[cfg(not(windows))]
 impl Platform for Live {
-    async fn verify(&self, _: Locked, _: Product, _: &str) -> Result<Locked, Issue> {
+    type Installation = ();
+    async fn installed(&self, _: Product, _: &str) -> Result<(), Issue> {
         Err(Issue::Unavailable)
     }
 
-    fn launch(&self, _: &Locked) -> Result<(), Issue> {
+    async fn recheck(&self, _: &()) -> Result<(), Issue> {
+        Err(Issue::Unavailable)
+    }
+
+    async fn verify(&self, _: Locked, _: &(), _: &str) -> Result<Locked, Issue> {
+        Err(Issue::Unavailable)
+    }
+
+    fn launch(&self, _: &Locked, _: &()) -> Result<(), Issue> {
         Err(Issue::Unavailable)
     }
 }
@@ -249,7 +264,8 @@ impl Updater {
     }
 
     pub async fn run(&mut self, action: Action, channel: Channel) -> Result<Update, Issue> {
-        let live = Live::new(self.product()?)?;
+        self.product()?;
+        let live = Live::new()?;
         self.run_with(&live, VERSION, action, channel).await
     }
 
@@ -281,30 +297,30 @@ impl Updater {
         channel: Channel,
         previous: Option<Plan>,
     ) -> Result<(Option<Plan>, Update), Issue> {
-        let mut plan = if action == Action::Check {
-            self.check(platform, channel, version).await?
-        } else {
-            previous.ok_or(Issue::Unavailable)?
-        };
+        if action == Action::Check {
+            return self.check(platform, channel, version).await;
+        }
+        let mut plan = previous.ok_or(Issue::Unavailable)?;
         if plan.channel != channel {
             return Err(Issue::Stale);
         }
+        let installed = platform.installed(self.product()?, version).await?;
         match action {
-            Action::Check => {}
             Action::Download if !plan.verified => {
                 let asset = plan.next.as_ref().ok_or(Issue::Unavailable)?;
-                self.download(platform, asset).await?;
+                self.download(platform, &installed, asset).await?;
                 plan.verified = true;
             }
             Action::Install if plan.verified => {
                 let asset = plan.next.as_ref().ok_or(Issue::Unavailable)?;
                 let marker = Transition::new(version, asset);
-                self.handoff(platform, asset, &marker, false).await?;
+                self.handoff(platform, installed, asset, &marker, false)
+                    .await?;
                 return Ok((None, plan.state()));
             }
             Action::Rollback => {
                 let prior = plan.previous.ok_or(Issue::Unavailable)?;
-                self.handoff(platform, &prior.asset, &prior.marker, true)
+                self.handoff(platform, installed, &prior.asset, &prior.marker, true)
                     .await?;
                 return Ok((
                     None,
@@ -321,9 +337,10 @@ impl Updater {
         Ok((Some(plan), state))
     }
 
-    async fn verify(
+    async fn verify<P: Platform>(
         &self,
-        platform: &impl Platform,
+        platform: &P,
+        installed: &P::Installation,
         cache: Arc<Cache>,
         asset: &Artifact,
         staged: Option<Staged>,
@@ -332,7 +349,7 @@ impl Updater {
         let image = Locked::inspect(cache, product, asset, staged).await?;
         tokio::time::timeout(
             Duration::from_secs(30),
-            platform.verify(image, product, &asset.version),
+            platform.verify(image, installed, &asset.version),
         )
         .await
         .map_err(|_| Issue::Timeout)?
@@ -343,12 +360,28 @@ impl Updater {
         platform: &impl Platform,
         channel: Channel,
         version: &str,
-    ) -> Result<Plan, Issue> {
+    ) -> Result<(Option<Plan>, Update), Issue> {
         let product = self.product()?;
-        let releases = catalog::select(&feed::catalog(platform).await?, product, channel, version)?;
+        let data = feed::catalog(platform).await?;
+        let manual = || {
+            Ok((
+                None,
+                Update {
+                    phase: Phase::Manual,
+                    version: catalog::portable_version(&data, product, channel, version)?,
+                    ..Update::default()
+                },
+            ))
+        };
+        // A portable copy can share the profile and product with a different
+        // installed copy. Do not even open that copy's cache for a lookup.
+        let Ok(installed) = platform.installed(product, version).await else {
+            return manual();
+        };
+        let releases = catalog::select(&data, product, channel, version)?;
         let mut plan = Plan {
             channel,
-            next: releases.next,
+            next: releases.next.clone(),
             previous: None,
             verified: false,
         };
@@ -358,7 +391,7 @@ impl Updater {
                 let marker = Transition::new(&asset.version, &current);
                 if cache.confirm(&marker).is_ok()
                     && self
-                        .verify(platform, Arc::clone(&cache), &asset, None)
+                        .verify(platform, &installed, Arc::clone(&cache), &asset, None)
                         .await
                         .is_ok()
                 {
@@ -366,13 +399,25 @@ impl Updater {
                 }
             }
             if let Some(asset) = &plan.next {
-                plan.verified = self.verify(platform, cache, asset, None).await.is_ok();
+                plan.verified = self
+                    .verify(platform, &installed, cache, asset, None)
+                    .await
+                    .is_ok();
             }
         }
-        Ok(plan)
+        if platform.recheck(&installed).await.is_err() {
+            return manual();
+        }
+        let state = plan.state();
+        Ok((Some(plan), state))
     }
 
-    async fn download(&self, platform: &impl Platform, asset: &Artifact) -> Result<(), Issue> {
+    async fn download<P: Platform>(
+        &self,
+        platform: &P,
+        installed: &P::Installation,
+        asset: &Artifact,
+    ) -> Result<(), Issue> {
         let cache = self.cache(true)?;
         let product = self.product()?;
         let mut temporary = Staged::new(Arc::clone(&cache), true)?;
@@ -382,21 +427,25 @@ impl Updater {
             Ok(temporary)
         })
         .await?;
-        let image = self.verify(platform, cache, asset, Some(temporary)).await?;
+        let image = self
+            .verify(platform, installed, cache, asset, Some(temporary))
+            .await?;
         tokio::task::yield_now().await;
+        platform.recheck(installed).await?;
         image.publish(&product.filename(&asset.version))
     }
 
-    async fn handoff(
+    async fn handoff<P: Platform>(
         &self,
-        platform: &impl Platform,
+        platform: &P,
+        installed: P::Installation,
         asset: &Artifact,
         marker: &Transition,
         rollback: bool,
     ) -> Result<(), Issue> {
         let cache = self.cache(false)?;
         let image = self
-            .verify(platform, Arc::clone(&cache), asset, None)
+            .verify(platform, &installed, Arc::clone(&cache), asset, None)
             .await?;
         let pending = if rollback {
             None
@@ -407,10 +456,12 @@ impl Updater {
         };
         // One final cancellation point before crossing the process boundary.
         tokio::task::yield_now().await;
+        platform.recheck(&installed).await?;
         if rollback {
             cache.confirm(marker)?;
         }
-        platform.launch(&image)?;
+        platform.launch(&image, &installed)?;
+        drop(installed);
         // No more suspension or fallible return after CreateProcess. The host
         // must exit exactly once even if the receipt cannot be committed.
         self.gate.store(HANDED_OFF, Ordering::Release);

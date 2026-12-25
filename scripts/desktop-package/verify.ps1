@@ -197,6 +197,36 @@ function Assert-NekoInstalled([hashtable]$Package) {
     Assert-NekoCondition ((Get-NekoHash $shortcut) -ceq $lines[-1]) 'exact Start menu entry'
 }
 
+function Assert-NekoUpdateLayout {
+    # Run only the ignored layout test. It never creates an update plan
+    # or invokes the trust provider. Keep its inputs local to
+    # the child process and require an explicit marker even on exit code 0.
+    $cargo = Get-Command cargo.exe -CommandType Application | Select-Object -First 1
+    $probe = [Diagnostics.ProcessStartInfo]::new($cargo.Source)
+    $probe.WorkingDirectory = Join-Path $workspace 'native/desktop'
+    $probe.UseShellExecute = $false
+    $probe.RedirectStandardOutput = $true
+    foreach ($arg in @('test','--frozen','-p','neko-core','--lib','--','--ignored',
+        '--exact','update::installation::tests::read_only_hosted_package','--show-output')) {
+        $probe.ArgumentList.Add($arg)
+    }
+    $probe.Environment['NEKO_TEST_PACKAGE_RUNTIME'] = $Runtime
+    $probe.Environment['NEKO_TEST_PACKAGE_SHA256'] = $expected
+    $probe.Environment['NEKO_TEST_PACKAGE_APP'] = $application
+    $probe.Environment['NEKO_TEST_PACKAGE_SCRATCH'] = $scratch
+    $worker = [Diagnostics.Process]::Start($probe)
+    try {
+        $output = $worker.StandardOutput.ReadToEndAsync()
+        if (!$worker.WaitForExit(300000)) {
+            $worker.Kill($true)
+            throw 'Read-only package layout test timed out'
+        }
+        $lines = $output.GetAwaiter().GetResult() -split '\r?\n'
+        Assert-NekoCondition ($worker.ExitCode -eq 0 -and
+            $lines -ccontains "Verified hosted package layout for $Runtime") 'installed and portable update boundary'
+    } finally { $worker.Dispose() }
+}
+
 function Test-NekoBlockedUpgrade([string]$LockedFile, [int]$Expected) {
     $original = Get-NekoHash $receipt
     $lock = [IO.File]::Open($LockedFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -294,6 +324,11 @@ try {
         Assert-NekoInstalled $candidate
     }
 
+    # Both copies have exited and must still be byte-identical. Check before
+    # adding the unrelated file that intentionally invalidates the layout.
+    Assert-NekoUpdateLayout
+    Assert-NekoInstalled $candidate
+
     $extra = Join-Path $install 'fixture.keep'
     Assert-NekoCondition (!(Test-Path -LiteralPath $extra)) 'unused canary path'
     [IO.File]::WriteAllText($extra,$canary)
@@ -338,7 +373,7 @@ try {
         runtime = $Runtime; version = $version; target = 'x86_64-pc-windows-msvc'
         tested = @('zip','version','unsigned','install','busy','rollback-after-swap',
             'upgrade','repeat','manual-downgrade','reinstall','portable-window','installed-window',
-            'uninstall','profiles','no-startup') + $loginChecks
+            'installed-update-layout','portable-update-rejected','uninstall','profiles','no-startup') + $loginChecks
     } | ConvertTo-Json -Depth 3
 } finally {
     # A failed install is left to the disposable runner. Do not try a second

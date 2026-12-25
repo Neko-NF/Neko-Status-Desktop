@@ -274,7 +274,11 @@ export async function latencyChecks(render) {
   for (const kind of ['install','rollback']) {
     await scenario('ready',async page => {
       await hold(page,kind);
-      await page.evaluate(()=>window.scene.replace({update:{phase:'verified',version:'2.0.1',issue:null,rollback:true}}));
+      // Only an installed Tauri copy can reach the Web handoff. Exercise
+      // both actions through the real controls, including an explicit refusal.
+      await page.evaluate(()=>window.scene.replace({
+        runtime:'tauri', update:{phase:'verified',version:'2.0.1',issue:null,rollback:true},
+      }));
       await page.click('#preferences');
       await page.click('#updates');
       await page.click('#'+kind);

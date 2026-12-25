@@ -7,6 +7,8 @@
 |`native`|`NekoNextNative.exe`|`%LOCALAPPDATA%\Programs\Neko Next Native`|`NekoNext-Native-<版本>-win-x64`|
 |`tauri`|`NekoNextTauri.exe`|`%LOCALAPPDATA%\Programs\Neko Next Tauri`|`NekoNext-Tauri-<版本>-win-x64`|
 
+[检查更新](rust-update.md)会区分正在运行的副本。免安装包不会使用已安装版本的升级或回退缓存。即使是同一份已签名的主程序，也要核对安装位置、收据和所有成员。未签名评审包只可查询相应的便携包版本。
+
 两者以 [client/version.json](../../client/version.json) 为准。默认输出到 `dist/desktop-package`。每种构建包含 `.exe` 当前用户安装包、`.zip` 免安装包、`.sha256` 两个包的摘要和 `.json` 构建清单。清单记录主程序摘要、目标架构、依赖计数、许可覆盖和安装助手工具链。相同输入的 ZIP 使用固定顺序和时间，安装包不承诺逐字节可复现。
 
 ## 从本地构建

@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{Channel, Issue, Product, require};
 
 const DOWNLOADS: &str = "https://github.com/Neko-NF/Neko-Status-Desktop/releases/download";
-const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
+const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Artifact {
@@ -81,15 +81,16 @@ struct Candidate<'a> {
     version: &'a str,
     asset: &'a Value,
     duplicate: bool,
+    url: String,
 }
 
 impl Candidate<'_> {
-    fn artifact(&self, product: Product) -> Result<Artifact, Issue> {
+    fn artifact(&self) -> Result<Artifact, Issue> {
         let item = self.asset;
         require(!self.duplicate && item["state"] == "uploaded")?;
-        require(item["browser_download_url"] == product.url(self.version))?;
+        require(item["browser_download_url"] == self.url)?;
         let size = item["size"].as_u64().ok_or(Issue::Integrity)?;
-        require((1..=MAX_INSTALLER).contains(&size))?;
+        require((1..=MAX_PACKAGE).contains(&size))?;
         let digest = item["digest"]
             .as_str()
             .and_then(|s| s.strip_prefix("sha256:"))
@@ -108,11 +109,37 @@ impl Candidate<'_> {
     }
 }
 
+enum Package {
+    Installer,
+    Portable,
+}
+
+// A manual check returns only a version label, never an installer or rollback plan.
+pub(super) fn portable_version(
+    data: &Value,
+    product: Product,
+    channel: Channel,
+    version: &str,
+) -> Result<Option<String>, Issue> {
+    let list = select_for(data, product, channel, version, Package::Portable)?;
+    Ok(list.next.map(|asset| asset.version))
+}
+
 pub(super) fn select(
     data: &Value,
     product: Product,
     channel: Channel,
     version: &str,
+) -> Result<Catalog, Issue> {
+    select_for(data, product, channel, version, Package::Installer)
+}
+
+fn select_for(
+    data: &Value,
+    product: Product,
+    channel: Channel,
+    version: &str,
+    format: Package,
 ) -> Result<Catalog, Issue> {
     let current = rank(version, true).ok_or(Issue::Integrity)?;
     let releases = data.as_array().ok_or(Issue::Integrity)?;
@@ -142,13 +169,17 @@ pub(super) fn select(
         let Some(assets) = release["assets"].as_array() else {
             continue;
         };
-        let expected = product.filename(tag);
+        let expected = match format {
+            Package::Installer => product.filename(tag),
+            Package::Portable => format!("NekoNext-{}-{tag}-win-x64.zip", product.label()),
+        };
         let mut matches = assets.iter().filter(|a| a["name"] == expected);
         if let Some(asset) = matches.next() {
             let candidate = Candidate {
                 version: tag,
                 asset,
                 duplicate: matches.next().is_some(),
+                url: format!("{DOWNLOADS}/v{tag}/{expected}"),
             };
             require(candidates.insert(order, candidate).is_none())?;
         }
@@ -158,15 +189,15 @@ pub(super) fn select(
     let next = candidates
         .last_key_value()
         .filter(|(r, _)| *r > &current)
-        .map(|(_, item)| item.artifact(product))
+        .map(|(_, item)| item.artifact())
         .transpose()?;
     let current_asset = candidates
         .get(&current)
-        .and_then(|item| item.artifact(product).ok());
+        .and_then(|item| item.artifact().ok());
     let previous = candidates
         .range(..current)
         .next_back()
-        .and_then(|(_, item)| item.artifact(product).ok());
+        .and_then(|(_, item)| item.artifact().ok());
     Ok(Catalog {
         next,
         current: current_asset,

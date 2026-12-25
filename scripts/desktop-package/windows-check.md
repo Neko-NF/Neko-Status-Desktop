@@ -28,6 +28,10 @@ python scripts/desktop-package/build.py --runtime tauri --exe native/desktop/tau
 pwsh -NoProfile -File scripts/desktop-package/verify.ps1 -Runtime Tauri -Directory dist/desktop-package
 ```
 
+两个产品都需要核心测试依赖。可在构建前运行 `cargo fetch --locked --manifest-path native/desktop/Cargo.toml`，包括单独使用 Tauri 工作区的作业。
+
+[安装识别验收](../../native/desktop/core/src/update/installation/tests.rs)在升级及两份程序都退出之后、插入测试用的额外文件之前运行。脚本以 `cargo test --frozen` 精确选择仅适用于一次性主机的只读测试，核对成功标记，避免没有运行用例也被当作通过。要求 NSIS 安装副本符合当前用户的系统路径与收据，ZIP 副本与其内容相同且文件标识不同。把运行路径换为 ZIP 后，新识别和已有句柄复核都要拒绝。它不进入在线更新，不授予安装权限，不调用签名验证。此处不覆盖运行时映像占用或正式签名。
+
 测试工作流使用工作区默认 `target/release` 路径，要求安装版及免安装版主程序与同一作业的构建逐字节一致。脚本在临时目录内解压经核对的平铺 ZIP，分别用合成配置启动中文路径下的便携程序和已安装程序，执行[收起、模拟锁定与休眠、再次启动、退出](../native/window-smoke.ps1)，再核对两代配置。旧版测试夹具不启动。脚本不上传产物，不请求管理员权限。只在可信代码的无凭据作业中运行，使用最小仓库读取权限。校验清单和安装包由同一作业生成，不能作为接收陌生二进制的依据。
 
 ## 固定的 NSIS 工具

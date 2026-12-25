@@ -59,6 +59,15 @@ fn release(product: Product, tag: &str) -> Value {
     })
 }
 
+fn portable(product: Product, tag: &str) -> Value {
+    let mut record = release(product, tag);
+    let entry = &mut record["assets"][0];
+    for key in ["name", "browser_download_url"] {
+        entry[key] = entry[key].as_str().unwrap().replace(".exe", ".zip").into();
+    }
+    record
+}
+
 fn native(tag: &str) -> Value {
     release(Product::Native, tag)
 }
@@ -79,7 +88,49 @@ fn shared_release_fixtures_choose_identical_versions_for_both_products() {
             let data = Value::Array(case.tags.iter().map(|t| release(product, t)).collect());
             let plan = catalog::select(&data, product, case.channel, &case.current).unwrap();
             assert_eq!(plan.next.map(|a| a.version), case.expected);
+            let data = Value::Array(case.tags.iter().map(|t| portable(product, t)).collect());
+            let manual = catalog::portable_version(&data, product, case.channel, &case.current);
+            assert_eq!(manual.unwrap(), case.expected);
         }
+    }
+}
+
+#[test]
+fn manual_catalog_only_offers_complete_matching_archives() {
+    let product = Product::Native;
+    let latest = |list: &Value| catalog::portable_version(list, product, STABLE, FIRST);
+    let zip = portable(product, "v2.0.1");
+    let mixed = json!([
+        native("v2.0.3"),
+        portable(Product::Tauri, "v2.0.4"),
+        portable(product, "v3.0.0-beta.1")
+    ]);
+    assert_eq!(latest(&mixed), Ok(None));
+    let both = json!([zip, native("v2.0.3")]);
+    assert_eq!(latest(&both), Ok(Some("2.0.1".into())));
+    let plan = catalog::select(&both, product, STABLE, FIRST).unwrap();
+    assert_eq!(plan.next.unwrap().version, "2.0.3");
+    let only = json!([zip]);
+    let no_setup = catalog::select(&only, product, STABLE, FIRST).unwrap();
+    assert!(no_setup.next.is_none());
+    assert_eq!(latest(&json!([zip, zip])), Err(Issue::Integrity));
+    let mut duplicate = zip.clone();
+    duplicate["assets"] = json!([zip["assets"][0], zip["assets"][0]]);
+    assert_eq!(latest(&json!([duplicate])), Err(Issue::Integrity));
+    for (key, value) in [
+        ("browser_download_url", json!(product.url("2.0.1"))),
+        (
+            "browser_download_url",
+            json!("https://example.org/wrong.zip"),
+        ),
+        ("size", json!(0)),
+        ("digest", json!("sha256:bad")),
+        ("state", json!("open")),
+    ] {
+        let mut bad = zip.clone();
+        bad["assets"][0][key] = value;
+        let list = json!([bad, portable(product, "v2.0.0")]);
+        assert_eq!(latest(&list), Err(Issue::Integrity));
     }
 }
 
@@ -131,6 +182,8 @@ struct Lab {
     launches: RefCell<Vec<String>>,
     verified: Cell<usize>,
     trusted: Cell<bool>,
+    installed: Cell<bool>,
+    still_installed: Cell<bool>,
     reject_launch: Cell<bool>,
     pause_verify: Cell<bool>,
     paused: Arc<Notify>,
@@ -145,6 +198,8 @@ impl Lab {
             launches: RefCell::default(),
             verified: Cell::new(0),
             trusted: Cell::new(true),
+            installed: Cell::new(true),
+            still_installed: Cell::new(true),
             reject_launch: Cell::new(false),
             pause_verify: Cell::new(false),
             paused: Arc::new(Notify::new()),
@@ -177,7 +232,20 @@ impl Feed for Lab {
 }
 
 impl Platform for Lab {
-    async fn verify(&self, image: Locked, _: Product, _: &str) -> Result<Locked, Issue> {
+    type Installation = ();
+
+    async fn installed(&self, _: Product, _: &str) -> Result<(), Issue> {
+        self.installed.get().then_some(()).ok_or(Issue::Unavailable)
+    }
+
+    async fn recheck(&self, _: &()) -> Result<(), Issue> {
+        self.still_installed
+            .get()
+            .then_some(())
+            .ok_or(Issue::Unavailable)
+    }
+
+    async fn verify(&self, image: Locked, _: &(), _: &str) -> Result<Locked, Issue> {
         assert_eq!(fs::read(&image.path).unwrap(), DATA);
         self.verified.set(self.verified.get() + 1);
         if self.pause_verify.get() {
@@ -188,7 +256,7 @@ impl Platform for Lab {
         Ok(image)
     }
 
-    fn launch(&self, image: &Locked) -> Result<(), Issue> {
+    fn launch(&self, image: &Locked, _: &()) -> Result<(), Issue> {
         if self.reject_launch.get() {
             return Err(Issue::Unavailable);
         }
@@ -249,6 +317,98 @@ async fn download(lab: &Lab, dir: &Path, version: &str) -> Updater {
     assert_eq!(ready.phase, Phase::Verified);
     assert_eq!(ready.version, offered.version);
     updater
+}
+
+#[tokio::test]
+async fn manual_checks_only_fetch_the_catalog_and_discard_even_a_verified_plan() {
+    let dir = tempdir().unwrap();
+    let lab = Lab::new();
+    let mut updater = download(&lab, dir.path(), FIRST).await;
+    let before = files(dir.path());
+    let checks = lab.verified.get();
+    lab.requests.borrow_mut().clear();
+    lab.installed.set(false);
+    lab.catalog.replace(json!([
+        portable(Product::Native, "v2.0.0"),
+        native("v3.0.0")
+    ]));
+    for (version, next) in [(FIRST, Some("2.0.0")), ("2.0.0", None)] {
+        let state = updater
+            .run_with(&lab, version, Action::Check, STABLE)
+            .await
+            .unwrap();
+        assert_eq!(
+            state,
+            Update {
+                phase: Phase::Manual,
+                version: next.map(String::from),
+                issue: None,
+                rollback: false
+            }
+        );
+        assert!(updater.plan.is_none());
+    }
+    // Even if the next action could prove installation, the manual check
+    // conferred no download, install or rollback authority.
+    lab.installed.set(true);
+    for action in [Action::Download, Action::Install, Action::Rollback] {
+        assert_eq!(
+            updater.run_with(&lab, FIRST, action, STABLE).await,
+            Err(Issue::Unavailable)
+        );
+    }
+    assert_eq!(*lab.requests.borrow(), [RELEASES, RELEASES]);
+    assert_eq!(lab.verified.get(), checks);
+    assert_eq!(files(dir.path()), before);
+    assert!(lab.launches.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn losing_the_slot_blocks_download_or_handoff_including_the_final_gap() {
+    for late in [false, true] {
+        let dir = tempdir().unwrap();
+        let lab = Lab::new();
+        let mut updater = native_updater(dir.path());
+        updater
+            .run_with(&lab, FIRST, Action::Check, STABLE)
+            .await
+            .unwrap();
+        let eligible = if late {
+            &lab.still_installed
+        } else {
+            &lab.installed
+        };
+        eligible.set(false);
+        assert_eq!(
+            updater
+                .run_with(&lab, FIRST, Action::Download, STABLE)
+                .await,
+            Err(Issue::Unavailable)
+        );
+        assert!(updater.plan.is_none());
+        if late {
+            assert!(files(dir.path()).is_empty());
+        } else {
+            assert!(!cache(dir.path()).exists());
+            assert_eq!(*lab.requests.borrow(), [RELEASES]);
+        }
+        eligible.set(true);
+        let mut cached = download(&lab, dir.path(), FIRST).await;
+        eligible.set(false);
+        assert_eq!(
+            cached.run_with(&lab, FIRST, Action::Install, STABLE).await,
+            Err(Issue::Unavailable)
+        );
+        assert!(cached.plan.is_none());
+        assert!(lab.launches.borrow().is_empty());
+        assert_eq!(files(dir.path()), [Product::Native.filename("2.0.0")]);
+        let manual = cached
+            .run_with(&lab, FIRST, Action::Check, STABLE)
+            .await
+            .unwrap();
+        assert_eq!(manual.phase, Phase::Manual);
+        assert!(!manual.rollback && cached.plan.is_none());
+    }
 }
 
 #[tokio::test]
@@ -745,6 +905,25 @@ async fn rollback_rechecks_the_marker_catalog_file_and_signature() {
             .unwrap()
             .rollback
     );
+    for eligibility in [&lab.installed, &lab.still_installed] {
+        let mut operation = current.clone();
+        eligibility.set(false);
+        assert_eq!(
+            operation
+                .run_with(&lab, now, Action::Rollback, STABLE)
+                .await,
+            Err(Issue::Unavailable)
+        );
+        assert!(operation.plan.is_none());
+        assert_eq!(lab.launches.borrow().len(), 2);
+        let state = operation
+            .run_with(&lab, now, Action::Check, STABLE)
+            .await
+            .unwrap();
+        assert_eq!(state.phase, Phase::Manual);
+        assert!(!state.rollback && operation.plan.is_none());
+        eligibility.set(true);
+    }
     let receipt = cache(dir.path()).join("installed-2.0.1.json");
     let marker = fs::read(&receipt).unwrap();
     fs::write(&receipt, b"{}").unwrap();

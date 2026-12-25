@@ -139,28 +139,47 @@ export function updatePage(s: Snapshot) {
       ${button('download','下载并验证','primary','update')}
       ${button('install','准备安装','primary')}
     </div>
-    <p class="fine">手动检查会联系 GitHub。安装需验证完整性、产品版本及发布者签名。未签名的开发构建无法自动安装更新。</p>
+    <p id="update-method" class="fine"></p>
+    <p id="manual-update" class="fine">使用便携版时，请从项目发布页核对来源和摘要，退出后完整解压到新目录。不要覆盖原目录。</p>
     ${button('rollback','回退到已验证的上一版本','inline','history',16)}
     <p id="rollback-note" class="fine">仅在上一版本仍可验证且保留本机安装包时提供回退。</p>`;
 }
+export function installerAction(s: Snapshot, action: 'download' | 'install' | 'rollback') {
+  if (s.isolated || !s.windows || s.runtime !== 'tauri') return false;
+  const {phase,rollback} = s.update;
+  if (action === 'download') return phase === 'available';
+  if (action === 'install') return phase === 'verified';
+  return rollback && (phase === 'verified' || phase === 'available' || phase === 'current');
+}
 export function paintUpdate(s: Snapshot) {
   const u = s.update;
-  const working = u.phase === 'checking' || u.phase === 'downloading';
+  const working = u.phase === 'checking' || (u.phase === 'downloading' && s.runtime !== 'electron');
   const status = {
     idle:'尚未检查更新', checking:'正在检查…', current:'此通道未找到可用的新版本',
+    manual:u.version ? '可手动更新至便携版 ' + u.version : '未找到较新的匹配便携包',
     available:'可下载 ' + u.version, downloading:'正在下载并验证…', verified:`${u.version} 已通过验证`,
     failed: issueText[u.issue ?? 'internal'],
   };
   text('channel-note', s.prefs.channel === 'stable' ? '仅正式发布的版本。' : '包含预发布构建，功能和配置可能变化。');
-  text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。' : status[u.phase]);
+  const stale = s.runtime === 'electron' && (u.phase === 'available' || u.phase === 'verified' || u.phase === 'downloading');
+  text('update-status', s.isolated ? '隔离试用不连接更新服务。' : !s.windows ? '此构建不支持 Windows 安装包更新。'
+    : stale ? '便携版仅支持手动更新，请重新检查。' : status[u.phase]);
   el<HTMLSelectElement>('channel').value = s.prefs.channel;
   disabled('channel',working);
   show('check',s.windows && !s.isolated && !working);
   show('cancel-update',working);
-  show('download',u.phase === 'available');
-  show('install',u.phase === 'verified');
-  show('rollback',!working && u.rollback);
-  show('rollback-note',s.windows && !s.isolated && !u.rollback && !working);
+  const enabled = s.windows && !s.isolated;
+  const portable = s.runtime === 'electron' || u.phase === 'manual';
+  text('update-method',s.runtime === 'electron'
+    ? '便携版只在你检查时向 GitHub 查询匹配的 ZIP 版本。这里不会下载、安装或回退。'
+    : portable ? '仅查询了 GitHub 上的便携包。当前是便携版，或无法验证安装位置与签名。这里不会下载、安装或回退。'
+    : '手动检查会联系 GitHub。安装需验证完整性、产品版本及发布者签名。未签名的开发构建无法自动安装更新。');
+  show('update-method',enabled);
+  show('manual-update',enabled && portable);
+  show('download',installerAction(s,'download'));
+  show('install',installerAction(s,'install'));
+  show('rollback',installerAction(s,'rollback'));
+  show('rollback-note',enabled && !portable && !u.rollback && !working);
 }
 export function confirmChange(s: Snapshot, undo: boolean) {
   return `<h2 class="question">${undo ? '回退至上一版本？' : `安装 ${escape(s.update.version ?? '')}？`}</h2>

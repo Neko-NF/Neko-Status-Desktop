@@ -50,7 +50,7 @@ export interface Receipt extends Selection {
   acknowledgedAt: number | null;
 }
 export interface Update {
-  phase: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'verified' | 'failed';
+  phase: 'idle' | 'checking' | 'current' | 'manual' | 'available' | 'downloading' | 'verified' | 'failed';
   version: string | null;
   issue: Issue | null;
   rollback: boolean;

@@ -5,10 +5,11 @@ use std::{
     fs::File,
     mem::{size_of, size_of_val},
     os::windows::{ffi::OsStrExt, io::AsRawHandle},
-    path::Path,
+    path::{Component, Path, PathBuf, Prefix},
     process::{Command, Stdio},
     ptr::null_mut,
     slice,
+    sync::Arc,
 };
 
 use windows_sys::Win32::{
@@ -21,14 +22,59 @@ use windows_sys::Win32::{
         WTHelperProvDataFromStateData, WinVerifyTrust,
     },
     Storage::FileSystem::{
-        FILE_VER_GET_NEUTRAL, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW,
+        FILE_VER_GET_NEUTRAL, GetDriveTypeW, GetFileVersionInfoExW, GetFileVersionInfoSizeExW,
+        GetFinalPathNameByHandleW, VerQueryValueW,
     },
+    UI::Shell::SHGetFolderPathW,
 };
 
 use super::{
-    Cache, Issue, Live, Locked, Platform, Product, SignedFile, VERSION, cache, require,
-    same_product,
+    Issue, Live, Locked, Platform, Product, SignedFile, VERSION, installation::Installation,
+    require, same_product,
 };
+
+// Match the transaction helper's SHGetFolderPathW flags, not LOCALAPPDATA.
+// Never create the folder or resolve an untrusted installation destination.
+fn source() -> Result<(PathBuf, PathBuf), Issue> {
+    let mut local = [0u16; 260];
+    // SAFETY: MAX_PATH buffer; no owner, token, or creation flag supplied.
+    let status =
+        unsafe { SHGetFolderPathW(null_mut(), 0x1c | 0x4000, null_mut(), 0, local.as_mut_ptr()) };
+    require(status == 0)?;
+    let end = local.iter().position(|c| *c == 0).ok_or(Issue::Integrity)?;
+    let local = PathBuf::from(String::from_utf16(&local[..end]).map_err(|_| Issue::Integrity)?);
+    let Some(Component::Prefix(prefix)) = local.components().next() else {
+        return Err(Issue::Integrity);
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        return Err(Issue::Integrity);
+    };
+    let root = [u16::from(drive), 58, 92, 0];
+    // SAFETY: NUL-terminated DOS drive root. Only DRIVE_FIXED is supported.
+    require(unsafe { GetDriveTypeW(root.as_ptr()) } == 3)?;
+    let running = std::env::current_exe().map_err(|_| Issue::Unavailable)?;
+    Ok((local, running))
+}
+
+pub(super) fn direct(file: &File, path: &Path) -> Result<(), Issue> {
+    let expected: Vec<_> = r"\\?\"
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide())
+        .collect();
+    require(expected.len() < 32768)?;
+    let mut actual = vec![0u16; expected.len() + 1];
+    // SAFETY: file remains live; buffer capacity is in UTF-16 units. Reject
+    // errors and truncation before comparing the normalized DOS name.
+    let count = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            actual.as_mut_ptr(),
+            actual.len() as u32,
+            0,
+        )
+    } as usize;
+    require(count == expected.len() && actual[..count] == expected)
+}
 
 struct Trust(WINTRUST_DATA);
 
@@ -189,19 +235,60 @@ fn signed(path: &Path, file: &File) -> Result<SignedFile, Issue> {
 }
 
 impl Platform for Live {
+    type Installation = Arc<Installation>;
+
+    async fn installed(
+        &self,
+        product: Product,
+        version: &str,
+    ) -> Result<Self::Installation, Issue> {
+        require(version == VERSION)?;
+        super::worker(move |stop| {
+            let (local, running) = source()?;
+            let installed = Installation::inspect(&local, &running, product, VERSION, stop)?;
+            super::checkpoint(stop)?;
+            // Don't offer an in-app operation that this running image could
+            // never authorize. Still verify both locked files at handoff.
+            let host = installed.host()?;
+            let identity = signed(&installed.running, &host)?;
+            super::require(
+                !identity.certificate.is_empty()
+                    && identity.name == product.title()
+                    && identity.version == VERSION,
+            )?;
+            super::checkpoint(stop)?;
+            let (local, running) = source()?;
+            installed.recheck(&local, &running)?;
+            Ok(Arc::new(installed))
+        })
+        .await
+        .map_err(|_| Issue::Unavailable)
+    }
+
+    async fn recheck(&self, installed: &Self::Installation) -> Result<(), Issue> {
+        let installed = Arc::clone(installed);
+        super::worker(move |_| {
+            let (local, running) = source()?;
+            installed.recheck(&local, &running)
+        })
+        .await
+        .map_err(|_| Issue::Unavailable)
+    }
+
     async fn verify(
         &self,
         image: Locked,
-        product: Product,
+        installed: &Self::Installation,
         version: &str,
     ) -> Result<Locked, Issue> {
-        let running = self.running.clone();
+        let installed = Arc::clone(installed);
         let version = version.to_owned();
         super::worker(move |stop| {
-            let _location = Cache::open(running.parent().ok_or(Issue::Unavailable)?, false)?;
-            let host = cache::lock(&running)?;
-            super::checkpoint(stop)?;
-            let current = signed(&running, &host)?;
+            let product = installed.product;
+            let current = signed(&installed.running, &installed.host()?)?;
+            // The owner pins the installation. An installer-verification
+            // worker outliving cancellation must not retain the whole slot.
+            drop(installed);
             super::checkpoint(stop)?;
             let installer = signed(&image.path, &image.file)?;
             same_product(&current, &installer, product, VERSION, &version)?;
@@ -210,11 +297,11 @@ impl Platform for Live {
         .await
     }
 
-    fn launch(&self, image: &Locked) -> Result<(), Issue> {
+    fn launch(&self, image: &Locked, installed: &Self::Installation) -> Result<(), Issue> {
         // An absolute path, no shell, no user-supplied arguments. Keep the
         // read-only handle and directory guards alive through CreateProcess.
         let child = Command::new(&image.path)
-            .current_dir(self.running.parent().ok_or(Issue::Unavailable)?)
+            .current_dir(installed.running.parent().ok_or(Issue::Unavailable)?)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -240,7 +327,7 @@ fn version_api_rejects_opaque_bytes_and_reads_the_optional_resource_only_probe()
         assert_eq!(source.file_name().unwrap(), "neko-version-fixture.dll");
         assert!(std::fs::metadata(source).unwrap().len() <= 1024 * 1024);
         std::fs::copy(source, &path).unwrap();
-        let _lock = cache::lock(&path).unwrap();
+        let _lock = super::cache::lock(&path).unwrap();
         assert_eq!(
             metadata(&wide),
             Ok(("Neko Next Native".into(), "2.3.4-beta.5".into()))

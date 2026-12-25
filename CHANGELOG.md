@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 隔离便携副本与安装版的更新权限。便携版仅手动检查匹配的 ZIP，安装版需核对位置、收据和签名。
+
 - 为 Windows 原生版新增同机试算成本测量，分开报告首页、静止试算与连续切换的 CPU、内存和响应时间。
 
 - 在合成桌面点选编辑器、便笺和阅读器，区分无标题与未识别，明确排除名单的采用与放弃。

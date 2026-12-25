@@ -8,6 +8,7 @@ import { Engine, trayLine, type Environment } from '../../client/host/engine';
 import { DEFAULTS, emptyScope, type ImageResult, type Snapshot } from '../../client/shared/model';
 import { Fault } from '../../client/shared/validate';
 import { ReportTakeover } from '../../client/host/protocol';
+import { Updater } from '../../client/host/update';
 import { Store, type Profile, type Vault } from '../../client/host/store';
 
 const seconds = 1000;
@@ -997,6 +998,33 @@ test('hiding only invalidates drafts, without blocking a pending removal for the
     assert.equal((await f.send('forget', { context })).issue, 'stale');
     assert(f.state().paired);
   }
+});
+
+test('denied portable update commands never hand off or shut down the desktop host', async t => {
+  const f = fixture();
+  const folder = mkdtempSync(join(tmpdir(), 'neko-portable-host-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let probes = 0;
+  f.env.updater = new Updater(folder, true, state => f.engine.update(state), {
+    version: '2.0.0',
+    async fetch(path) {
+      probes++;
+      return Object.defineProperty(new Response('[]', { headers: { 'content-type': 'application/json' } }),
+        'url', { value: path });
+    },
+  });
+  const checked = await f.send('checkUpdate');
+  assert.equal(checked.issue, undefined);
+  assert.deepEqual(checked.state.update, { phase: 'manual', version: null, rollback: false, issue: null });
+  for (const action of ['download','install','rollback']) {
+    const denied = await f.send(action);
+    assert.equal(denied.issue, 'unavailable');
+    assert.deepEqual(denied.state.update, checked.state.update);
+  }
+  assert.equal(probes, 1);
+  assert.deepEqual(readdirSync(folder), []);
+  assert.deepEqual(f.logs, []);
+  assert.equal((await f.pair()).state.stage, 'ready');
 });
 
 test('a hidden window cannot start new work, edit preferences or launch an installer', async () => {

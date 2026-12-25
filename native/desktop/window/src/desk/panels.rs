@@ -146,7 +146,7 @@ impl View<'_> {
                     && s.windows
                     && !s.isolated
                     && (if page == Rollback {
-                        s.update.rollback
+                        s.update.phase != Phase::Manual && s.update.rollback
                     } else {
                         s.update.phase == Phase::Verified
                     }),
@@ -645,6 +645,8 @@ impl View<'_> {
             Phase::Idle => "尚未检查更新".into(),
             Phase::Checking => "正在检查更新…".into(),
             Phase::Current => "未发现较新版本".into(),
+            Phase::Manual if version.is_empty() => "未找到较新的匹配便携包".into(),
+            Phase::Manual => format!("可手动更新至便携版 {version}"),
             Phase::Available => format!("可更新到 {version}"),
             Phase::Downloading => format!("正在下载并验证 {version}…"),
             Phase::Verified => format!("{version} 已通过验证"),
@@ -680,6 +682,23 @@ impl View<'_> {
             }
         }
         y += 56.;
+        if s.update.phase == Phase::Manual {
+            y += paragraph(
+                ui,
+                lane(area, y, 82.),
+                "仅查询了 GitHub 上的便携包。当前是便携版，或无法验证安装位置与签名。这里不会下载、安装或回退。",
+                regular(13.),
+                p.soft,
+            ) + 12.;
+            return y
+                + paragraph(
+                    ui,
+                    lane(area, y, 82.),
+                    "使用便携版时，请从项目发布页核对来源和摘要，退出后完整解压到新目录。不要覆盖原目录。",
+                    regular(13.),
+                    p.soft,
+                );
+        }
         y += paragraph(
             ui,
             lane(area, y, 70.),

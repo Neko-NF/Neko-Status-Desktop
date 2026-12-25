@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, promises as disk, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { emptyUpdate, type Channel, type Update } from '../../client/shared/model';
@@ -22,6 +22,11 @@ function release(tag: string, overrides = {}) {
     browser_download_url: url(version), ...overrides };
   return { tag_name: tag, prerelease: tag.includes('-'), draft: false, assets: [asset] };
 }
+const zipName = (version: string) => 'NekoNext-Electron-' + version + '-win-x64.zip';
+function zip(tag: string, overrides = {}) {
+  const file = zipName(tag.slice(1));
+  return release(tag, { name: file, browser_download_url: base + tag + '/' + file, ...overrides });
+}
 function response(path: string, body: BodyInit | null, init?: ResponseInit) {
   return Object.defineProperty(new Response(body, init), 'url', { value: path });
 }
@@ -36,7 +41,7 @@ function setup(t: TestContext) {
     current: () => states.at(-1) ?? emptyUpdate(),
     files: () => readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.exe')),
   };
-  const platform: UpdatePlatform = {
+  const platform = {
     version: '2.0.0-alpha.1',
     async fetch(path, init) {
       calls.push(path);
@@ -46,20 +51,24 @@ function setup(t: TestContext) {
       return path === source ? response(path, JSON.stringify(lab.releases),
         { headers: { 'content-type': 'application/json; charset=utf-8' } }) : lab.payload(path);
     },
-    async verify(file, expected, launch, signal) {
-      signal.throwIfAborted();
-      assert.equal(expected, digest);
-      assert.deepEqual(readFileSync(file), data);
-      if (!lab.publisher) throw new Fault('integrity');
-      if (launch) {
-        if (lab.installerFailure) throw new Fault('unavailable');
-        launches.push(basename(file));
-      }
+    installer: {
+      async verify(file, expected, launch, signal) {
+        signal.throwIfAborted();
+        assert.equal(expected, digest);
+        assert.deepEqual(readFileSync(file), data);
+        if (!lab.publisher) throw new Fault('integrity');
+        if (launch) {
+          if (lab.installerFailure) throw new Fault('unavailable');
+          launches.push(basename(file));
+        }
+      },
     },
-  };
+  } satisfies UpdatePlatform;
   const open = (version = platform.version, windows = true) =>
     new Updater(folder, windows, state => states.push(state), { ...platform, version });
-  return { lab, platform, open, calls, folder, launches, states };
+  const portable = (version = platform.version) =>
+    new Updater(folder, true, state => states.push(state), { version, fetch: platform.fetch });
+  return { lab, platform, open, portable, calls, folder, launches, states };
 }
 const cases: { channel: Channel; current: string; tags: string[]; expected: string | null }[] =
   JSON.parse(readFileSync('tests/next/updates.json', 'utf8'));
@@ -75,6 +84,101 @@ for (const [index, example] of cases.entries()) {
     assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: example.expected ? 'available' : 'current', version: example.expected });
   });
 }
+
+test('default Windows updater checks only on request and cannot hand off', async t => {
+  const { folder, states } = setup(t);
+  const fetch: typeof globalThis.fetch = async (path, init) => {
+    assert.equal(path, source);
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.redirect, 'manual');
+    return response(source, '[]', { headers: { 'content-type': 'application/json' } });
+  };
+  const traffic = t.mock.method(globalThis, 'fetch', fetch);
+  const observed = t.mock.method(disk, 'lstat');
+  const updater = new Updater(folder, true, state => states.push(state));
+  assert.equal(traffic.mock.callCount(), 0);
+  assert.deepEqual(states, []);
+  await assert.rejects(updater.run('install', 'stable'), issue('unavailable'));
+  await updater.run('checkUpdate', 'stable');
+  for (const action of ['download','install','rollback'] as const) {
+    await assert.rejects(updater.run(action, 'stable'), issue('unavailable'));
+  }
+  assert.deepEqual(states, [{ ...emptyUpdate(), phase: 'checking' }, { ...emptyUpdate(), phase: 'manual' }]);
+  assert.equal(traffic.mock.callCount(), 1);
+  assert.equal(observed.mock.callCount(), 0);
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('portable ZIP checks cannot read an installed copy’s valid cached upgrade and rollback', async t => {
+  const { lab, open, portable, folder, states, launches, calls } = setup(t);
+  lab.releases = [release('v2.0.0'), release('v2.0.1'), zip('v2.0.2'), release('v2.0.3')];
+  const cache = join(folder, 'electron-updates');
+  mkdirSync(cache);
+  for (const version of ['2.0.0','2.0.3']) writeFileSync(join(cache, name(version)), data);
+  writeFileSync(join(cache, 'installed-2.0.1.json'), JSON.stringify({ from: '2.0.0', to: '2.0.1', digest }));
+  const files = () => readdirSync(cache).sort().map(file => [file, readFileSync(join(cache, file))]);
+  const before = files();
+  const inspected = t.mock.method(disk, 'lstat');
+  const receipts = t.mock.method(disk, 'readFile');
+  for (const [version, next] of [['2.0.1','2.0.2'], ['2.0.2',null]] as const) {
+    const updater = portable(version);
+    await updater.run('checkUpdate', 'stable');
+    for (const action of ['download','install','rollback'] as const) {
+      await assert.rejects(updater.run(action, 'stable'), issue('unavailable'));
+    }
+    assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: next });
+  }
+  assert.deepEqual(calls, [source, source]);
+  assert.deepEqual(launches, []);
+  assert.equal(inspected.mock.callCount(), 0);
+  assert.equal(receipts.mock.callCount(), 0);
+  assert.deepEqual(files(), before);
+  assert.doesNotMatch(JSON.stringify(states), /https:|\.exe|\.zip|sha256/);
+  // Positive control: the same profile really does contain a usable plan.
+  await open('2.0.1').run('checkUpdate', 'stable');
+  assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'verified', version: '2.0.3', rollback: true });
+  assert.ok(inspected.mock.callCount() > 0 && receipts.mock.callCount() > 0);
+  assert.deepEqual(launches, []);
+});
+
+test('portable checks apply the shared channel ordering to exact Electron ZIP assets only', async t => {
+  const { lab, portable, calls, launches } = setup(t);
+  for (const example of cases) {
+    lab.releases = example.tags.map(tag => zip(tag));
+    await portable(example.current).run('checkUpdate', example.channel);
+    assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: example.expected });
+  }
+  const both = release('v2.0.0');
+  both.assets.push(zip('v2.0.0').assets[0]!);
+  lab.releases = [both, release('v2.1.0'), { ...zip('v2.2.0'), draft: true },
+    { ...zip('v2.3.0'), prerelease: true }, ...['NekoNext-Native-2.4.0-win-x64.zip',
+      'NekoNext-Tauri-2.4.0-win-x64.zip', 'NekoNext-Electron-2.4.0-win-arm64.zip',
+      zipName('2.4.1'), '../' + zipName('2.4.0')].map(n => zip('v2.4.0', { name: n }))];
+  await portable().run('checkUpdate', 'stable');
+  assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'manual', version: '2.0.0' });
+  assert.deepEqual(calls, Array(cases.length + 1).fill(source));
+  assert.deepEqual(launches, []);
+});
+
+test('an ambiguous or invalid newest ZIP fails closed instead of advertising a lower release', async t => {
+  const { lab, portable, calls, launches } = setup(t);
+  const target = zip('v2.1.0');
+  const original = target.assets[0]!;
+  const duplicate = { ...target, assets: [original, original] };
+  for (const candidates of [[duplicate], [target,target], ...[
+    { digest: null }, { digest: 'sha256:invalid' }, { state: 'open' },
+    { size: 0 }, { size: 1.5 }, { size: 512 * 1024 * 1024 + 1 },
+    { browser_download_url: original.browser_download_url + '?tracking' },
+    { browser_download_url: original.browser_download_url.replace('github.com', 'github.com.invalid') },
+    { browser_download_url: url('2.1.0') }, { browser_download_url: zip('v2.0.0').assets[0]!.browser_download_url },
+  ].map(changes => [zip('v2.1.0', changes)])]) {
+    lab.releases = [zip('v2.0.0'), ...candidates];
+    await assert.rejects(portable().run('checkUpdate', 'stable'), issue('integrity'));
+    assert.deepEqual(lab.current(), { ...emptyUpdate(), phase: 'failed', issue: 'integrity' });
+  }
+  assert.ok(calls.every(path => path === source));
+  assert.deepEqual(launches, []);
+});
 
 test('only published matching Electron x64 assets enter the update path', async t => {
   const { lab, open, calls, launches } = setup(t);
@@ -252,7 +356,7 @@ test('channel clear during signature verification discards a completed download 
   let entering!: () => void, resume!: () => void;
   const started = new Promise<void>(r => { entering = r; });
   const release = new Promise<void>(r => { resume = r; });
-  platform.verify = async () => { entering(); await release; };
+  platform.installer.verify = async () => { entering(); await release; };
   const updater = open();
   await updater.run('checkUpdate', 'stable');
   const download = updater.run('download', 'stable');

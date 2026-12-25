@@ -1,6 +1,8 @@
 {
   "version": 1,
   "features": [
+    { "source": "native/desktop/core/src/update/installation.rs", "diagnostics": "none", "reason": "在本机验证安装路径、受管文件与收据，不记录位置、摘要或用户信息。" },
+    { "source": "native/desktop/core/src/update/installation/tests.rs", "diagnostics": "none", "reason": "使用合成目录和一次性 Windows 安装夹具验证副本归属，无诊断上报。" },
     { "source": "client/web/trial.ts", "diagnostics": "none", "reason": "只绘制固定合成的窗口、轮廓和保护色块，不采集或上传用户内容。" },
     { "source": "native/desktop/window/src/desk/scene.rs", "diagnostics": "none", "reason": "仅对静态合成图案进行命中测试和着色，不读取真实桌面或记录操作。" },
     { "source": "client/shared/trial.ts", "diagnostics": "none", "reason": "仅定义本地试算的合成窗口身份和静态标题，不读取或记录真实桌面。" },

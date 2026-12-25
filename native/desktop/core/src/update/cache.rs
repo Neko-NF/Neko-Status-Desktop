@@ -136,10 +136,18 @@ pub(super) fn lock(path: &Path) -> Result<File, Issue> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     let file = options.open(path).map_err(|_| Issue::Integrity)?;
+    identity(&file)?;
+    Ok(file)
+}
+
+pub(super) fn identity(file: &File) -> Result<(u64, u64), Issue> {
     let metadata = file.metadata().map_err(|_| Issue::Integrity)?;
     require(metadata.is_file())?;
     #[cfg(unix)]
-    require(metadata.nlink() == 1)?;
+    {
+        require(metadata.nlink() == 1)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
     #[cfg(windows)]
     {
         require(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)?;
@@ -148,9 +156,13 @@ pub(super) fn lock(path: &Path) -> Result<File, Issue> {
         let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
         require(ok != 0)?;
         // SAFETY: the API succeeded and initialized the information structure.
-        require(unsafe { info.assume_init() }.nNumberOfLinks == 1)?;
+        let info = unsafe { info.assume_init() };
+        require(info.nNumberOfLinks == 1)?;
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
     }
-    Ok(file)
 }
 
 /// A canceled operation owns the only reference to its temporary path.
@@ -221,6 +233,31 @@ impl Drop for Staged {
     }
 }
 
+pub(super) fn verify_bytes(
+    file: &mut File,
+    size: u64,
+    expected: &str,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<(), Issue> {
+    require(file.metadata().map_err(|_| Issue::Integrity)?.len() == size)?;
+    let mut digest = Sha256::new();
+    let mut bytes = vec![0; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        super::checkpoint(stop)?;
+        let n = file.read(&mut bytes).map_err(|_| Issue::Storage)?;
+        if n == 0 {
+            break;
+        }
+        len += n as u64;
+        require(len <= size)?;
+        digest.update(&bytes[..n]);
+    }
+    require(len == size && format!("{:x}", digest.finalize()) == expected)?;
+    file.rewind().map_err(|_| Issue::Storage)?;
+    Ok(())
+}
+
 pub(super) struct Locked {
     // Drop order matters. Close the read handle before removing a staged file.
     pub file: File,
@@ -243,22 +280,7 @@ impl Locked {
                 |draft| draft.path.clone(),
             );
             let mut file = lock(&path)?;
-            require(file.metadata().map_err(|_| Issue::Integrity)?.len() == asset.size)?;
-            let mut digest = Sha256::new();
-            let mut bytes = vec![0; 64 * 1024];
-            let mut len = 0u64;
-            loop {
-                super::checkpoint(stop)?;
-                let n = file.read(&mut bytes).map_err(|_| Issue::Storage)?;
-                if n == 0 {
-                    break;
-                }
-                len += n as u64;
-                require(len <= asset.size)?;
-                digest.update(&bytes[..n]);
-            }
-            require(len == asset.size && format!("{:x}", digest.finalize()) == asset.digest)?;
-            file.rewind().map_err(|_| Issue::Storage)?;
+            verify_bytes(&mut file, asset.size, &asset.digest, stop)?;
             Ok(Self {
                 file,
                 path,

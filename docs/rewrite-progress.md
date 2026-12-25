@@ -476,3 +476,11 @@
 - [测量方法](../scripts/performance/trial/README.md)固定 3 组顺序和每段 180 秒。首页、静止试算与持续切换各用新进程，Windows UI 自动化逐次检查单选结果。未启用真实分享，不访问用户屏幕。该实验不更改先前五版长测。
 - [Windows 合成自检](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51688266324)已通过报告、布局、时间线、拒绝不完整样本等检查。当前提交触发正式测量，结果以实测为准。下载后可执行 `node scripts/performance/trial/report.mjs dist/trial` 复核。下一步保留并审查原始数据与观测范围。
 - 回退点 `c58c7ea`。部署端未结问题检查未完成。
+
+## 2026-12-25 UTC · 按要求暂停开发并封存
+
+- 开发分支 `rewrite-v2` 保留当前候选。上一检查点 `96d34b1` 的六项 PR 工作流通过。旧版稳定对照仍为 `8334925`。没有切换默认产品、合并主线、部署或发布。
+- 已保存[更新边界与便携版说明](rewrite/rust-update.md)。[验证运行](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51691773457)对应 `596d2cb`，原生、Web、Windows 核心与离线演示四项均通过。Windows 核心 165 项通过，专属安装目录检查由打包作业独立执行。正式签名和实体机环境尚未验证。需要回退这批更新隔离改动时使用 `96d34b1`。
+- 验证分支 `rewrite-v2-lab` 保留 Linux 托盘测试与截图复核工具。`38fe8f9` 的第二父提交 `5c410b6` 单独存放工作区中断前的原始草稿，验证分支文件树与 `596d2cb` 一致。中断的本地驻留测量未计入完成结果。
+- 暂停时，[Windows 五版长测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51665214788)、[隐私试算成本](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51690651566)和 [Linux 托盘长测](https://github.com/Neko-NF/Neko-Status-Desktop/actions/runs/51691395122)已启动，未归档完整结果。Linux 四轮预检已通过。若恢复，先用 `git status -sb`、`gh pr checks 5` 和 `gh run view <运行号>` 核对现场，再复核长测归档工具与固定版本的报告格式。首页标题回执、短窗地址复核和托盘轮廓仍在评审阶段。
+- 部署端未结问题检查未完成。

@@ -199,7 +199,7 @@ const fixture: Bridge = {
         clearTimeout(timer); publish({connecting:false,update:emptyUpdate()}); break;
       case 'checkUpdate':
         publish({update:{...emptyUpdate(),phase:'checking'}});
-        timer = window.setTimeout(() => publish({update:{...emptyUpdate(),phase:'current'}}),850); break;
+        timer = window.setTimeout(() => publish({update:{...emptyUpdate(),phase:'manual'}}),850); break;
       case 'startup': publish({startup:c.enabled}); break;
       case 'reviewMigration': return {state:clone(),migration:{
         source:name === 'legacy-other' ? 'otherBackup' : 'primary',theme:'dark',interval:30,
