@@ -6,6 +6,8 @@ All notable project-level changes are tracked here. Keep `release_notes.txt` as 
 
 ### rewrite-v2 · 独立开发分支
 
+- 减少托盘常驻时的内存累积。相同状态复用菜单，收窗后按需生成完整读数与回执，保持采样频率和授权控制。
+
 - 阻止双击穿过页面误启分享、移除配对或撤回权限。按住回车不会连续删除多条隐私规则，单击暂停仍立即生效。
 
 - Windows 安装版与便携版分别检查 EXE 和 ZIP。支持主动打开对应的 GitHub 发布页，在本机比对文件大小和 SHA-256。核对期间可以返回或暂停，应用不会下载或执行文件。

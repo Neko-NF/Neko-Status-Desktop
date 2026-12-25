@@ -8,6 +8,8 @@ import { ReportTakeover, type Auth, type ExitSource, type Power, type Protocol }
 import type { Profile, Store } from './store';
 import type { Updater } from './update';
 
+export interface TrayStatus { line: string; sharing: boolean }
+
 export interface Environment {
   now(): number;
   elapsed(): number;
@@ -26,7 +28,7 @@ export interface Environment {
   previous(): Snapshot['previous'];
   getStartup(): boolean | StartupProblem;
   setStartup(value: boolean): boolean;
-  notify(state: Snapshot): void;
+  notify(status: TrayStatus): void;
   hide(): void;
   quit(): void;
   store: Pick<Store, 'read' | 'write' | 'reviewMigration' | 'migration' | 'storageBlocked' | 'checkPairing' | 'grantCurrent'>;
@@ -129,19 +131,31 @@ export class Engine {
     else this.s.startupProblem = status;
   }
 
+  private timing() {
+    const now = this.host.now();
+    const nextAt = Number.isFinite(this.due) ? now + Math.max(0,this.due - this.host.elapsed()) : null;
+    const until = this.s.until == null ? null : Math.min(this.s.until,now + Math.max(0,this.deadline - this.host.elapsed()));
+    return { now, nextAt, until };
+  }
+
+  trayStatus(): TrayStatus {
+    const { stage, previous, scope, sessionMonitorUnavailable } = this.s;
+    const line = trayLine({ stage, previous, scope, sessionMonitorUnavailable, ...this.timing() });
+    return { line, sharing:active(stage) };
+  }
+
   snapshot(): Snapshot {
     const view = structuredClone(this.s);
     if (this.host.trayUnavailable?.()) view.trayUnavailable = true;
-    view.now = this.host.now();
-    if (Number.isFinite(this.due)) view.nextAt = view.now + Math.max(0, this.due - this.host.elapsed());
-    if (view.until != null) view.until = Math.min(view.until, view.now + Math.max(0, this.deadline - this.host.elapsed()));
-    return view;
+    return Object.assign(view, this.timing());
   }
 
   private notify() {
     if (!this.stopped) {
       this.s.revision++;
-      this.host.notify(this.snapshot());
+      // A tray update needs no copy of the history or the exclusion list.
+      // The host requests a fresh snapshot only for a visible subscriber.
+      this.host.notify(this.trayStatus());
     }
   }
 

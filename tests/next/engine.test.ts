@@ -26,7 +26,7 @@ function fixture(o: { saved?: boolean; windows?: boolean; monitorUnavailable?: b
     power: () => ({ away: false, ac: true, battery: 91 }),
     previous: () => clock.previous,
     getStartup: () => false, setStartup: value => value,
-    notify: state => shots.push(state), hide: () => { clock.open = false; logs.push('hide'); }, quit: () => logs.push('quit'),
+    notify: () => shots.push(engine.snapshot()), hide: () => { clock.open = false; logs.push('hide'); }, quit: () => logs.push('quit'),
     source: {
       locked: () => false,
       foreground: () => { logs.push('foreground'); return { title: 'A hidden caption', name: 'secret-editor.exe', id: 'win-1' }; },
@@ -933,6 +933,34 @@ test('a pause fences a pair that has not arrived yet and forget consumes a singl
   assert.equal(blocked.issue, 'secret');
   assert.equal(blocked.state.context, locked + 1);
   assert.deepEqual(g.logs, []);
+});
+
+test('a tray-only observer receives bounded status without cloning a window history', async t => {
+  const f = fixture({saved:true});
+  const labels: string[] = [];
+  f.env.notify = status => {
+    assert.deepEqual(Object.keys(status).sort(),['line','sharing']);
+    assert.ok(!JSON.stringify(status).includes('PRIVATE.exe'));
+    labels.push(status.line);
+  };
+  await f.start(0);
+  const snapshot = t.mock.method(f.engine,'snapshot');
+  for (let i=0;i<72;i++) {
+    f.clock.mono += 5000;
+    f.clock.wall += 5000;
+    f.engine.tick();
+    await idle();
+  }
+  assert.equal(snapshot.mock.callCount(),0);
+  assert.equal(f.state().samples.length,60);
+  assert.ok(f.logs.filter(s=>s==='validate').length>=12);
+  assert.ok(labels.includes('分享中 · 允许标题和保护图'));
+  assert.equal(f.engine.trayStatus().line,trayLine(f.state()));
+  const copy = f.state();
+  copy.samples.length = 0;
+  copy.scope.excluded.length = 0;
+  assert.equal(f.state().samples.length,60);
+  assert.deepEqual(f.state().scope.excluded,['PRIVATE.exe']);
 });
 
 test('tray text signals possible legacy activity and distinguishes an expiring grant from a real retry', () => {

@@ -5,10 +5,9 @@ import {
 import { mkdirSync, writeSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { active, type Snapshot } from '../shared/model';
 import { place, type PackageCheck, type Place } from '../shared/view';
 import { Fault } from '../shared/validate';
-import { Engine, trayLine } from './engine';
+import { Engine, type TrayStatus } from './engine';
 import { deviceIdentity, Sampler, system, viewport } from './platform';
 import { Protocol } from './protocol';
 import { Store, availableVault } from './store';
@@ -44,6 +43,9 @@ let closing = false, asleep = false, ready = false, requested = false, visible =
 let pairWindow = false, locked = false;
 let trayText = '';
 let traySharing = false;
+// Only finite, localized status labels from trayLine. Never include
+// timestamps, user text or addresses. Menu callbacks read the live engine.
+const trayMenus = new Map<string,Menu>();
 let checkingPackage: AbortController | undefined;
 function cancelPackage() {
   const pending = checkingPackage;
@@ -79,6 +81,7 @@ function discardTray() {
   const lost = tray;
   tray = undefined;
   trayText = '';
+  trayMenus.clear();
   pictures = undefined;
   traySharing = false;
   try { lost?.destroy(); } catch { /* the shell can already be gone */ }
@@ -238,11 +241,8 @@ function show() {
   });
 }
 
-function reflect(state: Snapshot) {
+function reflect({line,sharing}: TrayStatus) {
   if (!tray) return true;
-  const sharing = active(state.stage);
-  // Cache the complete line, including prior-client and retry/expiry changes.
-  const line = trayLine(state);
   try {
     if (tray.isDestroyed() || !pictures) return false;
     if (trayText === line && traySharing === sharing) return true;
@@ -256,13 +256,19 @@ function reflect(state: Snapshot) {
   }
   try { tray.setToolTip('Neko · ' + line); } catch { complete = false; }
   try {
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: line, enabled: false },
-      { label: '打开 Neko', click: show },
-      ...(sharing ? [{ label: '暂停分享', click: () => { void engine.request({ kind: 'pause' }); } }] : []),
-      { type: 'separator' },
-      { label: '退出 Neko', click: () => { void engine.shutdown('tray'); } },
-    ]));
+    const key = (sharing ? '1' : '0') + line;
+    let menu = trayMenus.get(key);
+    if (!menu) {
+      menu = Menu.buildFromTemplate([
+        { label: line, enabled: false },
+        { label: '打开 Neko', click: show },
+        ...(sharing ? [{ label: '暂停分享', click: () => { void engine.request({ kind: 'pause' }); } }] : []),
+        { type: 'separator' },
+        { label: '退出 Neko', click: () => { void engine.shutdown('tray'); } },
+      ]);
+      trayMenus.set(key,menu);
+    }
+    tray.setContextMenu(menu);
   } catch { complete = false; }
   trayText = complete ? line : '';
   return complete;
@@ -275,23 +281,22 @@ function schedule() {
   if (Number.isFinite(delay)) task = setTimeout(() => { engine.tick(); schedule(); }, delay);
 }
 
-function notify(state: Snapshot) {
+function notify(state: TrayStatus) {
   try {
     if (!reflect(state)) {
       discardTray();
       if (!main || main.isDestroyed() || (!main.isVisible() && !main.isMinimized())) {
         // With no reachable stop control, pause before another dispatch.
-        if (active(state.stage)) void engine.request({ kind: 'pause' });
+        if (state.sharing) void engine.request({ kind: 'pause' });
         queueMicrotask(() => {
           try { show(); } catch { void engine.shutdown(); }
         });
         return;
       }
-      state = engine.snapshot();
     }
     if (main && !main.isDestroyed() && main.isVisible() && !main.isMinimized() &&
         !main.webContents.isDestroyed() && !main.webContents.isCrashed() && !main.webContents.isLoadingMainFrame()) {
-      try { main.webContents.send('neko:state', state); } catch { /* renderer teardown has its own pause handler */ }
+      try { main.webContents.send('neko:state', engine.snapshot()); } catch { /* renderer teardown has its own pause handler */ }
     }
   } finally { schedule(); }
 }
@@ -429,7 +434,7 @@ function start() {
     tray = new Tray(pictures.resting);
     tray.on('click', show);
     tray.on('double-click', show);
-    if (!reflect(engine.snapshot())) discardTray();
+    if (!reflect(engine.trayStatus())) discardTray();
   } catch { discardTray(); }
 
   powerMonitor.on('lock-screen', () => { locked = true; engine.interruptCapture(); publishVisibility(); });

@@ -330,6 +330,18 @@ try {
   // appear paused, and individual reports should not repaint the tray.
   await app.evaluate(({Tray}) => {
     globalThis.trayFrames = [];
+    globalThis.menus = {shown:[],replaced:[]};
+    const seen = new Map();
+    const setMenu = Tray.prototype.setContextMenu;
+    Tray.prototype.setContextMenu = function(menu) {
+      if (menu) {
+        const labels = menu.items.map(item=>item.label);
+        globalThis.menus.shown.push(labels);
+        if (seen.has(labels[0]) && seen.get(labels[0]) !== menu) globalThis.menus.replaced.push(labels[0]);
+        seen.set(labels[0],menu);
+      }
+      return setMenu.call(this,menu);
+    };
     const update = Tray.prototype.setImage;
     Tray.prototype.setImage = function(image) {
       globalThis.trayFrames.push({pixels:image.toDataURL(), scales:image.getScaleFactors()});
@@ -356,6 +368,14 @@ try {
   assert.notEqual(frames[0].pixels,frames[1].pixels);
   assert.deepEqual(frames[0],frames[2]);
   for (const frame of frames) assert.deepEqual(frame.scales,[1,1.25,1.5,1.75,2,2.5,3,4]);
+  const menus = await app.evaluate(() => globalThis.menus);
+  assert.deepEqual(menus.replaced,[],'the same tray status should reuse its menu');
+  assert.ok(menus.shown.filter(([title])=>title.startsWith('分享中')).length>=2);
+  assert.ok(menus.shown.some(([title])=>title.startsWith('连接中断')));
+  assert.ok(menus.shown.some(([title])=>title==='分享已暂停'));
+  for (const [title,...actions] of menus.shown) {
+    assert.equal(actions.includes('暂停分享'),title!=='分享已暂停',title);
+  }
   assert.equal(service.counts.images,0);
   await click(w,'last');
   assert.equal(await w.locator('#full-rows li').count(),3);
