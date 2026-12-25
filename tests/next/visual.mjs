@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { launch, artifacts } from './browser.mjs';
 import { latencyChecks } from './latency.mjs';
 import { pairingChecks } from './pairing.mjs';
+import { activationChecks } from './activation.mjs';
 
 const dir = resolve(artifacts,'review');
 const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
@@ -648,6 +649,7 @@ try {
   }
   await pathChecks();
   await pairingChecks(render);
+  await activationChecks(render);
   await latencyChecks(render);
   await verifyPortableUpdate();
   await verifyLoginItem();

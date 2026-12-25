@@ -800,15 +800,39 @@ function change(target: HTMLInputElement | HTMLSelectElement) {
 }
 
 function bindings() {
+  // A single double-click must not act on the next screen or remove the
+  // next entry in a list. Some touch drivers send two separate clicks
+  // (both detail=1), so also remember the last point, never a form node.
+  let lastPress: {x:number;y:number;at:number;view:number;remove:boolean} | undefined;
   sheet.addEventListener('click',e => {
     const target = e.target as Element;
+    const button = target.closest<HTMLButtonElement>('button[data-action]');
+    if (e.detail > 0) {
+      // An independent pause click always works, including directly after
+      // starting. Only the continuation of a native double-click is ignored.
+      const pause = button?.id === 'quick-pause' || (button?.id === 'primary-action' && active(s.stage));
+      const remove = button?.dataset.action === 'remove-rule';
+      const radius = 'pointerType' in e && e.pointerType === 'touch' ? 20 : 6;
+      const previous = lastPress;
+      const replaced = previous && (previous.view !== generation || (remove && previous.remove));
+      const repeated = replaced && e.timeStamp - previous.at <= 500 &&
+        Math.abs(e.screenX-previous.x) <= radius && Math.abs(e.screenY-previous.y) <= radius;
+      if ((repeated && !pause) || (e.detail > 1 && (button || replaced))) {
+        e.preventDefault();
+        // Pointer-down has already focused the button under the second
+        // press. Do not leave it armed for an unrelated Enter keystroke.
+        if (replaced) el('title').focus({preventScroll:true});
+        return;
+      }
+      lastPress = {x:e.screenX,y:e.screenY,at:e.timeStamp,view:generation,remove};
+    }
     const windowId = page === 'simulate' && target.closest<SVGElement>('#example-source [data-window]')?.dataset.window;
     // The image is an alternate pointer target for the keyboard-accessible
     // group. Do not steal focus or scroll a short window to the top.
     const sender = windowId
       ? [...sheet.querySelectorAll<HTMLButtonElement>('button[data-action="example"]')].find(b => b.dataset.value === windowId)
-      : target.closest<HTMLButtonElement>('button[data-action]');
-    if (!sender || sender.disabled || (e.detail > 1 && ['apply','dismiss'].includes(sender.id))) return;
+      : button;
+    if (!sender || sender.disabled) return;
     void choose(sender.dataset.action!,sender).catch(disconnected);
   });
   sheet.addEventListener('submit',e => {
@@ -833,6 +857,7 @@ function bindings() {
     }
   });
   sheet.addEventListener('input',e => {
+    lastPress = undefined;
     if (!(e.target instanceof HTMLInputElement)) return;
     if (e.target.hasAttribute('aria-invalid')) message();
     e.target.removeAttribute('aria-invalid');
@@ -842,7 +867,12 @@ function bindings() {
     if (changed) message(changed,true);
   });
   document.addEventListener('keydown',e => {
+    lastPress = undefined;
     if (!running || e.defaultPrevented || e.isComposing || e.altKey || e.metaKey) return;
+    if (e.repeat && e.key === 'Enter' && e.target instanceof HTMLButtonElement) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (!e.repeat) back();
