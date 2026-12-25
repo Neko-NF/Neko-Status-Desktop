@@ -89,31 +89,30 @@ def electron_roles(classify, probe):
     # zygote forks may retain the parent's command line. Only assign a
     # renderer role with two matching Chromium thread markers. Never emit
     # arbitrary command strings, file paths, process IDs or thread names.
-    allowed = (b'CrRendererMain', b'Chrome_ChildIOT', b'Compositor', b'CompositorTileW',
-               b'GpuWatchdog', b'VizCompositorTh', b'CrGpuMain', b'CrUtilityMain',
-               b'Chrome_InProcRe', b'CrBrowserMain', b'Chrome_IOThread', b'Chrome_ChildIO')
     seen = set()
 
     def identify(command, tasks=None):
-        members = tuple(tasks) if tasks is not None else ()
-        kind = classify(command, members)
-        if kind not in ('zygote', 'other') and not probe:
+        kind = classify(command)
+        if kind != 'zygote' or tasks is None:
             return kind
         names = set()
-        for path in members:
+        for path in tasks:
             try:
                 names.add((path / 'comm').read_bytes().strip())
             except (FileNotFoundError, ProcessLookupError):
                 pass
-        flags = tuple(name.decode('ascii') for name in allowed if name in names)
-        result = kind
-        if (kind in ('zygote', 'other') and b'CrRendererMain' in names
-                and names.intersection((b'Compositor', b'Chrome_ChildIOT'))
-                and not names.intersection((b'CrGpuMain', b'CrUtilityMain', b'GpuWatchdog'))):
+        # The release build retains --type=zygote for both kinds of worker.
+        # Keep the GPU rule ahead of the renderer, using one thread scan.
+        if {b'GpuWatchdog', b'VizCompositorTh'}.issubset(names):
+            result = 'gpu'
+        elif ({b'Compositor', b'Chrome_ChildIOT'}.issubset(names)
+              and not names.intersection((b'CrGpuMain', b'CrUtilityMain', b'GpuWatchdog'))):
             result = 'renderer'
-        if probe and (kind, result, flags) not in seen:
-            seen.add((kind, result, flags))
-            print('Electron role:', kind, result, flags, file=sys.stderr, flush=True)
+        else:
+            result = kind
+        if probe and result not in seen:
+            seen.add(result)
+            print('Electron zygote role:', result, file=sys.stderr, flush=True)
         return result
 
     return identify

@@ -141,7 +141,9 @@ def check_sequence(rows, scenario, electron, reporting):
         require(row and (row['stage'], row['visible'], row['cycle']) == (stage, visible, cycle),
                 'wrong phase, visibility or cycle')
         if visible:
-            require(bool(row['rendererCount']) == electron, 'renderer classification failed')
+            require(bool(row['rendererCount']) == electron,
+                    f"renderer classification failed during {stage}, renderers={row['rendererCount']}, "
+                    f"zygotes={row['zygoteCount']}, other={row['otherCount']}")
         return row
 
     def segment(stage, seconds, visible, period=5):
@@ -188,6 +190,16 @@ def check_sequence(rows, scenario, electron, reporting):
             take('opened', True, number)
         segment('after', 10, True, 2)
     require(next(pending, None) is None, 'unexpected trailing samples')
+    if electron and scenario in ('probe', 'tray', 'resident'):
+        # A worker losing its label cannot prove release. The combined
+        # population must also fall once the 20-second grace period ends.
+        def workers(row):
+            return row['rendererCount'] + row['zygoteCount'] + row['otherCount']
+
+        visible = [workers(r) for r in rows if r['visible']]
+        hidden = [workers(r) for r in rows if not r['visible'] and r['intervalMs'] >= 26000]
+        require(visible and hidden and max(hidden) < min(visible),
+                'renderer disappeared without a corresponding population drop')
     require(rows[-1]['interactive'] >= 1 + restores and rows[-1]['hidden'] >= max(
         restores, int(scenario in ('tray', 'resident'))), 'missing lifecycle events')
     return restores

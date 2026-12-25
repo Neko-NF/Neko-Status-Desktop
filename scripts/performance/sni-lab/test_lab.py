@@ -145,6 +145,11 @@ class LabTests(unittest.TestCase):
                 self.evaluate()
         path.write_bytes(original)
         rows = audit.summary.parse_rows(path.with_suffix('.csv'))
+        for key in ('zygoteCount', 'otherCount'):
+            rows[-5][key] = 1
+            with self.assertRaisesRegex(ValueError, 'population drop'):
+                audit.check_sequence(rows, 'probe', True, True)
+            rows[-5][key] = 0
         rows[-5]['rendererCount'] = 1
         with self.assertRaises(ValueError):
             audit.check_sequence(rows, 'probe', True, True)

@@ -31,13 +31,15 @@ class RendererTests(unittest.TestCase):
         identify = measure.electron_roles(role, False)
         with tempfile.TemporaryDirectory() as folder:
             paths = []
-            for n, name in enumerate([b'CrRendererMain', b'Compositor', b'GpuWatchdog', b'VizCompositorTh']):
+            for n, name in enumerate([b'Chrome_ChildIOT', b'Compositor', b'GpuWatchdog', b'VizCompositorTh']):
                 path = Path(folder) / str(n)
                 path.mkdir()
                 (path / 'comm').write_bytes(name)
                 paths.append(path)
             cmd = b'--type=zygote'
             self.assertEqual(identify(cmd, iter(paths[:1])), 'zygote')
+            self.assertEqual(identify(cmd, iter(paths[1:2])), 'zygote')
+            self.assertEqual(identify(b'unrelated', iter(paths[:2])), 'other')
             self.assertEqual(identify(cmd, iter(paths[:2])), 'renderer')
             self.assertEqual(identify(cmd, iter(paths[:3])), 'zygote')
             self.assertEqual(identify(cmd, iter(paths)), 'gpu')
