@@ -7,6 +7,7 @@ import { pairingChecks } from './pairing.mjs';
 import { activationChecks } from './activation.mjs';
 import { reconcileChecks } from './reconcile.mjs';
 import { consentChecks } from './consent.mjs';
+import { ruleFeedbackChecks } from './rule-feedback.mjs';
 
 const dir = resolve(artifacts,'review');
 const cases = JSON.parse(await readFile('tests/next/intents.json','utf8'));
@@ -656,6 +657,7 @@ try {
   await activationChecks(render);
   await reconcileChecks(render);
   await consentChecks(render);
+  await ruleFeedbackChecks(render);
   await latencyChecks(render);
   await verifyPortableUpdate();
   await verifyLoginItem();

@@ -11,7 +11,7 @@ import { deskImage } from './trial';
 import { PairingInput } from './credentials';
 import {
   accessPage, draft, pairing, paintDestination, paintExample, paintPair, paintRules, paintScope, resetExample,
-  scopePage, simulator, trialStatus, inputLimit, type Draft,
+  scopePage, simulator, trialStatus, inputLimit, needsRuleReview, type Draft,
 } from './consent';
 import { button, checked, disabled, el, setButton, show, text, value } from './dom';
 import { home, journal, paintHome, paintJournal } from './home';
@@ -33,7 +33,8 @@ let previewFailed = false;
 let generation = 0, exampleId = 0, pairingId = 0, staleTick = 0, lastRead = 0, notice = 0;
 let pendingPair: number | undefined;
 let credentials: PairingInput | undefined;
-let savingRules = false;
+let savingRules = false, rulesUnconfirmed = false;
+const savingNotice = '正在保存排除名单，请稍后再试。';
 let migration: (MigrationReview & { context: number }) | undefined;
 let readingLegacy = false;
 let accepting = false, handingOff = false;
@@ -60,6 +61,11 @@ function message(detail = '', temporary = false) {
   if (unconfirmedStop !== undefined && (!detail || temporary)) {
     detail = stopAdvice();
     temporary = false;
+  } else if (!detail && (page === 'home' || page === 'preferences')) {
+    if (savingRules) detail = savingNotice;
+    else if ((rulesUnconfirmed || s?.ruleSaveFailed) && !active(s.stage)) {
+      detail = '排除名单未确认保存。分享标题或截图前，请在试算中核对。';
+    }
   }
   show('message', !!detail);
   text('message',detail);
@@ -111,10 +117,7 @@ function retire() {
     starting = undefined;
     pause();
   }
-  if (page === 'simulate') {
-    exampleId++;
-    savingRules = false;
-  }
+  if (page === 'simulate') exampleId++;
 }
 
 function remember() {
@@ -124,15 +127,16 @@ function remember() {
 }
 
 function move(next: Page, preserve = true) {
+  if (savingRules && ['pair','scope','simulate'].includes(next)) { message(savingNotice); return; }
   if (preserve) {
     stack.push({ page, offset:el('content').scrollTop, focus:document.activeElement?.id ?? '' });
     if (stack.length > 8) stack.shift();
   } else stack = [];
   retire();
-  if (next === 'scope') grant = draft(s);
+  if (next === 'scope') grant = draft(s,false,rulesUnconfirmed);
   if (next === 'pair') login = false;
   if (next === 'simulate') {
-    simulation = page === 'scope' ? structuredClone(grant) : draft(s, true);
+    simulation = page === 'scope' ? structuredClone(grant) : draft(s,true,rulesUnconfirmed);
     if (page === 'access' || active(s.stage)) simulation.scope = structuredClone(s.scope);
   }
   page = next;
@@ -260,6 +264,10 @@ function mount(last?: Back, origin?: string) {
   const focus = prior && !prior.closest('[hidden],:disabled') ? prior : el('title');
   focus.focus({preventScroll:true});
   if (document.activeElement !== focus) el('title').focus({preventScroll:true});
+  if (page === 'simulate' && !last && document.getElementById('rule-review')) {
+    el('rule-review').focus({preventScroll:true});
+    el('rule-review').scrollIntoView({block:'start'});
+  }
   scroll.addEventListener('scrollend', remember);
   scrollWatch.observe(scroll);
   if (scroll.firstElementChild) scrollWatch.observe(scroll.firstElementChild);
@@ -322,6 +330,7 @@ function paint() {
     text('rule-count',(badge ? badge + ' · ' : '') + rules.length + ' 个');
     show('rule-change',changed && !savingRules);
     setButton('finish-trial', savingRules ? '正在保存…'
+      : editing() && simulation.ruleReview === 'required' ? (linked ? '确认名单并返回' : '确认并保存名单')
       : linked ? (changed ? '采用名单并返回' : '返回核对范围')
       : changed ? '保存排除名单' : '完成');
   }
@@ -392,6 +401,11 @@ function receive(state: Snapshot) {
   if (s.storageBlocked && !before?.storageBlocked && page !== 'home') {
     move('home',false);
     message('原设置未完整读取，请先检查文件。');
+    return;
+  }
+  if (page === 'scope' && starting === undefined && grant.context !== s.context) {
+    move('home',false);
+    message('设置或授权已变化，请重新核对分享范围。');
     return;
   }
   if (page === 'migration' && !readingLegacy && (migration?.context !== s.context || !editing())) {
@@ -763,13 +777,18 @@ async function choose(action: string, sender: HTMLButtonElement) {
     case 'connect': await connect(); break;
     case 'forget-now': await commitAction({kind:'forget',context:screenContext},'已移除本机配对。'); break;
     case 'start': {
-      if (!grant.basic || active(s.stage) || starting !== undefined) break;
+      if (!grant.basic || needsRuleReview(grant) || active(s.stage) || starting !== undefined) break;
       const id = generation;
       starting = id;
       paint();
-      const reply = await dispatch({kind:'start',scope:structuredClone(grant.scope),minutes:grant.minutes,context:grant.context});
+      const sensitive = grant.scope.title || grant.scope.screen;
+      const changed = JSON.stringify(grant.scope.excluded) !== JSON.stringify(s.scope.excluded);
+      const reply = await dispatch({kind:'start',scope:structuredClone(grant.scope),minutes:grant.minutes,context:grant.context,
+        ...(s.ruleSaveFailed && grant.ruleReview === 'accepted' && sensitive ? {reviewedRules:true} : {})});
       if (page !== 'scope' || id !== starting) break;
       starting = undefined;
+      if (reply && (changed || sensitive)) rulesUnconfirmed = false;
+      if (!reply && changed) rulesUnconfirmed = true;
       if (reply) move('home',false);
       else if (s.previous !== 'clear') move('import',false);
       else paintScope(s,grant);
@@ -813,12 +832,19 @@ async function choose(action: string, sender: HTMLButtonElement) {
       }
       if (editing() && value('app-rule')) { validation('app-rule','请先添加这个名称，或清空输入。'); break; }
       const excluded = [...simulation.scope.excluded];
-      if (linkedTrial()) grant.scope.excluded = excluded;
-      else if (editing() && JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded)) {
+      if (linkedTrial()) {
+        grant.scope.excluded = excluded;
+        grant.ruleReview = 'accepted';
+      } else if (editing() && (simulation.ruleReview === 'required' || JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded))) {
         const id = generation;
         freezeRules(true);
         const saved = await dispatch({ kind:'rules', excluded, context:simulation.context });
-        if (id !== generation || page !== 'simulate') break;
+        savingRules = false;
+        rulesUnconfirmed = !saved;
+        if (id !== generation || page !== 'simulate') {
+          if (!saved || el('message').textContent === savingNotice) message();
+          break;
+        }
         if (!saved) {
           freezeRules(false);
           el('finish-trial').focus();

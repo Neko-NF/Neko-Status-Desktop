@@ -82,6 +82,8 @@ export interface Snapshot {
   previous: 'clear' | 'running' | 'configured' | 'unknown';
   priorFeatures: ('activity' | 'screen' | 'stream' | 'diagnostics' | 'lab' | 'automatic')[];
   storageWarning: boolean;
+  /** Session-only. No names from a failed edit enter a snapshot. */
+  ruleSaveFailed?: true;
   /** Profile unreadable at startup. Retry only in a new process after repair. */
   storageBlocked?: boolean;
   lockedCredential: boolean;
@@ -109,7 +111,7 @@ export type Example = 'regular' | 'notes' | 'untitled' | 'unavailable' | 'privat
 export type Command =
   | { kind: 'read' | 'recheck' | 'pause' | 'retry' | 'cancel' | 'hide' | 'exit' | 'checkUpdate' | 'download' | 'install' | 'rollback' }
   | { kind: 'pair'; endpoint: string; method: 'key' | 'login'; user: string; secret: string; remember: boolean; context: number }
-  | { kind: 'start'; scope: Scope; minutes: Limit; context: number }
+  | { kind: 'start'; scope: Scope; minutes: Limit; context: number; reviewedRules?: true }
   | { kind: 'preview'; scope: Scope; example: Example }
   | { kind: 'rules'; excluded: string[]; context: number }
   | { kind: 'withdraw'; item: 'title' | 'screen' | 'all'; context: number }

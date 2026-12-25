@@ -9,6 +9,9 @@ const pair = { kind: 'pair', method: 'key', endpoint: 'https://demo.example', us
 test('commands accept only the narrow capability vocabulary', () => {
   for (const input of [null, [], {}, { kind: 'raw' }, { kind: 'read', path: 'config' },
     { kind: 'hide', command: 'open' }, { kind: 'start', minutes: 0, context: -1, scope: emptyScope() },
+    { kind: 'start', minutes: 0, context: 1, scope: emptyScope(), reviewedRules: 'true' },
+    { kind: 'start', minutes: 0, context: 1, scope: emptyScope(), reviewedRules: false },
+    { kind: 'start', minutes: 0, context: 1, scope: emptyScope(), reviewedRules: true, bypass: true },
     { ...pair, secret: 'x\ny' }, { ...pair, method: 'token' }, { ...pair, context: NaN },
     { kind: 'settings', context: 0, prefs: { ...DEFAULTS, channel: 'custom' } },
     { kind: 'settings', context: 0, prefs: { ...DEFAULTS, interval: 0 } },

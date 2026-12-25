@@ -85,7 +85,10 @@ export function parse(input: unknown): Command {
       if (input.method === 'key') requireValid(input.user === '' && /^[!-~]+$/u.test(input.secret));
       break;
     case 'start':
-      check('scope', 'minutes', 'context');
+      if (Object.hasOwn(input, 'reviewedRules')) {
+        check('scope', 'minutes', 'context', 'reviewedRules');
+        requireValid(input.reviewedRules === true);
+      } else check('scope', 'minutes', 'context');
       validateScope(input.scope);
       requireValid(LIMITS.some(x => x === input.minutes)); break;
     case 'preview':

@@ -190,6 +190,8 @@ const fixture: Bridge = {
         break;
       case 'start':
         if (active(state.stage) || !state.paired) return {state:clone(),issue:'busy'};
+        if (state.ruleSaveFailed && (c.scope.title || c.scope.screen) && !c.reviewedRules) return {state:clone(),issue:'stale'};
+        if (c.reviewedRules || JSON.stringify(c.scope.excluded)!==JSON.stringify(state.scope.excluded)) delete state.ruleSaveFailed;
         publish({scope:c.scope,stage:'queued',priorAck:state.lastAck!=null,beforeReport:true,context:state.context+1,until:c.minutes ? state.now+c.minutes*60000 : null});
         confirm(false); break;
       case 'retry': confirm(true); break;
@@ -198,7 +200,9 @@ const fixture: Bridge = {
         if (c.item === 'all') publish({scope:{...state.scope,title:false,screen:false},stage:'paused',until:null,nextAt:null,context:state.context+1});
         else publish({scope:{...state.scope,[c.item]:false},context:state.context+1});
         break;
-      case 'rules': publish({scope:{ ...state.scope,excluded:c.excluded},context:state.context+1}); break;
+      case 'rules':
+        delete state.ruleSaveFailed;
+        publish({scope:{ ...state.scope,excluded:c.excluded},context:state.context+1}); break;
       case 'forget': scenario('first'); publish({lockedCredential:false,storageWarning:false,context:state.context+1}); break;
       case 'settings': publish({prefs:c.prefs,context:state.context+1}); break;
       case 'cancel':

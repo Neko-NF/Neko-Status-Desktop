@@ -669,6 +669,44 @@ test('saving exclusions is independent of authorization and cannot change a runn
   assert.equal(f.state().stage,'paused');
 });
 
+test('a failed rule write survives a settings change and needs review before sharing foreground data', async () => {
+  for (const action of ['rules','start']) {
+    const f = fixture({saved:true});
+    const write = f.env.store.write;
+    f.env.store.write = () => { throw new Fault('storage'); };
+    const failed = action === 'rules' ? await f.edit('rules',{excluded:grant.excluded}) : await f.start();
+    assert.equal(failed.issue,'storage');
+    assert.equal(failed.state.ruleSaveFailed,true);
+    assert.ok(!JSON.stringify(failed).includes(grant.excluded[0]!));
+    f.env.store.write = write;
+    assert.equal((await f.edit('settings',{prefs:DEFAULTS})).issue,undefined);
+    assert.ok(f.state().ruleSaveFailed && !f.state().storageWarning);
+    assert.equal((await f.start()).issue,'stale');
+    assert.equal((await f.start(0,emptyScope())).issue,undefined);
+    await f.send('pause');
+    assert.ok(f.state().ruleSaveFailed);
+    assert.equal((await f.start()).issue,'stale');
+    const retry = await f.edit('start',{scope:grant,minutes:15,reviewedRules:true});
+    assert.equal(retry.issue,undefined);
+    assert.equal(retry.state.ruleSaveFailed,undefined);
+    assert.deepEqual(f.profile.excluded,grant.excluded);
+    assert.deepEqual(retry.state.scope,grant);
+  }
+});
+
+test('a failed rule write can be retried without starting a grant', async () => {
+  const f = fixture({saved:true});
+  const write = f.env.store.write;
+  f.env.store.write = () => { throw new Fault('storage'); };
+  assert.equal((await f.edit('rules',{excluded:[]})).issue,'storage');
+  f.env.store.write = write;
+  const saved = await f.edit('rules',{excluded:[]});
+  assert.equal(saved.issue,undefined);
+  assert.equal(saved.state.ruleSaveFailed,undefined);
+  assert.equal(f.state().stage,'ready');
+  assert.deepEqual(f.logs,['write']);
+});
+
 test('a conflicting legacy client blocks sending credentials and adopting a pending key', async () => {
   for (const previous of ['running','configured','unknown'] as const) {
     const f = fixture();
@@ -1234,8 +1272,14 @@ test('a hidden window cannot start new work, edit preferences or launch an insta
   assert.equal((await f.send('startup', { enabled:true })).issue, 'cancelled');
   assert.equal((await f.edit('settings', { prefs:DEFAULTS })).issue, 'cancelled');
   assert.equal((await f.edit('rules', { excluded:['Private.exe'] })).issue, 'cancelled');
+  assert.equal(f.state().ruleSaveFailed,true);
+  assert.deepEqual(f.profile.excluded,[]);
   assert.deepEqual(f.logs, ['hide']);
   assert.equal((await f.send('pause')).state.stage, 'paused');
+  f.clock.open = true;
+  await f.send('read');
+  assert.equal((await f.start()).issue,'stale');
+  assert.deepEqual(f.logs,['hide']);
 });
 
 test('a new grant never inherits a successful delivery or its protected image during preflight',async () => {

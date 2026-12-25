@@ -379,7 +379,7 @@ option { background: var(--field); }
   border-color: var(--edge);
   border-style: dashed;
 }
-[data-page="scope"] .fine.warning { color: var(--alert); }
+[data-page="scope"] .fine.warning, #grant-summary.warning, #rule-review { color: var(--alert); }
 .choices + .row-link { border-top: 0; }
 .section-name { font-size: 15px; letter-spacing: .01em; margin: 23px 0 9px; }
 section:first-child > .section-name:first-child { margin-top: 0; }

@@ -12,10 +12,12 @@ export interface Draft {
   scope: Scope;
   minutes: Limit;
   example: Example;
+  ruleReview?: 'required' | 'accepted';
 }
-export function draft(s: Snapshot, demo = false): Draft {
+export function draft(s: Snapshot, demo = false, unconfirmed = false): Draft {
   return {
     context: s.context, basic: false, minutes: 0, example: 'regular',
+    ...(unconfirmed || s.ruleSaveFailed ? {ruleReview:'required'} : {}),
     scope: { screen: demo, title: demo, excluded: [...s.scope.excluded] },
   };
 }
@@ -105,10 +107,15 @@ export function scopePage(s: Snapshot, d: Draft) {
     <p class="fine">${s.trayUnavailable ? '最小化后继续分享，点 × 退出。' : '收回托盘后继续分享。'}重连时先只发设备状态。停发后网页可能仍显示在线，已有内容不会自动删除。</p>`;
 }
 
+export function needsRuleReview(d: Draft) {
+  return d.ruleReview === 'required' && (d.scope.screen || d.scope.title);
+}
+
 function grantSummary(s: Snapshot, d: Draft) {
   if (!d.basic) return s.windows && !s.isolated
     ? '先勾选设备状态，再按需选择标题和截图。' : '请先勾选设备状态。';
   const { title, screen, excluded } = d.scope;
+  if (needsRuleReview(d)) return '上次保存未确认，请先在试算中核对排除名单。';
   const fields = title || screen ? ['状态',...(title ? ['标题'] : []),...(screen ? ['截图'] : [])].join('、') : '仅设备状态';
   const changed = JSON.stringify(excluded) !== JSON.stringify(s.scope.excluded);
   const names = changed && !excluded.length ? '清空排除名单'
@@ -119,7 +126,8 @@ function grantSummary(s: Snapshot, d: Draft) {
 
 export function paintScope(s: Snapshot, d: Draft, starting = false) {
   text('grant-summary',grantSummary(s,d));
-  disabled('start', starting || !d.basic || d.context !== s.context || !s.paired || active(s.stage));
+  el('grant-summary').classList.toggle('warning',needsRuleReview(d));
+  disabled('start', starting || !d.basic || needsRuleReview(d) || d.context !== s.context || !s.paired || active(s.stage));
   for (const key of ['basic','until','try-scope']) disabled(key,starting);
   setButton('start',starting ? '正在开启…' : '确认并开始',d.basic ? 'play' : 'lock');
   text('cancel',starting ? '立即停发' : '取消');
@@ -180,6 +188,7 @@ export function simulator(d: Draft, editable: boolean, fromScope: boolean, state
       <input type="text" id="app-rule" dir="ltr" aria-label="程序文件名" autocomplete="off" spellcheck="false" placeholder="例如 Notes.exe" maxlength="${inputLimit.rule+2}">
       ${button('append-rule','添加','secondary','plus',16)}</form>` : `<p class="fine">${unavailable}</p>`}
     <p class="fine" id="rule-change" hidden>${fromScope ? '采用后，确认开始时才会保存。' : ''}返回箭头或 Esc 会放弃本页名单改动。</p>
+    ${editable && d.ruleReview === 'required' ? `<p id="rule-review" tabindex="-1" class="fine warning">上次保存未确认。请核对这份名单，补上遗漏的应用。${fromScope ? '确认开始时才会保存。' : ''}</p>` : ''}
     <ul id="rules" class="rules"></ul>`;
 }
 

@@ -499,6 +499,19 @@ export class Engine {
     } finally { this.notify(); }
   }
 
+  private saveRules(excluded: string[], beforeCommit?: () => void) {
+    try {
+      this.save({ excluded:[...excluded] },false,beforeCommit);
+    } catch (error) {
+      // Keep only the fact that the most recent list could not be applied.
+      // A theme change or destroying the renderer cannot resolve it.
+      this.s.ruleSaveFailed = true;
+      throw error;
+    }
+    this.s.scope.excluded = this.profile.excluded;
+    delete this.s.ruleSaveFailed;
+  }
+
   private start(cmd: Extract<Command, { kind: 'start' }>) {
     if (this.host.store.storageBlocked) throw new Fault('storage');
     if (!this.auth || this.s.stage === 'denied') throw new Fault('denied');
@@ -514,10 +527,11 @@ export class Engine {
     }
     if (this.s.isolated) endpoint(this.s.endpoint, true);
     if ((!this.s.windows || this.s.isolated) && (cmd.scope.title || cmd.scope.screen)) throw new Fault('unavailable');
-    if (JSON.stringify(this.profile.excluded) !== JSON.stringify(cmd.scope.excluded)) {
+    const recheck = this.s.ruleSaveFailed && (cmd.scope.title || cmd.scope.screen);
+    if (recheck && !cmd.reviewedRules) throw new Fault('stale');
+    if (recheck || JSON.stringify(this.profile.excluded) !== JSON.stringify(cmd.scope.excluded)) {
       verify();
-      this.save({ excluded: [...cmd.scope.excluded] }, false, verify);
-      this.s.scope.excluded = this.profile.excluded;
+      this.saveRules(cmd.scope.excluded,verify);
     }
     verify();
     this.s.scope = structuredClone(cmd.scope);
@@ -569,7 +583,15 @@ export class Engine {
         if (c.context < first || c.context > this.s.context) throw new Fault('stale');
       }
       if (['rules','settings','startup','migrate','reviewMigration','retry','checkUpdate','download','install','rollback'].includes(c.kind)
-          && !this.canPair()) throw new Fault('cancelled');
+          && !this.canPair()) {
+        // A save may have left the window just before it closed. The next
+        // renderer must know that the list it sees is the earlier one.
+        if (c.kind === 'rules' && !active(this.s.stage)) {
+          this.s.ruleSaveFailed = true;
+          this.notify();
+        }
+        throw new Fault('cancelled');
+      }
       switch (c.kind) {
         case 'read':
           if (this.auth && !active(this.s.stage) && this.canPair()) this.formVisible = true;
@@ -587,8 +609,7 @@ export class Engine {
         case 'rules':
           // Editing the filter never grants consent or resumes the last session.
           requireIdle(!active(this.s.stage) && !this.pairing && !this.handedOff);
-          this.save({ excluded: [...c.excluded] });
-          this.s.scope.excluded = [...c.excluded];
+          this.saveRules(c.excluded);
           this.s.context++;
           this.notify();
           break;
