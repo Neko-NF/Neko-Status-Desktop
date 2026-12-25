@@ -18,34 +18,53 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Select the four sessions or command discovery alone
+        id: plan
+        run: |
+          $plan = Get-Content -Raw -LiteralPath scripts/performance/electron/plan.json | ConvertFrom-Json -AsHashtable
+          if ($plan.Count -ne 2 -or $plan.stage -cnotin 'Probe','Environment' -or
+              $plan.attempt -isnot [long] -or $plan.attempt -lt 1) { throw 'Invalid measurement plan' }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "stage=$($plan.stage)"
       - uses: actions/checkout@v6
+        if: steps.plan.outputs.stage == 'Probe'
         with:
           persist-credentials: false
           ref: 83349259253ccdaaab290e7cbca887b918c30f71
           path: dist/reference
       - uses: actions/setup-node@v6
+        id: node
         with:
           node-version: 22
       - name: Verify pinned inputs and process counters
+        if: steps.plan.outputs.stage == 'Probe'
         run: |
           node scripts/performance/baseline/prepare.mjs --check dist/reference
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/performance/hosted/Test-Counters.ps1
       - run: npm ci
+        if: steps.plan.outputs.stage == 'Probe'
       - run: npm ci
+        if: steps.plan.outputs.stage == 'Probe'
         working-directory: dist/reference
       - name: Package the isolated reference
+        if: steps.plan.outputs.stage == 'Probe'
         run: node scripts/performance/baseline/prepare.mjs dist/reference
       - name: Build Electron ZIP
+        if: steps.plan.outputs.stage == 'Probe'
         run: npm run build:next:zip
       - name: Observe four isolated sessions on this worker
         id: measure
+        if: steps.plan.outputs.stage == 'Probe'
         run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/electron/Probe.ps1
       - name: Check each session including unsuccessful runs
         if: always() && steps.measure.outcome != 'skipped'
         run: node scripts/performance/electron/summary.mjs "$env:RUNNER_TEMP/neko-electron-measure"
+      - name: Observe PowerShell command discovery separately
+        id: environment
+        if: "!cancelled() && steps.node.outcome == 'success' && (steps.plan.outputs.stage == 'Environment' || steps.measure.outcome != 'skipped')"
+        run: pwsh -NoProfile -NonInteractive -File scripts/performance/electron/Environment.ps1
       - uses: actions/upload-artifact@v4
-        if: always() && steps.measure.outcome != 'skipped'
+        if: always() && (steps.measure.outcome != 'skipped' || steps.environment.outcome != 'skipped')
         with:
           name: electron-probe
           path: |

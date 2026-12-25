@@ -36,7 +36,7 @@ try {
     }
     $stage = 'identity'
     $scripts = Get-SeriesScripts
-    foreach ($file in 'Probe.ps1','summary.mjs','environment.mjs','plan.json','../../../.github/workflows/electron-measure.yml') {
+    foreach ($file in 'Probe.ps1','summary.mjs','Environment.ps1','environment.mjs','plan.json','../../../.github/workflows/electron-measure.yml') {
         $scripts["../electron/$file"] = (Get-FileHash -Algorithm SHA256 -LiteralPath "$PSScriptRoot/$file").Hash
     }
     $metadata = [ordered]@{
@@ -78,22 +78,6 @@ try {
     }
     $stage = 'cleanup'
     Assert-SeriesSession
-
-    # No Chromium switches or account profile in the standalone Node check.
-    # Run it last so module discovery cannot warm up a measured launch.
-    $stage = 'environment'
-    $test = @{ Folder=[IO.Directory]::CreateTempSubdirectory('neko-hosted-'); Owner=$null; Forward=$null; Unsafe=$false }
-    try {
-        $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-        $info = New-HostedStartInfo $node 'Node' $test.Folder.FullName
-        $info.Environment['HOME'] = $test.Folder.FullName
-        $info.Environment['NEKO_PROBE'] = '1'
-        $info.ArgumentList.Add("$PSScriptRoot/environment.mjs")
-        $test.Owner = [Neko.Hosted.Desktop]::Launch($info)
-        if (!$test.Owner.WaitForExit(50000) -or $test.Owner.ExitCode -ne 0) { throw }
-        Move-Item -LiteralPath (Join-Path $test.Folder.FullName 'environment.json') -Destination $output
-    } finally { Stop-SeriesProcesses $test }
-    if ($test.Unsafe) { throw }
 } catch {
     [Console]::Error.WriteLine("Electron probe failed at $stage.")
     $failed = $true
