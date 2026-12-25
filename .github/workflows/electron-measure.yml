@@ -9,24 +9,45 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      modes: ${{ steps.select.outputs.modes }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Select the four sessions or command discovery alone
-        id: plan
+      - id: select
+        name: Select fixed sessions
         run: |
-          $plan = Get-Content -Raw -LiteralPath scripts/performance/electron/plan.json | ConvertFrom-Json -AsHashtable
-          if ($plan.Count -ne 2 -or $plan.stage -cnotin 'Probe','Environment' -or
-              $plan.attempt -isnot [long] -or $plan.attempt -lt 1) { throw 'Invalid measurement plan' }
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "stage=$($plan.stage)"
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync('scripts/performance/electron/plan.json', 'utf8'));
+          const modes = new Map([['Probe',['Probe']], ['Environment',['Environment']], ['Long',['Full','Soak']]]).get(plan.stage);
+          if (!modes || Object.keys(plan).length !== 2 || !Number.isSafeInteger(plan.attempt) || plan.attempt < 1) {
+            throw new Error('Invalid measurement plan');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'modes=' + JSON.stringify(modes) + '\n');
+          NODE
+  measure:
+    needs: plan
+    name: Windows · ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(needs.plan.outputs.modes) }}
+    runs-on: ${{ matrix.mode == 'Environment' && 'windows-2022' || 'windows-latest' }}
+    timeout-minutes: ${{ (matrix.mode == 'Full' || matrix.mode == 'Soak') && 260 || 20 }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NEKO_MODE: ${{ matrix.mode }}
+    steps:
       - uses: actions/checkout@v6
-        if: steps.plan.outputs.stage == 'Probe'
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: matrix.mode != 'Environment'
         with:
           persist-credentials: false
           ref: 83349259253ccdaaab290e7cbca887b918c30f71
@@ -36,41 +57,51 @@ jobs:
         with:
           node-version: 22
       - name: Verify pinned inputs and process counters
-        if: steps.plan.outputs.stage == 'Probe'
+        if: matrix.mode != 'Environment'
         run: |
           node scripts/performance/baseline/prepare.mjs --check dist/reference
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/performance/hosted/Test-Counters.ps1
       - run: npm ci
-        if: steps.plan.outputs.stage == 'Probe'
+        if: matrix.mode != 'Environment'
       - run: npm ci
-        if: steps.plan.outputs.stage == 'Probe'
+        if: matrix.mode != 'Environment'
         working-directory: dist/reference
       - name: Package the isolated reference
-        if: steps.plan.outputs.stage == 'Probe'
+        if: matrix.mode != 'Environment'
         run: node scripts/performance/baseline/prepare.mjs dist/reference
       - name: Build Electron ZIP
-        if: steps.plan.outputs.stage == 'Probe'
+        if: matrix.mode == 'Probe'
         run: npm run build:next:zip
-      - name: Observe four isolated sessions on this worker
+      - name: Build the two window policies without test instrumentation
+        if: matrix.mode == 'Full' || matrix.mode == 'Soak'
+        run: npm run compare:next:windows
+      - name: Observe isolated sessions serially on this worker
         id: measure
-        if: steps.plan.outputs.stage == 'Probe'
-        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/electron/Probe.ps1
+        if: matrix.mode != 'Environment'
+        run: pwsh -NoProfile -NonInteractive -MTA -File scripts/performance/electron/Probe.ps1 -Mode $env:NEKO_MODE
       - name: Check each session including unsuccessful runs
         if: always() && steps.measure.outcome != 'skipped'
-        run: node scripts/performance/electron/summary.mjs "$env:RUNNER_TEMP/neko-electron-measure"
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'neko-electron-measure'
+          if ($env:NEKO_MODE -eq 'Probe') {
+            node scripts/performance/electron/summary.mjs $output
+          } else {
+            node scripts/performance/electron/long.mjs $output $env:NEKO_MODE
+          }
       - name: Observe PowerShell command discovery separately
         id: environment
-        if: "!cancelled() && steps.node.outcome == 'success' && (steps.plan.outputs.stage == 'Environment' || steps.measure.outcome != 'skipped')"
+        if: "!cancelled() && steps.node.outcome == 'success' && (matrix.mode == 'Environment' || steps.measure.outcome != 'skipped')"
         run: pwsh -NoProfile -NonInteractive -File scripts/performance/electron/Environment.ps1
       - uses: actions/upload-artifact@v4
         if: always() && (steps.measure.outcome != 'skipped' || steps.environment.outcome != 'skipped')
         with:
-          name: electron-probe
+          name: ${{ (matrix.mode == 'Full' || matrix.mode == 'Soak') && format('electron-{0}', matrix.mode) || 'electron-probe' }}
           path: |
             ${{ runner.temp }}/neko-electron-measure/series.jsonl
             ${{ runner.temp }}/neko-electron-measure/metadata.json
             ${{ runner.temp }}/neko-electron-measure/summary.json
+            ${{ runner.temp }}/neko-electron-measure/summary.md
             ${{ runner.temp }}/neko-electron-measure/environment.json
           if-no-files-found: warn
           retention-days: 14

@@ -1,6 +1,7 @@
 // Only resolve local commands. No CIM/WMI requests, profile scripts or output
 // forwarding. Both the launcher and this child use positive environment lists.
 import { execFile } from 'node:child_process';
+import { release } from 'node:os';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, parse } from 'node:path';
 import { folder } from '../baseline/policy.cjs';
@@ -115,7 +116,7 @@ async function main() {
     ['explicit', fresh(), root],
     ['adapter', fresh(), root],
   ]) samples.push(await observe(...args));
-  const report = { schema: 2, node: process.versions.node, samples };
+  const report = { schema: 2, build: release(), node: process.versions.node, samples };
   writeFileSync('environment.json', JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
 }
 
